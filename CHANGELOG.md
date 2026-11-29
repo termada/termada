@@ -3,7 +3,7 @@
 Each release's section is its release notes. A release is tagged only once
 its section has a date.
 
-## 0.1.0 - unreleased
+## 0.1.0 - 2026-11-29
 
 The first release.
 
