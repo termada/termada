@@ -1,0 +1,25 @@
+name: Triage report
+description: File the report `termada triage` wrote.
+labels: [triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `termada triage` writes `report.md` in the folder it printed. Read it
+        before you paste it: Termada leaves out your folders, names and keys,
+        and the agent was asked to quote no conversation, but you know best
+        what should stay private.
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: The contents of report.md.
+      render: markdown
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything the report leaves out
+    validations:
+      required: false

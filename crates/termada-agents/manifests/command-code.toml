@@ -1,0 +1,30 @@
+id = "command-code"
+version = "2026.11.22.2"
+min_engine_version = 7
+name = "Command Code"
+updated_at = "2026-11-22T00:00:00Z"
+aliases = ["commandcode", "cmdc"]
+
+[agent]
+continue = ["command-code", "--continue"]
+package_paths = ["node_modules/command-code/dist/index.mjs", "node_modules/command-code/dist/cli.mjs"]
+
+[tool]
+npm = "command-code"
+
+[[rules]]
+id = "permission_prompt"
+state = "blocked"
+priority = 900
+region = "bottom_non_empty_lines(12)"
+visible_blocker = true
+contains = ["Do you want to"]
+line_regex = ['^\s*\S?\s*1\. ']
+
+[[rules]]
+id = "esc_to_interrupt"
+state = "working"
+priority = 500
+region = "bottom_non_empty_lines(6)"
+visible_working = true
+contains = ["esc to interrupt"]

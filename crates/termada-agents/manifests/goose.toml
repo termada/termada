@@ -1,0 +1,27 @@
+id = "goose"
+version = "2026.11.22.1"
+min_engine_version = 5
+name = "goose"
+updated_at = "2026-11-22T00:00:00Z"
+
+[tool]
+script = "https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh"
+self_update = ["update"]
+
+# The question keeps its text after an answer; only its step mark changes,
+# from the active one to the submitted one.
+[[rules]]
+id = "tool_approval"
+state = "blocked"
+priority = 900
+region = "whole_recent"
+visible_blocker = true
+line_regex = ['^\s*[◆*]\s+Goose would like to call']
+
+[[rules]]
+id = "thinking_spinner"
+state = "working"
+priority = 500
+region = "bottom_non_empty_lines(3)"
+visible_working = true
+contains = ["Ctrl+C to interrupt"]

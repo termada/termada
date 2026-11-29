@@ -1,0 +1,13 @@
+{"write": {"path": "$HOME/.claude/projects/replay/$SESSION.jsonl", "text": ""}}
+{"hook": {"payload": {"hook_event_name": "SessionStart", "session_id": "$SESSION", "transcript_path": "$HOME/.claude/projects/replay/$SESSION.jsonl", "cwd": "$CWD", "permission_mode": "default", "source": "startup", "model": "replay"}}}
+{"print": "Replay agent: adding a greeting to hello.txt"}
+{"sleep_ms": 300}
+{"hook": {"payload": {"hook_event_name": "UserPromptSubmit", "session_id": "$SESSION", "transcript_path": "$HOME/.claude/projects/replay/$SESSION.jsonl", "cwd": "$CWD", "permission_mode": "default", "prompt": "Add a greeting to hello.txt"}}}
+{"sleep_ms": 600}
+{"hook": {"payload": {"hook_event_name": "PreToolUse", "session_id": "$SESSION", "transcript_path": "$HOME/.claude/projects/replay/$SESSION.jsonl", "cwd": "$CWD", "permission_mode": "default", "tool_name": "Edit", "tool_input": {"file_path": "$CWD/hello.txt", "old_string": "hello\n", "new_string": "hello\nnice to meet you\n"}, "tool_use_id": "toolu_replay_1"}}}
+{"write": {"path": "hello.txt", "text": "hello\nnice to meet you\n"}}
+{"hook": {"payload": {"hook_event_name": "PostToolUse", "session_id": "$SESSION", "transcript_path": "$HOME/.claude/projects/replay/$SESSION.jsonl", "cwd": "$CWD", "permission_mode": "default", "tool_name": "Edit", "tool_input": {"file_path": "$CWD/hello.txt", "old_string": "hello\n", "new_string": "hello\nnice to meet you\n"}, "tool_response": {"filePath": "$CWD/hello.txt"}, "tool_use_id": "toolu_replay_1"}}}
+{"sleep_ms": 400}
+{"hook": {"payload": {"hook_event_name": "PostToolUse", "session_id": "$SESSION", "transcript_path": "$HOME/.claude/projects/replay/$SESSION.jsonl", "cwd": "$CWD", "permission_mode": "default", "tool_name": "Bash", "tool_input": {"command": "cargo test", "description": "Run the tests"}, "tool_response": {"stdout": "test result: ok. 3 passed", "stderr": "", "interrupted": false}, "tool_use_id": "toolu_replay_2"}}}
+{"print": "Replay agent: done."}
+{"hook": {"payload": {"hook_event_name": "Stop", "session_id": "$SESSION", "transcript_path": "$HOME/.claude/projects/replay/$SESSION.jsonl", "cwd": "$CWD", "permission_mode": "default", "stop_hook_active": false, "last_assistant_message": "Added a greeting to hello.txt."}}}

@@ -1,0 +1,30 @@
+ Agents ───────── Projects  │  Refactor the session st…    +                        ⁵
+   Search agents…       +  │  claude  Working    ⤢ ⋯ ×  │  claude  Approval
+                             │$ claude                     │
+ ▾ api   m… ↑1 ↓2   1m  + ▕│                             │
+     Rate limiter for… 10d ▕│> Refactor the session store │
+ ▾ billing           2m  + ▕│                             │
+     Invoice export     4m ▕│  Working…                   │
+   infra             6m  + ▕│                             │
+ ▾ mobile            9m  + ▕│                             │
+     Offline cache     10h ▕│                             │
+   ops              12m  + ▕│                             │
+ ▾ search           15m  + ▕│                             │
+     Reindex job       15m ▕│                             │
+ ▾ data             30m  + ▕│                             │
+     Backfill events   30m ▕│                             │
+   research         45m  + ▕│                             │
+ ▸ web   landing-co… 2h  + ▕│                             │
+ ▾ docs              3h  + ▕│                             │
+     Release notes     10d ▕│                             │
+     Analytics, UI, Em… 3h ▕│                             │
+   design             1d  + ▕│                             │
+   auth               3d  + ▕│                             │
+                            ▕│                             │
+ Working 6 ────────────── ▾ ▕│                             │
+▎  Refactor the session s… ▕│                             │
+▎   api          Working 1m ▕│                             │
+~  Stripe webhook retries  ▕│                             │
+    billing      Working 2m ▕│                             │
+                            ▕│                             │
+ settings  keys  menu       «│ NAVIGATE  esc back  ↑/↓ move  tab section  enter open  / se

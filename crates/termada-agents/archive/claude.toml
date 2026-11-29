@@ -1,0 +1,6 @@
+# Which files hold a Claude Code session's transcript: the session's .jsonl
+# file and the folder of the same name beside it (subagent transcripts and
+# saved tool results). Claude forks copy the whole conversation, so a
+# session never depends on another.
+companion_folder = true
+base_pointers = []

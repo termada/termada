@@ -1,0 +1,44 @@
+name: Bug
+description: Something in Termada does not work as the guide says.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `termada triage` can work through the problem with you first and write
+        this report for you; file its report with the Triage report form.
+  - type: textarea
+    id: saw
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      description: From a fresh `termada`, what to do to see it.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: termada --version
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: termada doctor --json
+      description: It prints your folders; take out what should stay private.
+      render: json
+    validations:
+      required: false
+  - type: input
+    id: terminal
+    attributes:
+      label: Terminal and platform
+      placeholder: Ghostty 1.2 on macOS 15, or over ssh from an iPhone
+    validations:
+      required: false

@@ -1,0 +1,8 @@
+id = "omp"
+version = "2026.11.22.2"
+min_engine_version = 7
+updated_at = "2026-11-22T00:00:00Z"
+
+[agent]
+package_paths = ["node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js"]
+resume = ["omp", "--resume={file}"]

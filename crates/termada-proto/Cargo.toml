@@ -1,0 +1,22 @@
+[package]
+name = "termada-proto"
+description = "Termada protocol types and framing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+ciborium.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+ulid.workspace = true
+zstd.workspace = true
+
+[lints]
+workspace = true

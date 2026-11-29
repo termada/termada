@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  pull_request:
+    paths-ignore:
+      - "**.md"
+      - "guide/**"
+      - "assets/**"
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "guide/**"
+      - "assets/**"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "1"
+  CARGO_PROFILE_TEST_DEBUG: "1"
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+
+      - name: Setup
+        uses: ./.github/actions/setup
+        with:
+          components: rustfmt,clippy
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo lint
+
+      - name: Docs
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --exclude ghostty-vt --no-deps --locked
+
+  test:
+    name: Test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      # Pull requests test on Linux; macOS and Windows, billed at several
+      # times its rate, test each push to main.
+      matrix:
+        include: ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"name":"Linux","os":"ubuntu-24.04"}]'
+          || '[{"name":"Linux","os":"ubuntu-24.04"},{"name":"macOS","os":"macos-latest"},{"name":"Windows","os":"windows-2022","test-args":"--lib --bins"}]') }}
+    steps:
+      - name: Configure Git
+        run: git config --global core.autocrlf false
+
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+
+      - name: Setup
+        uses: ./.github/actions/setup
+        with:
+          nextest: "true"
+
+      - name: Test
+        run: cargo nextest run --workspace --locked --no-fail-fast --profile ci ${{ matrix.test-args }}
+
+      - name: Build
+        if: runner.os == 'Windows' && !cancelled()
+        run: cargo build --locked -p termada
+
+      - name: Smoke test
+        if: runner.os == 'Windows' && !cancelled()
+        timeout-minutes: 10
+        shell: pwsh
+        run: ./.github/scripts/smoke-windows.ps1 -Binary target\debug\termada.exe

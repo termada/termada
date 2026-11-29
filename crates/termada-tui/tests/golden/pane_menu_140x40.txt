@@ -1,0 +1,40 @@
+ Agents ───────── Projects  │  Refactor the session st…    +                                                                          ⁵
+   Search agents…       +  │  claude  Working                             ⤢ ⋯ ×  │  claude  Approval
+                             │$ claude                                              │
+ ▾ api   ma… ↑1 ↓2   1m +  │                                                      │
+     Rate limiter for … 10d │> Refactor the session store                          │
+ ▾ billing            2m +  │                                                      │
+     Invoice export      4m │  Working…                                            │
+   infra              6m +  │                                                      │
+ ▾ mobile             9m +  │                                                      │
+     Offline cache      10h │                                                      │
+   ops               12m +  │                                                      │
+ ▾ search            15m +  │                                                      │
+     Reindex job        15m │                              ┌───────────────────────────────┐
+ ▾ data              30m +  │                              │ Rename…              prefix P │
+     Backfill events    30m │                              │ Rename project…      prefix W │
+   research          45m +  │                              │───────────────────────────────│
+ ▾ web   landing-copy 2h +  │                              │ Split right          prefix v │
+     Landing page copy   2h │                              │ Split down           prefix - │
+ ▾ docs               3h +  │                              │ New pane with…          alt+a │
+     Release notes      10d │                              │ Flip split              alt+j │
+     Analytics, UI, Ema… 3h │                              │ Zoom                    alt+f │┌────────────────────┐
+   design              1d +  │                              │ Move to ›                     ││ New tab   prefix m │
+   auth                3d +  │                              │───────────────────────────────││────────────────────│
+                             │                              │ Pin to top                    ││ New project here   │
+ Working 6 ─────────────── ▾ │                              │ Settle                        ││ Project web        │
+▎  Refactor the session st… │                              │ Snooze ›                      ││ Project billing    │
+▎   api           Working 1m │                              │ Agent ›                       ││ Project search     │
+~  Stripe webhook retries   │                              │ Terminal ›                    ││ Project infra      │
+    billing       Working 2m │                              │───────────────────────────────││ Project docs       │
+   Terraform plan review    │                              │ Archive                       ││ Project mobile     │
+    infra         Working 6m │                              │ Close (keeps running)   alt+w ││ Project data       │
+   Push notifications       │                              │ End chat                      ││ Project auth       │
+    mobile        Working 9m │                              └───────────────────────────────┘│ Project ops        │
+   Pager rotation           │                                                      │        │ Project design     │
+    ops          Working 12m │                                                      │        │ Project research   │
+   Vector index benchmarks  │                                                      │        └────────────────────┘
+    research     Working 45m │                                                      │
+                             │                                                      │
+ Settled 3 ─────────────── ▸ │                                                      │
+ settings  keys  menu       «│                                                      │

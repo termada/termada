@@ -1,0 +1,8 @@
+# Which files hold a Codex session's transcript: the rollout file alone. A
+# fork reads its history from its base session's file, named by
+# history_base in the rollout's first line, so the base must stay or come
+# back first.
+companion_folder = false
+base_pointers = ["/payload/history_base/thread_id", "/history_base/thread_id"]
+history_index = "thread_history_1.sqlite"
+fork_folders = ["sessions", "archived_sessions"]

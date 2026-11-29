@@ -1,0 +1,5 @@
+# Installed by termada; `termada connect hermes` overwrites it.
+# TERMADA_INTEGRATION_ID=hermes
+name: termada-agent-state
+version: "1.0"
+description: Report Hermes Agent sessions and turns to Termada panes

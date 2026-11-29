@@ -1,0 +1,9 @@
+id = "empryo"
+version = "2026.11.22.2"
+min_engine_version = 7
+name = "Empryo"
+updated_at = "2026-11-22T00:00:00Z"
+aliases = ["soulforge"]
+
+[agent]
+command = "soulforge"

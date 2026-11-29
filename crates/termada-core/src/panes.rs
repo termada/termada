@@ -1,0 +1,390 @@
+//! Starting panes and finding their threads: one keeper per pane holds the
+//! PTY, and the daemon borrows a duplicate of its master.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+
+use termada_agents::Environment;
+use termada_config::{Config, ShellMode, TerminalConfig};
+use termada_keeper::KeeperSpec;
+use termada_proto::{Pane, PaneId, Size, TabId, WorkspaceId};
+
+use crate::pane_actor::{self, Facts, PaneCmd, PaneFiles, PaneHandle, Saved, Start};
+use crate::paths::Paths;
+use crate::program_resume;
+
+/// The size a pane starts at, before any client attaches.
+pub const DEFAULT_SIZE: Size = Size { cols: 80, rows: 24 };
+
+/// Running panes by ID. Runtime handles only; facts live in the store.
+#[derive(Debug, Clone, Default)]
+pub struct Panes(Arc<RwLock<Registry>>);
+
+#[derive(Debug, Default)]
+struct Registry {
+    running: HashMap<PaneId, PaneHandle>,
+    /// Input for panes whose keeper is still starting, sent once it runs.
+    held: HashMap<PaneId, Vec<PaneCmd>>,
+    /// The user's terminal colours, last reported by a window.
+    host_colors: Option<HostColors>,
+}
+
+/// A terminal's default text and background colours, `[r, g, b]`.
+type HostColors = (Option<[u8; 3]>, Option<[u8; 3]>);
+
+impl Panes {
+    /// The pane's handle, if its thread is running.
+    pub fn get(&self, pane: PaneId) -> Option<PaneHandle> {
+        self.0.read().ok()?.running.get(&pane).cloned()
+    }
+
+    /// Sends `cmd` to the pane's thread, or holds it until the thread starts,
+    /// so text sent right after a pane is created is not lost.
+    pub(crate) fn send_or_hold(&self, pane: PaneId, cmd: PaneCmd) {
+        let Ok(mut map) = self.0.write() else {
+            return;
+        };
+        match map.running.get(&pane) {
+            Some(handle) => {
+                handle.send(cmd);
+            }
+            None => map.held.entry(pane).or_default().push(cmd),
+        }
+    }
+
+    /// Gives every pane, and each one started later, the colours of the
+    /// terminal a window runs in.
+    pub(crate) fn set_host_colors(&self, text: Option<[u8; 3]>, background: Option<[u8; 3]>) {
+        let Ok(mut map) = self.0.write() else {
+            return;
+        };
+        if map.host_colors == Some((text, background)) {
+            return;
+        }
+        map.host_colors = Some((text, background));
+        for handle in map.running.values() {
+            handle.send(PaneCmd::HostColors { text, background });
+        }
+    }
+
+    pub(crate) fn insert(&self, pane: PaneId, handle: PaneHandle) {
+        if let Ok(mut map) = self.0.write() {
+            if let Some((text, background)) = map.host_colors {
+                handle.send(PaneCmd::HostColors { text, background });
+            }
+            for cmd in map.held.remove(&pane).unwrap_or_default() {
+                handle.send(cmd);
+            }
+            map.running.insert(pane, handle);
+        }
+    }
+
+    pub(crate) fn remove(&self, pane: PaneId) -> Option<PaneHandle> {
+        let mut map = self.0.write().ok()?;
+        map.held.remove(&pane);
+        map.running.remove(&pane)
+    }
+}
+
+/// Everything a pane's program needs to know about where it runs.
+#[derive(Debug, Clone)]
+pub struct Launch {
+    pub pane: Pane,
+    /// Its workspace.
+    pub workspace: WorkspaceId,
+    /// Its tab.
+    pub tab: TabId,
+    /// The environment its program starts from, in place of the
+    /// daemon's; see [`Carried`].
+    pub env: Option<Environment>,
+}
+
+/// Environments handed from an ending program to the one starting in its
+/// place, so a restarted agent keeps the account, keys and `PATH` it ran
+/// with. Held in memory only, and never printed: values may be keys.
+#[derive(Clone, Default)]
+pub struct Carried(Arc<Mutex<HashMap<PaneId, Environment>>>);
+
+impl Carried {
+    /// Keeps `env` for the next program `pane` starts.
+    pub fn keep(&self, pane: PaneId, env: Environment) {
+        if let Ok(mut map) = self.0.lock() {
+            map.insert(pane, env);
+        }
+    }
+
+    /// The environment kept for `pane`, taken.
+    pub fn take(&self, pane: PaneId) -> Option<Environment> {
+        self.0.lock().ok()?.remove(&pane)
+    }
+}
+
+impl fmt::Debug for Carried {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let panes: Vec<PaneId> = self
+            .0
+            .lock()
+            .map(|map| map.keys().copied().collect())
+            .unwrap_or_default();
+        f.debug_tuple("Carried").field(&panes).finish()
+    }
+}
+
+/// Panes whose program Termada is ending to start another in its place
+/// (e.g. a restart), from just before it signals the program until the pane
+/// starts again: their exit is not the program quitting.
+#[derive(Clone, Debug, Default)]
+pub struct Ending(Arc<Mutex<HashSet<PaneId>>>);
+
+impl Ending {
+    /// Notes that Termada is ending `pane`'s program.
+    pub fn mark(&self, pane: PaneId) {
+        if let Ok(mut set) = self.0.lock() {
+            set.insert(pane);
+        }
+    }
+
+    /// Notes that `pane` started again, or will not.
+    pub fn clear(&self, pane: PaneId) {
+        if let Ok(mut set) = self.0.lock() {
+            set.remove(&pane);
+        }
+    }
+
+    /// Whether Termada is ending `pane`'s program.
+    pub fn has(&self, pane: PaneId) -> bool {
+        self.0.lock().is_ok_and(|set| set.contains(&pane))
+    }
+}
+
+/// The settings panes start with: the config file read now, so a change
+/// applies to the next pane. A file that cannot be used is logged and the
+/// defaults apply.
+pub fn settings() -> Config {
+    match termada_config::current() {
+        Ok(loaded) => loaded.config,
+        Err(e) => {
+            tracing::warn!(error = %e, "config not used");
+            Config::default()
+        }
+    }
+}
+
+/// The program a pane runs: its own argv, or the configured shell.
+pub fn program(argv: &[String], terminal: &TerminalConfig) -> Vec<String> {
+    if !argv.is_empty() {
+        return argv.to_vec();
+    }
+    let shell = Some(terminal.default_shell.clone())
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.is_empty()))
+        .unwrap_or_else(|| "/bin/sh".into());
+    match terminal.shell_mode {
+        // Windows shells have no login mode.
+        ShellMode::Auto | ShellMode::Login if cfg!(unix) => vec![shell, "-l".into()],
+        _ => vec![shell],
+    }
+}
+
+/// The environment every pane gets.
+fn environment(paths: &Paths, launch: &Launch, bin: &Path) -> Vec<(String, String)> {
+    let machine = paths.machine_id().unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "no machine ID for the pane");
+        String::new()
+    });
+    vec![
+        ("TERMADA_MACHINE_ID".into(), machine),
+        ("TERM".into(), ghostty_vt::TERM.into()),
+        ("COLORTERM".into(), "truecolor".into()),
+        ("TERMADA_ENV".into(), "1".into()),
+        (
+            "TERMADA_SOCKET_PATH".into(),
+            paths.pane_sock().display().to_string(),
+        ),
+        ("TERMADA_PANE_ID".into(), launch.pane.id.to_string()),
+        ("TERMADA_TAB_ID".into(), launch.tab.to_string()),
+        ("TERMADA_WORKSPACE_ID".into(), launch.workspace.to_string()),
+        ("TERMADA_BIN_PATH".into(), bin.display().to_string()),
+    ]
+}
+
+/// Starts a keeper for the pane at `size`, adopts it, and starts the
+/// pane's thread. Blocking: call from a blocking context.
+pub fn start(
+    paths: &Paths,
+    bin: &Path,
+    launch: &Launch,
+    size: Size,
+    facts: Facts,
+    settings: &Config,
+) -> io::Result<(PaneHandle, u32)> {
+    let socket = paths.keeper_sock(launch.pane.id);
+    let cwd = usable_cwd(&launch.pane.cwd);
+    let mut env = environment(paths, launch, bin);
+    env.extend(
+        resume_token(paths, launch.pane.id, settings)
+            .map(|t| (program_resume::TOKEN_VAR.into(), t)),
+    );
+    let spec = KeeperSpec {
+        pane: launch.pane.id.to_string(),
+        socket: socket.clone(),
+        cwd,
+        argv: program(&launch.pane.argv, &settings.terminal),
+        base_env: Some(base_env(launch)),
+        env,
+        cols: size.cols,
+        rows: size.rows,
+    };
+    termada_keeper::spawn_detached(bin, &spec)?;
+    adopt(
+        &socket,
+        launch.pane.id,
+        Start::Fresh(size),
+        facts,
+        settings.advanced.scrollback_limit_bytes,
+        saved(paths, launch.pane.id, settings),
+        Some(files(paths, launch.pane.id)),
+    )
+}
+
+/// Where `pane` keeps what its program set.
+pub fn files(paths: &Paths, pane: PaneId) -> PaneFiles {
+    PaneFiles {
+        modes: paths.pane_modes(pane),
+        resume: paths.program_resume(pane),
+        run: paths.resume_run(pane),
+    }
+}
+
+/// A new token for `pane`'s program, kept with no command yet. `None`,
+/// with the pane's earlier token and command deleted, when `[session]
+/// resume_programs_on_restore` is off or programs may not resume here.
+fn resume_token(paths: &Paths, pane: PaneId, settings: &Config) -> Option<String> {
+    let path = paths.program_resume(pane);
+    let offered = settings.session.resume_programs_on_restore && programs_may_resume();
+    let made = offered.then(|| {
+        program_resume::new_token().and_then(|token| {
+            let kept = program_resume::Kept {
+                token: token.clone(),
+                record: None,
+            };
+            program_resume::write(&path, &kept).map(|()| token)
+        })
+    });
+    match made {
+        Some(Ok(token)) => return Some(token),
+        Some(Err(e)) => tracing::warn!(%pane, error = %e, "no program resume for the pane"),
+        None => {}
+    }
+    // An earlier program's command must not outlive it.
+    if let Err(e) = std::fs::remove_file(&path)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        tracing::warn!(%pane, error = %e, "program resume not deleted");
+    }
+    None
+}
+
+/// False for a daemon running as root, which would resume commands with
+/// root's rights.
+#[cfg(unix)]
+fn programs_may_resume() -> bool {
+    termada_support::process::own_user() != 0
+}
+
+/// Windows has no user IDs to resume a program's command as.
+#[cfg(windows)]
+fn programs_may_resume() -> bool {
+    false
+}
+
+/// Where the pane's output is saved, or `None` with saving off, which
+/// also deletes output saved before.
+pub fn saved(paths: &Paths, pane: PaneId, settings: &Config) -> Option<Saved> {
+    let path = paths.saved_output(pane);
+    match settings.advanced.saved_output_lines {
+        0 => {
+            if let Err(e) = std::fs::remove_file(&path)
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                tracing::warn!(%pane, error = %e, "saved output not deleted");
+            }
+            None
+        }
+        lines => Some(Saved { path, lines }),
+    }
+}
+
+/// Adopts the keeper listening on `socket` and starts the pane's thread.
+pub fn adopt(
+    socket: &Path,
+    pane: PaneId,
+    start: Start,
+    facts: Facts,
+    scrollback_bytes: usize,
+    saved: Option<Saved>,
+    files: Option<PaneFiles>,
+) -> io::Result<(PaneHandle, u32)> {
+    let (adopted, link) = termada_keeper::adopt(socket)?;
+    let child = adopted.child_pid;
+    let handle = pane_actor::spawn(
+        pane,
+        adopted,
+        link,
+        start,
+        facts,
+        scrollback_bytes,
+        saved,
+        files,
+    )?;
+    Ok((handle, child))
+}
+
+/// The environment the pane's program starts from: the launching client's,
+/// else the daemon's, without the variables naming the session either was
+/// started from or the token of the terminal it runs in.
+fn base_env(launch: &Launch) -> Environment {
+    launch
+        .env
+        .clone()
+        .unwrap_or_else(|| std::env::vars_os().collect())
+        .into_iter()
+        .filter(|(name, _)| {
+            let name = name.to_string_lossy();
+            !termada_agents::session_marker(&name) && name != program_resume::TOKEN_VAR
+        })
+        .collect()
+}
+
+/// The pane's folder, or the home folder if it no longer exists.
+fn usable_cwd(cwd: &Path) -> PathBuf {
+    if cwd.is_dir() {
+        return cwd.to_path_buf();
+    }
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|h| h.is_dir())
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_mode_decides_the_login_flag() {
+        let zsh = |shell_mode| TerminalConfig {
+            default_shell: "/bin/zsh".into(),
+            shell_mode,
+            ..TerminalConfig::default()
+        };
+        assert_eq!(program(&[], &zsh(ShellMode::NonLogin)), vec!["/bin/zsh"]);
+        assert_eq!(program(&[], &zsh(ShellMode::Login)), vec!["/bin/zsh", "-l"]);
+        assert_eq!(program(&[], &zsh(ShellMode::Auto)), vec!["/bin/zsh", "-l"]);
+        let own = vec!["htop".to_owned()];
+        assert_eq!(program(&own, &zsh(ShellMode::Login)), own);
+    }
+}

@@ -1,0 +1,20 @@
+ ● api               tab Refactor the session st… │
+ ◉ 2 needs you · ● 1 failed · ● 2 done …     ⁵  │ switch
+  Diff   Files   Processes                                ×
+  ⌂ api ▾   Uncommitted ▾  4 files · +5 −2  ▸ Collapse all
+▾ M src/store.rs ──────────────────────────────────── +2 −1
+      ⋯ 9 lines · impl Store { ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+10 10       pub fn open(path: &Path) -> Result<Self> {
+11 11           let file = File::open(path)?;
+12    -         let limit = 100;
+   12 +         let limit = 250;
+   13 +         let cache = Cache::new(limit);
+13 14           Ok(Self { file, limit })
+14 15       }
+15 16   }
+▾ A README.md ─────────────────────────────────────── +2 −0
+       ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+    1 + # Store
+    2 + A small key-value store that keeps its index in
+        memory and its values on disk, compacting the log
+ ⏎ close  v viewed  c comment  esc pane  ? keys  q close

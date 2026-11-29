@@ -1,0 +1,13 @@
+[alias]
+lint = "clippy --workspace --exclude ghostty-vt --all-targets -- -D warnings"
+
+# Linux releases are static, so they run on any distribution.
+[env]
+CC_x86_64_unknown_linux_musl = { value = "scripts/musl-cc", relative = true }
+CXX_x86_64_unknown_linux_musl = { value = "scripts/musl-c++", relative = true }
+CC_aarch64_unknown_linux_musl = { value = "scripts/musl-cc", relative = true }
+CXX_aarch64_unknown_linux_musl = { value = "scripts/musl-c++", relative = true }
+
+# A clean Windows install has no Visual C++ runtime.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

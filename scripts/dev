@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# Runs this checkout of Termada on a private home, one per worktree, so
+# working on it never touches the Termada you use.
+#
+#   scripts/dev up                 build, and start a window and its daemon
+#   scripts/dev attach             look at that window (detach with C-b d)
+#   scripts/dev screen             print what the window shows
+#   scripts/dev keys KEY...        press keys in the window, as tmux names them
+#   scripts/dev run ARGS...        run `termada ARGS` against the dev daemon
+#   scripts/dev replay SCENARIO    play a free agent from crates/termada/examples/replay
+#   scripts/dev hook PANE AGENT JSON   report a hook payload from PANE's agent
+#   scripts/dev where              print the private home's folder
+#   scripts/dev stop               close the panes and end the daemon
+#   scripts/dev reset              stop, and delete the private home
+set -euo pipefail
+
+REPO=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
+BIN=$REPO/target/debug/termada
+REPLAY=$REPO/target/debug/examples/replay_agent
+SCENARIOS=$REPO/crates/termada/examples/replay
+# Short and stable: a Unix socket path must fit in 104 bytes on macOS.
+ID=$(printf %s "$REPO" | git hash-object --stdin | cut -c1-8)
+ROOT=/tmp/termada-dev-$ID
+TOOLS=$ROOT/tools
+SOCK=termada-dev-$ID
+
+SCRATCH_ENV=(
+  HOME="$ROOT/user"
+  TERMADA_HOME="$ROOT/th"
+  TERMADA_REPLAY="$ROOT/scenario.jsonl"
+  XDG_RUNTIME_DIR="$ROOT/run"
+  TMUX_TMPDIR="$ROOT/run"
+  XDG_CONFIG_HOME="$ROOT/user/.config"
+  XDG_DATA_HOME="$ROOT/user/.local/share"
+  XDG_STATE_HOME="$ROOT/user/.local/state"
+  XDG_CACHE_HOME="$ROOT/user/.cache"
+  CLAUDE_CONFIG_DIR="$ROOT/user/.claude"
+  CODEX_HOME="$ROOT/user/.codex"
+  GIT_CONFIG_GLOBAL="$ROOT/gitconfig"
+  PATH="$TOOLS:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+  SHELL=/bin/bash
+  TERM=xterm-256color
+  LANG=C.UTF-8
+)
+
+# Runs a command with only the private variables, so nothing from the
+# session you run this in can reach your daemon, agents or config.
+T() { env -i "${SCRATCH_ENV[@]}" "$@"; }
+
+running() { T tmux -L "$SOCK" has-session 2>/dev/null; }
+
+first_pane() {
+  T "$BIN" pane list --json |
+    python3 -I -c 'import json, sys; print(json.load(sys.stdin)[0]["id"])'
+}
+
+prepare() {
+  mkdir -p "$ROOT/user" "$ROOT/th" "$ROOT/run" "$TOOLS" "$ROOT/project"
+  : >"$ROOT/user/.bashrc"
+  ln -sf "$BIN" "$TOOLS/termada"
+  [[ -f $ROOT/gitconfig ]] || printf '[user]\n\tname = Dev\n\temail = dev@example.com\n' >"$ROOT/gitconfig"
+  if [[ ! -d $ROOT/project/.git ]]; then
+    T git -C "$ROOT/project" init -q -b main
+    printf 'hello\n' >"$ROOT/project/hello.txt"
+    T git -C "$ROOT/project" add hello.txt
+    T git -C "$ROOT/project" commit -q -m "first commit"
+  fi
+}
+
+# Stops unless the daemon answering is the private one under $ROOT.
+guard() {
+  local where
+  where=$(T "$BIN" doctor --json 2>/dev/null || true)
+  [[ "$where" == *"$ROOT"* ]] || [[ -S "$ROOT/th/run/daemon.sock" ]] || {
+    echo "stopped: the dev daemon socket is missing under $ROOT" >&2
+    exit 3
+  }
+}
+
+up() {
+  (cd "$REPO" && cargo build -q -p termada --bin termada --example replay_agent)
+  prepare
+  if ! running; then
+    # From the private project, so a pane never opens in this checkout.
+    (cd "$ROOT/project" && T tmux -L "$SOCK" -f /dev/null new-session -d -x 160 -y 40 "$BIN --local")
+  fi
+  for _ in $(seq 50); do
+    if [[ $(T "$BIN" pane list --json 2>/dev/null || true) == *pane_* ]]; then
+      guard
+      return 0
+    fi
+    sleep 0.2
+  done
+  echo "the dev daemon did not start; its log is in $ROOT/th/logs" >&2
+  return 1
+}
+
+replay() {
+  local name=${1:?usage: scripts/dev replay SCENARIO}
+  local file=$SCENARIOS/$name.jsonl
+  [[ -f $file ]] || {
+    echo "no scenario $name; have: $(basename -s .jsonl "$SCENARIOS"/*.jsonl | tr '\n' ' ')" >&2
+    exit 2
+  }
+  up
+  cp "$file" "$ROOT/scenario.jsonl"
+  # The file's first word names the agent it stands in for.
+  local agent=${name%%-*}
+  ln -sf "$REPLAY" "$TOOLS/$agent"
+  T "$BIN" pane run "$(first_pane)" "cd $ROOT/project && $agent"
+}
+
+stop() {
+  [[ -d $ROOT ]] || return 0
+  local pane
+  # Panes outlive their daemon in keepers, so close them first.
+  if [[ -x $BIN ]]; then
+    for pane in $(T "$BIN" pane list --json 2>/dev/null |
+      python3 -I -c 'import json, sys; print(*(p["id"] for p in json.load(sys.stdin)))' 2>/dev/null || true); do
+      T "$BIN" pane close "$pane" >/dev/null 2>&1 || true
+    done
+  fi
+  T tmux -L "$SOCK" kill-server 2>/dev/null || true
+  local lock=$ROOT/th/run/daemon.lock pid
+  if [[ -f $lock ]]; then
+    pid=$(tr -dc '0-9' <"$lock")
+    if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; fi
+  fi
+}
+
+command=${1:-up}
+[[ $# -gt 0 ]] && shift
+case $command in
+  up) up ;;
+  attach) up && exec env -i "${SCRATCH_ENV[@]}" tmux -L "$SOCK" attach ;;
+  screen) T tmux -L "$SOCK" capture-pane -p ;;
+  keys) T tmux -L "$SOCK" send-keys "$@" ;;
+  run) T "$BIN" "$@" ;;
+  replay) replay "$@" ;;
+  hook)
+    T env TERMADA_ENV=1 TERMADA_SOCKET_PATH="$ROOT/th/run/pane.sock" \
+      TERMADA_PANE_ID="$1" "$BIN" pane hook "$2" <<<"$3"
+    ;;
+  where) echo "$ROOT" ;;
+  stop) stop ;;
+  reset) stop && rm -rf -- "$ROOT" ;;
+  *)
+    sed -n '2,16s/^# \{0,1\}//p' "${BASH_SOURCE[0]}" >&2
+    exit 2
+    ;;
+esac

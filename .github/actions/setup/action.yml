@@ -1,0 +1,70 @@
+name: Setup
+description: Install the pinned Rust and Zig toolchains and load build caches.
+
+inputs:
+  components:
+    description: Rust components to install.
+    default: ""
+  targets:
+    description: Rust targets to install.
+    default: ""
+  nextest:
+    description: Install cargo-nextest.
+    default: "false"
+  cache:
+    description: Use build caches.
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Read tool versions
+      id: versions
+      shell: bash
+      run: |
+        {
+          echo "rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+          echo "zig=$(sed -n 's/^zig = "\(.*\)"$/\1/p' mise.toml)"
+          echo "nextest=$(sed -n 's/^"github:nextest-rs\/nextest" = { version = "\([^"]*\)".*/\1/p' mise.toml)"
+        } >> "$GITHUB_OUTPUT"
+        {
+          echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache/local"
+          echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache/global"
+        } >> "$GITHUB_ENV"
+
+    - name: Install Rust
+      uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
+      with:
+        toolchain: ${{ steps.versions.outputs.rust }}
+        components: ${{ inputs.components }}
+        targets: ${{ inputs.targets }}
+
+    - name: Install Zig
+      uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
+      with:
+        version: ${{ steps.versions.outputs.zig }}
+
+    - name: Install nextest
+      if: inputs.nextest == 'true'
+      uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
+      with:
+        tool: cargo-nextest@${{ steps.versions.outputs.nextest }}
+
+    - name: Install Linux libraries
+      if: runner.os == 'Linux'
+      shell: bash
+      run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+
+    - name: Cache Zig
+      if: inputs.cache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: .zig-cache
+        key: zig-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.zig }}-${{ hashFiles('vendor/libghostty-vt/**') }}
+
+    - name: Cache Rust
+      if: inputs.cache == 'true'
+      uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+      with:
+        key: ${{ runner.os }}
+        save-if: ${{ github.event_name == 'push' }}

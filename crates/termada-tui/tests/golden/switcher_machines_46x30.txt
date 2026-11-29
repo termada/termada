@@ -1,0 +1,30 @@
+ ● a…  tab Refactor the session st… │
+ ◉ 2 needs you · ● 1 failed …   ⁵  │ × close
+ Agents ────────────────────────── Projects 
+   Search agents…                        +
+
+ ▾ api   main ↑1 ↓2      devbox   1m  ⋯  + ▕
+     Rate limiter for the public API 10d  ⋯ ▕
+ ▾ billing                devbox   2m  ⋯  + ▕
+     Invoice export                   4m  ⋯ ▕
+   infra                  laptop   6m  ⋯  + ▕
+ ▾ mobile                 laptop   9m  ⋯  + ▕
+     Offline cache                   10h  ⋯ ▕
+   ops                   laptop   12m  ⋯  + ▕
+ ▾ search                devbox   15m  ⋯  + ▕
+     Reindex job                     15m  ⋯ ▕
+ ▾ data                  laptop   30m  ⋯  + ▕
+     Backfill events                 30m  ⋯ ▕
+   research              laptop   45m  ⋯  + ▕
+ ▾ web   landing-copy      devbox  2h  ⋯  + ▕
+     Landing page copy                2h  ⋯ ▕
+ ▾ docs                   laptop   3h  ⋯  + ▕
+     Release notes                   10d  ⋯ ▕
+     Analytics, UI, Email             3h  ⋯ ▕
+   design                   laptop  1d  ⋯  + ▕
+   auth                     laptop  3d  ⋯  + ▕
+                                             ▕
+ Working 6 ─────────────────────────────── ▾ ▕
+▎  Refactor the session store             ⋯ ▕
+▎   api · devbox                  Working 1m ▕
+ settings  keys  menu

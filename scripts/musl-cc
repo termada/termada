@@ -1,0 +1,45 @@
+#!/bin/sh
+# The C compiler for static Linux builds: Zig, for the target Cargo asks for.
+# Cargo's triple names a vendor Zig does not take. Zig's default checks in an
+# unoptimized build need a runtime that Rust does not link.
+set -eu
+tool=cc
+case $0 in *c++) tool=c++ ;; esac
+target=
+expect_target=0
+for arg do
+    shift
+    if [ "$expect_target" -eq 1 ]; then
+        expect_target=0
+        case $arg in
+        *-unknown-linux-musl) target=${arg%%-*}-linux-musl ;;
+        *-linux-musl) target=$arg ;;
+        *) set -- "$@" -target "$arg" ;;
+        esac
+        continue
+    fi
+    case $arg in
+    --target=*-unknown-linux-musl)
+        target=${arg#--target=}
+        target=${target%%-*}-linux-musl
+        ;;
+    --target=*-linux-musl)
+        target=${arg#--target=}
+        ;;
+    -target)
+        expect_target=1
+        ;;
+    *) set -- "$@" "$arg" ;;
+    esac
+done
+if [ -z "$target" ]; then
+    case "${TARGET:-${CARGO_CFG_TARGET_ARCH:-}}" in
+    x86_64*) target=x86_64-linux-musl ;;
+    aarch64*) target=aarch64-linux-musl ;;
+    *)
+        printf 'musl-cc: refusing to fall back to host glibc without a musl target\n' >&2
+        exit 1
+        ;;
+    esac
+fi
+exec zig "$tool" -target "$target" -fno-sanitize=undefined "$@"

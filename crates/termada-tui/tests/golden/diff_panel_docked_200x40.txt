@@ -1,0 +1,40 @@
+ Agents ───────── Projects  │  Refactor the session st…    +                                                         ⁵  │  Diff   Files   Processes                                                ×
+   Search agents…       +  │  claude  Working                     ⤢ ⋯ ×  │  claude  Approval                           │  ⌂ api ▾   Turn 3 ▾  4 files · +5 −2 · 3 min · finished    ▸ Collapse all
+                             │$ claude                                      │                                              │src/                       │▾ M src/store.rs ──────────────────────── +2 −1
+ ▾ api   ma… ↑1 ↓2   1m +  │                                              │                                              │  M store.rs          +2 −1│      ⋯ 9 lines · impl Store { ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+     Rate limiter for … 10d │> Refactor the session store                  │                                              │A README.md           +2 −0│10 10       pub fn open(path: &Path) -> Result<›
+ ▾ billing            2m +  │                                              │                                              │assets/                    │11 11           let file = File::open(path)?;
+     Invoice export      4m │  Working…                                    │                                              │  A logo.png          +0 −0│12    -         let limit = 100;
+   infra              6m +  │                                              │                                              │also changed               │   12 +         let limit = 250;
+ ▾ mobile             9m +  │                                              │                                              │M Cargo.toml          +1 −1│   13 +         let cache = Cache::new(limit);
+     Offline cache      10h │                                              │                                              │                           │13 14           Ok(Self { file, limit })
+   ops               12m +  │                                              │                                              │                           │14 15       }
+ ▾ search            15m +  │                                              │                                              │                           │15 16   }
+     Reindex job        15m │                                              │                                              │                           │▾ A README.md ─────────────────────────── +2 −0
+ ▾ data              30m +  │                                              │                                              │                           │       ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+     Backfill events    30m │                                              │                                              │                           │    1 + # Store
+   research          45m +  │                                              │                                              │                           │    2 + A small key-value store that keeps its
+ ▾ web   landing-copy 2h +  │                                              │                                              │                           │        index in memory and its values on disk,
+     Landing page copy   2h │                                              │                                              │                           │        compacting the log when it grows past
+ ▾ docs               3h +  │                                              │                                              │                           │        twice its live size.
+     Release notes      10d │                                              │                                              │                           │▾ A assets/logo.png ──────────────────── binary
+     Analytics, UI, Ema… 3h │                                              │                                              │                           │      binary file
+   design              1d +  │                                              │                                              │                           │▾ M Cargo.toml ───────────── also changed +1 −1
+   auth                3d +  │                                              │                                              │                           │       ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                             │                                              │                                              │                           │ 1  1   [[package]]
+ Working 6 ─────────────── ▾ │                                              │                                              │                           │ 2  2   name = "store"
+▎  Refactor the session st… │                                              │                                              │                           │ 3    - version = "0.1.0"
+▎   api           Working 1m │                                              │                                              │                           │    3 + version = "0.2.0" (no newline at end)
+~  Stripe webhook retries   │                                              │                                              │                           │
+    billing       Working 2m │                                              │                                              │                           │
+   Terraform plan review    │                                              │                                              │                           │
+    infra         Working 6m │                                              │                                              │                           │
+   Push notifications       │                                              │                                              │                           │
+    mobile        Working 9m │                                              │                                              │                           │
+   Pager rotation           │                                              │                                              │                           │
+    ops          Working 12m │                                              │                                              │                           │
+   Vector index benchmarks  │                                              │                                              │                           │
+    research     Working 45m │                                              │                                              │                           │
+                             │                                              │                                              │                           │
+ Settled 3 ─────────────── ▸ │                                              │                                              │                           │
+ settings  keys  menu       «│                                              │                                              │ ⏎ close  v viewed  c comment  esc pane  ? keys  q close

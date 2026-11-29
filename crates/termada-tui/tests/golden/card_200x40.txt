@@ -1,0 +1,40 @@
+ Agents ───────── Projects  │  Refactor the session st…    +                                                                                                                                   •  ⁵
+   Search agents…       +  │  claude  Working                                                           ⤢ ⋯ ×  │  claude  Approval      ╭────────────────────────────────────────────────────╮
+                             │$ claude                                                                            │                         │                                                    │
+ ▾ api   ma… ↑1 ↓2   1m +  │                                                                                    │                         │  Changes                                 Review ›  │
+     Rate limiter for … 10d │> Refactor the session store                                                        │                         │    work                                           │
+ ▾ billing            2m +  │                                                                                    │                         │  2 files changed                                   │
+     Invoice export      4m │  Working…                                                                          │                         │    Commit & push                                  │
+   infra              6m +  │                                                                                    │                         │    More git steps                                 │
+ ▾ mobile             9m +  │                                                                                    │                         │                                                    │
+     Offline cache      10h │                                                                                    │                         │  ────────────────────────────────────────────────  │
+   ops               12m +  │                                                                                    │                         │                                                    │
+ ▾ search            15m +  │                                                                                    │                         │  Pull request                                      │
+     Reindex job        15m │                                                                                    │                         │    #12 Raise the store limit                   ↗  │
+ ▾ data              30m +  │                                                                                    │                         │  ✗ 1 of 4 checks failing · changes requested · 2…  │
+     Backfill events    30m │                                                                                    │                         │    Send the feedback to the agent                 │
+   research          45m +  │                                                                                    │                         │                                                    │
+ ▾ web   landing-copy 2h +  │                                                                                    │                         │  ────────────────────────────────────────────────  │
+     Landing page copy   2h │                                                                                    │                         │                                                    │
+ ▾ docs               3h +  │                                                                                    │                         │  Running                                           │
+     Release notes      10d │                                                                                    │                         │  Looking…                                          │
+     Analytics, UI, Ema… 3h │                                                                                    │                         │                                                    │
+   design              1d +  │                                                                                    │                         ╰────────────────────────────────────────────────────╯
+   auth                3d +  │                                                                                    │
+                             │                                                                                    │
+ Working 6 ─────────────── ▾ │                                                                                    │
+▎  Refactor the session st… │                                                                                    │
+▎   api           Working 1m │                                                                                    │
+~  Stripe webhook retries   │                                                                                    │
+    billing       Working 2m │                                                                                    │
+   Terraform plan review    │                                                                                    │
+    infra         Working 6m │                                                                                    │
+   Push notifications       │                                                                                    │
+    mobile        Working 9m │                                                                                    │
+   Pager rotation           │                                                                                    │
+    ops          Working 12m │                                                                                    │
+   Vector index benchmarks  │                                                                                    │
+    research     Working 45m │                                                                                    │
+                             │                                                                                    │
+ Settled 3 ─────────────── ▸ │                                                                                    │
+ settings  keys  menu       «│                                                                                    │

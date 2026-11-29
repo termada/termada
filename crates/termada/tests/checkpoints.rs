@@ -1,0 +1,153 @@
+//! Turn checkpoints through a real daemon and a real repository:
+//! restoring a turn's files, undoing it, and pruning past the size cap.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use common::Client;
+use common::agent::Agent;
+use serde_json::json;
+use termada_proto::{Command, CommandError, Query, QueryReply, ReplyBody, RestorePlan, TurnId};
+
+fn plan(a: &mut Agent, turn: TurnId) -> RestorePlan {
+    match a.c.query(Query::RestorePlan { turn, place: None }).unwrap() {
+        QueryReply::RestorePlan(plan) => plan,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn paths(names: &[&str]) -> Vec<PathBuf> {
+    names.iter().map(PathBuf::from).collect()
+}
+
+#[test]
+fn restore_and_undo() {
+    let mut a = Agent::start("");
+    let turn = a.turn(
+        |repo| {
+            std::fs::write(repo.join("a.txt"), "one\ntwo\n").unwrap();
+            std::fs::write(repo.join("c.txt"), "new\n").unwrap();
+        },
+        &["a.txt", "c.txt"],
+    );
+    let plan = plan(&mut a, turn);
+    assert_eq!(plan.files, paths(&["a.txt", "c.txt"]));
+    assert!(plan.unrestorable.is_empty());
+    assert!(!plan.head_moved);
+    let index = std::fs::read(a.repo.join(".git/index")).unwrap();
+
+    let restore = Command::TurnRestore {
+        turn,
+        files: plan.files,
+        place: None,
+    };
+    assert_eq!(a.c.command(restore), Ok(ReplyBody::Done));
+    assert_eq!(a.read("a.txt").as_deref(), Some("one\n"));
+    assert_eq!(a.read("c.txt"), None);
+    assert_eq!(std::fs::read(a.repo.join(".git/index")).unwrap(), index);
+    a.c.wait_model(Duration::from_secs(5), |m| {
+        m.turns[&turn].restored.is_some()
+    });
+
+    assert_eq!(
+        a.c.command(Command::TurnRestoreUndo { turn }),
+        Ok(ReplyBody::Done)
+    );
+    assert_eq!(a.read("a.txt").as_deref(), Some("one\ntwo\n"));
+    assert_eq!(a.read("c.txt").as_deref(), Some("new\n"));
+    let session = a.session;
+    // The undo and its notice are two events; wait for both.
+    let model = a.c.wait_model(Duration::from_secs(5), |m| {
+        m.turns[&turn].restored.is_none() && m.sessions[&session].notice.is_some()
+    });
+    let notice = model.sessions[&session].notice.clone().unwrap();
+    assert!(
+        notice.contains("to how they were before turn 1")
+            && notice.contains("Termada undid that restore"),
+        "{notice}"
+    );
+
+    // The next prompt carries the notice to the agent, once.
+    let printed = a.hook("UserPromptSubmit", json!({"prompt": "go on"}));
+    let reply: serde_json::Value = serde_json::from_str(&printed).unwrap();
+    assert_eq!(
+        reply["hookSpecificOutput"]["hookEventName"],
+        "UserPromptSubmit"
+    );
+    assert_eq!(reply["hookSpecificOutput"]["additionalContext"], notice);
+    a.hook("Stop", json!({}));
+    assert_eq!(a.hook("UserPromptSubmit", json!({"prompt": "more"})), "");
+}
+
+#[test]
+fn restore_refuses_a_file_too_large_to_save() {
+    let mut a = Agent::start("");
+    let turn = a.turn(
+        |repo| std::fs::write(repo.join("big.bin"), "small\n").unwrap(),
+        &["big.bin"],
+    );
+    let big = vec![b'x'; 6 * 1024 * 1024];
+    std::fs::write(a.repo.join("big.bin"), &big).unwrap();
+    let plan = plan(&mut a, turn);
+    assert!(plan.files.is_empty(), "{plan:?}");
+    assert_eq!(plan.unrestorable, paths(&["big.bin"]));
+
+    // A client that asked before the file grew still cannot overwrite it.
+    let refused = a.c.command(Command::TurnRestore {
+        turn,
+        files: paths(&["big.bin"]),
+        place: None,
+    });
+    assert_eq!(
+        refused,
+        Err(CommandError::Invalid {
+            reason: "big.bin is too large to save before restoring".into()
+        })
+    );
+    assert_eq!(std::fs::read(a.repo.join("big.bin")).unwrap(), big);
+}
+
+/// `len` bytes git cannot compress, different for each `seed`.
+fn noise(seed: u64, len: usize) -> Vec<u8> {
+    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x.to_le_bytes()[0]
+        })
+        .collect()
+}
+
+#[test]
+fn checkpoints_over_the_size_cap_are_pruned_oldest_first() {
+    let mut a = Agent::start("[review]\ncheckpoint_max_mb = 1\n");
+    let mut turns = Vec::new();
+    for seed in 1..=3 {
+        let name = format!("blob{seed}.bin");
+        let data = noise(seed, 2 * 1024 * 1024);
+        turns.push(a.turn(|repo| std::fs::write(repo.join(&name), data).unwrap(), &[]));
+    }
+    // Pruning runs when the daemon starts, and then daily.
+    a.d.kill9();
+    a.d.restart();
+    let mut c = Client::ready(&a.d.sock());
+    let [first, second, newest] = turns[..] else {
+        panic!("{turns:?}")
+    };
+    let held = |t: &termada_proto::Turn| t.places.iter().any(|p| p.start.is_some());
+    let model = c.wait_model(Duration::from_secs(20), |m| {
+        !held(&m.turns[&first]) && !held(&m.turns[&second])
+    });
+    let kept = &model.turns[&newest].places[0];
+    assert!(kept.start.is_some() && kept.end.is_some(), "{kept:?}");
+    assert!(
+        model.turns[&first].changed().is_some(),
+        "the turn record stays"
+    );
+}

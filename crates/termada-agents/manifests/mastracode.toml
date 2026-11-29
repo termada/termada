@@ -1,0 +1,9 @@
+id = "mastracode"
+version = "2026.11.22.2"
+min_engine_version = 7
+updated_at = "2026-11-22T00:00:00Z"
+aliases = ["mastra-code", "mastra code"]
+
+[agent]
+package_paths = ["node_modules/mastracode/dist/cli.js"]
+resume = ["mastracode", "--thread", "{id}"]

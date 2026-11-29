@@ -1,0 +1,104 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/termada"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "Apache-2.0"
+authors = ["Shane0xM"]
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+redundant_clone = "warn"
+
+[workspace.dependencies]
+ghostty-vt = { path = "crates/ghostty-vt" }
+termada-agents = { path = "crates/termada-agents" }
+termada-api = { path = "crates/termada-api" }
+termada-archive = { path = "crates/termada-archive" }
+termada-config = { path = "crates/termada-config" }
+termada-fake-s3 = { path = "crates/termada-fake-s3" }
+termada-support = { path = "crates/termada-support" }
+termada-proto = { path = "crates/termada-proto" }
+termada-tui = { path = "crates/termada-tui" }
+termada-core = { path = "crates/termada-core" }
+termada-keeper = { path = "crates/termada-keeper" }
+termada-review = { path = "crates/termada-review" }
+termada-link = { path = "crates/termada-link" }
+age = "0.12"
+anyhow = "1"
+base64 = "0.22.1"
+crossterm = "0.29"
+clap = { version = "4.5", features = ["derive", "string"] }
+clap_complete = "4.6"
+ciborium = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_bytes = "0.11"
+sha2 = "0.10"
+hmac = "0.12"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rcgen = "0.14"
+ring = "0.17"
+keyring = { version = "3.6", features = ["apple-native", "sync-secret-service", "windows-native", "crypto-rust"] }
+jsonc-parser = { version = "0.33", default-features = false, features = ["cst", "serde", "serde_json"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "signal", "fs"] }
+ulid = { version = "1", features = ["serde"] }
+futures = "0.3"
+unicode-width = "0.2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+tempfile = "3"
+libc = "0.2"
+rustix = { version = "1", features = ["fs", "process", "system"] }
+windows-sys = "0.61"
+tar = { version = "0.4", default-features = false }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+zstd = "0.14"
+jiff = "0.2"
+ratatui = "0.30"
+regex = "1"
+schemars = { version = "1.2.1", features = ["derive"] }
+similar = "3"
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
+tree-sitter = "0.25"
+tree-sitter-highlight = "0.25"
+tree-sitter-bash = "0.25"
+tree-sitter-css = "0.25"
+tree-sitter-go = "0.25"
+tree-sitter-html = "0.23"
+tree-sitter-javascript = "0.25"
+tree-sitter-json = "0.24"
+tree-sitter-md = "0.5"
+tree-sitter-python = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-sequel = "0.3"
+tree-sitter-swift = "0.7"
+tree-sitter-toml-ng = "0.7"
+tree-sitter-typescript = "0.23"
+tree-sitter-yaml = "0.7"
+toml = "1"
+toml_edit = "0.25"
+object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "symbols"

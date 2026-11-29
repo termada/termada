@@ -1,0 +1,187 @@
+schema_version = 1
+
+[[agents]]
+id = "pi"
+path = "pi.toml"
+sha256 = "306fd504884ea73aedf6d4356160318f7cd647cc5c0809d7614e0570b056be69"
+version = "2026.11.22.2"
+
+[[agents]]
+id = "claude"
+path = "claude.toml"
+sha256 = "f8fa4e838471e96ca6e38dc131442dc184a5fd3d3252efa3a7181661e553b74e"
+version = "2026.11.27.1"
+
+[[agents]]
+id = "codex"
+path = "codex.toml"
+sha256 = "78d361bc4467e20da7cf871af025fd86b97102c270ee4d5c717415c9f11f1e79"
+version = "2026.11.27.1"
+
+[[agents]]
+id = "agy"
+path = "agy.toml"
+sha256 = "ab8a7c25d6055c75063cc332a4f142003bac9585d39bed0841aba7befb19cec8"
+version = "2026.11.27.1"
+
+[[agents]]
+id = "gemini"
+path = "gemini.toml"
+sha256 = "9737f64bfbee2b49c6189f116547ce980d9d81a9dea0f5efe69c9d54a57ec18f"
+version = "2026.11.22.2"
+
+[[agents]]
+id = "cursor"
+path = "cursor.toml"
+sha256 = "b62ef734ccd6dae0980e18308e8ef1c13e8c4fa6c6e3d29174781c59504b4653"
+version = "2026.11.22.2"
+
+[[agents]]
+id = "devin"
+path = "devin.toml"
+sha256 = "8cfd8bd3ad5b61a16b2ebad94a113260fa08de3ce0b1947f7a98a02ec92614c5"
+version = "2026.11.22.2"
+
+[[agents]]
+id = "cline"
+path = "cline.toml"
+sha256 = "11a45e1696ca55f5b5d9755436b2f687030d65e4e7dbb8fdb785ef6d5066b61d"
+version = "2026.11.22.2"
+
+[[agents]]
+id = "omp"
+path = "omp.toml"
+sha256 = "aeef499a6ce528486957ad54476aab62ad10d3364638c53243f02dc39d28c42d"
+version = "2026.11.22.2"
+
+[[agents]]
+id = "mastracode"
+path = "mastracode.toml"
+sha256 = "dee49c2d4267f066e4b0e41719fa46409f375887973fd3ae451d48d3704a7542"
+version = "2026.11.22.2"
+
+[[agents]]
+id = "opencode"
+path = "opencode.toml"
+sha256 = "7822c652751190376944958ec21aa9fa465304e6bb87c5e917b679b82340e6ec"
+version = "2026.11.22.2"
+
+[[agents]]
+id = "copilot"
+path = "copilot.toml"
+sha256 = "5e20f7292a44d464eba853413bb23eb6cd244e832351bf262339ac7fd0683799"
+version = "2026.11.22.2"
+
+[[agents]]
+id = "kimi"
+path = "kimi.toml"
+sha256 = "d49fb6483d57589e91a1a2befb4e53dc394f17160fe6204370c0c16011204916"
+version = "2026.11.22.2"
+
+[[agents]]
+id = "kiro"
+path = "kiro.toml"
+sha256 = "c8ff232455f81c3e484e6d5ca40023ef608f5ee006a8d4d465798bda109e4b01"
+version = "2026.11.22.2"
+
+[[agents]]
+id = "droid"
+path = "droid.toml"
+sha256 = "aebb912625ef84d13e5eeb7b21fcec9bb17ae6420f45df9e67b9eb5e980e3f18"
+version = "2026.11.22.2"
+
+[[agents]]
+id = "amp"
+path = "amp.toml"
+sha256 = "b6da398d39e13d9d5dc58b0777141341a43225878818192cfa8afd4422a0ee4d"
+version = "2026.07.09.1"
+
+[[agents]]
+id = "grok"
+path = "grok.toml"
+sha256 = "9eebaa9589a54ef9bbd9268946b7207c9dccca22d3affa3f959e5c41eca31896"
+version = "2026.11.22.2"
+
+[[agents]]
+id = "hermes"
+path = "hermes.toml"
+sha256 = "6b6e7499507fe2df75731191cd3e9decf05c016d5c2d2cb2908435adb3957a04"
+version = "2026.11.22.2"
+
+[[agents]]
+id = "kilo"
+path = "kilo.toml"
+sha256 = "d28765044a2f026c60afd577f5dc7ef980c42f9a6fa41eb4c1dfd71bcc313c1e"
+version = "2026.11.22.2"
+
+[[agents]]
+id = "qodercli"
+path = "qodercli.toml"
+sha256 = "01ee8212abd0aa5625f30d0fb4e8b3c73535dbe33ae710f0f0378903db39fd5d"
+version = "2026.11.22.2"
+
+[[agents]]
+id = "qwen"
+path = "qwen.toml"
+sha256 = "78b95539b1c22c3ba06b80e37011b0c930899a16aea7958674e736d3070ac70a"
+version = "2026.11.22.2"
+
+[[agents]]
+id = "letta"
+path = "letta.toml"
+sha256 = "225834ef7cc1a21ceb831f6deec35cb469fb66d3c5dbcd0c188e466a8b920173"
+version = "2026.11.22.2"
+
+[[agents]]
+id = "maki"
+path = "maki.toml"
+sha256 = "63510b918597e3ad0a95d9375ef63e74b48651a83b8d6c35c39da2a938ec2d2e"
+version = "2026.07.09.2"
+
+[[agents]]
+id = "muse"
+path = "muse.toml"
+sha256 = "6252d06754ec3820fe259c8d750cc2b7b380ef6e069bda883ba8eea9b7dde401"
+version = "2026.08.26.1"
+
+[[agents]]
+id = "goose"
+path = "goose.toml"
+sha256 = "a5cfcf413b47c4b1b16dd5f294f10c4b5dc8ad34aef97f4ec37ecd7c35fb7be3"
+version = "2026.11.22.1"
+
+[[agents]]
+id = "crush"
+path = "crush.toml"
+sha256 = "986efb996043da491ce1016de017dec2ea249ded864b07e63a490dde4795c233"
+version = "2026.11.22.2"
+
+[[agents]]
+id = "ollama"
+path = "ollama.toml"
+sha256 = "e42ca5fb05ecb6d793a7e85d9e83a7ede8dd916a93ee941c4725f828dfa0fab5"
+version = "2026.11.22.1"
+
+[[agents]]
+id = "command-code"
+path = "command-code.toml"
+sha256 = "6384bd6c962a1d64440827c71abe31935a47519df32042f4b8c66bba2c43457f"
+version = "2026.11.22.2"
+
+[[agents]]
+id = "swival"
+path = "swival.toml"
+sha256 = "5e514e3c1381485b9b566b4d927f5cfc7be4df038d823ab929698d8d920d5b11"
+version = "2026.11.22.1"
+
+[[agents]]
+id = "dsh-tui"
+path = "dsh-tui.toml"
+sha256 = "3157f38e3229dd18073d1121f698896b6429c6955398411d2b6324d49c35cbea"
+version = "2026.11.22.1"
+
+[[agents]]
+id = "empryo"
+path = "empryo.toml"
+sha256 = "cd1f501c44932f8b70e8d613053ed66ebf81e1a4b4c8821741453b8f2a989d31"
+version = "2026.11.22.2"

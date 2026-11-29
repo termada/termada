@@ -1,0 +1,40 @@
+[package]
+name = "termada-archive"
+description = "Termada's session bundles, archive key, and secrets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+age.workspace = true
+ciborium.workspace = true
+futures.workspace = true
+jiff.workspace = true
+keyring.workspace = true
+object_store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+termada-config.workspace = true
+termada-support.workspace = true
+termada-link.workspace = true
+termada-proto.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+zstd.workspace = true
+
+[target.'cfg(target_env = "musl")'.dependencies]
+# A static build has no system libdbus to link.
+libdbus-sys = { version = "0.2", features = ["vendored"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+termada-fake-s3.workspace = true
+
+[lints]
+workspace = true

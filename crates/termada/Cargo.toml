@@ -1,0 +1,51 @@
+[package]
+name = "termada"
+description = "An agent and terminal workspace that runs inside any terminal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+age.workspace = true
+anyhow.workspace = true
+base64.workspace = true
+clap.workspace = true
+clap_complete.workspace = true
+crossterm.workspace = true
+flate2.workspace = true
+jiff.workspace = true
+ratatui.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tar.workspace = true
+termada-agents.workspace = true
+termada-api.workspace = true
+termada-archive.workspace = true
+termada-config.workspace = true
+termada-support.workspace = true
+termada-core.workspace = true
+termada-review.workspace = true
+termada-keeper.workspace = true
+termada-link.workspace = true
+termada-proto.workspace = true
+termada-tui.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+termada-fake-s3.workspace = true
+rusqlite.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix.workspace = true
+
+[lints]
+workspace = true

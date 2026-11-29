@@ -1,0 +1,29 @@
+id = "crush"
+version = "2026.11.22.2"
+min_engine_version = 7
+name = "Crush"
+updated_at = "2026-11-22T00:00:00Z"
+
+[agent]
+continue = ["crush", "--continue"]
+
+[tool]
+npm = "@charmland/crush"
+
+[[rules]]
+id = "permission_dialog"
+state = "blocked"
+priority = 900
+region = "whole_recent"
+visible_blocker = true
+contains = ["Permission Required", "Deny"]
+
+# The help line offers cancel only while the agent is busy.
+[[rules]]
+id = "help_line_cancel"
+state = "working"
+priority = 500
+region = "bottom_non_empty_lines(2)"
+visible_working = true
+line_regex = ['\besc\s+(cancel|press again to cancel|clear queue)\b']
+not = [{ contains = ["cancel delete mode"] }]

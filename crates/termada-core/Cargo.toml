@@ -1,0 +1,38 @@
+[package]
+name = "termada-core"
+description = "The Termada daemon: agents, panes, the event log, recovery and the sockets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+age.workspace = true
+base64.workspace = true
+ciborium.workspace = true
+ghostty-vt.workspace = true
+jiff.workspace = true
+quinn.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+termada-agents.workspace = true
+termada-archive.workspace = true
+termada-config.workspace = true
+termada-keeper.workspace = true
+termada-link.workspace = true
+termada-proto.workspace = true
+termada-review.workspace = true
+termada-support.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+ulid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

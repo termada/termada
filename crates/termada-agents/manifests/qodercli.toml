@@ -1,0 +1,53 @@
+id = "qodercli"
+version = "2026.11.22.2"
+min_engine_version = 7
+updated_at = "2026-11-22T00:00:00Z"
+aliases = ["qoderclicn", "qoder", "qodercn"]
+
+# How Termada installs and updates it.
+[agent]
+resume = ["qodercli", "--resume", "{id}"]
+
+[tool]
+npm = "@qoder-ai/qodercli"
+
+[[rules]]
+id = "folder_trust_prompt"
+state = "blocked"
+priority = 310
+region = "bottom_non_empty_lines(8)"
+visible_blocker = true
+contains = ["trust folder", "don't trust and exit"]
+
+[[rules]]
+id = "confirmation_or_input_blocker"
+state = "blocked"
+priority = 300
+region = "whole_recent"
+visible_blocker = true
+any = [
+  { contains = ["waiting for user confirmation"], any = [{ contains = ["yes"] }, { contains = ["no"] }, { contains = ["allow"] }, { contains = ["reject"] }] },
+  { contains = ["awaiting approval"], any = [{ contains = ["allow"] }, { contains = ["reject"] }] },
+  { contains = ["permission required"] },
+  { contains = ["allow once or always?"] },
+  { contains = ["asking user"] },
+  { contains = ["enter your response"] },
+  { contains = ["review your answers:"] },
+  { contains = ["shell awaiting input"] },
+]
+
+[[rules]]
+id = "cancel_hint_working"
+state = "working"
+priority = 100
+region = "whole_recent"
+visible_working = true
+contains = ["(esc to cancel,"]
+
+[[rules]]
+id = "spinner_working"
+state = "working"
+priority = 90
+region = "whole_recent"
+visible_working = true
+line_regex = ['^\s*[\u2800-\u28FF]\s+.*\p{Alphabetic}']

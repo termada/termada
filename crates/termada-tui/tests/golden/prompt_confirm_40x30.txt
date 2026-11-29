@@ -1,0 +1,30 @@
+ tab Refactor the session st… │
+ ◉ 2 needs you …         ⁵  │ switch
+  claude   ⤢ ⋯ ×  │  claude  Approval
+$ claude           │
+                   │
+> Refactor the sess│
+                   │
+  Working…         │
+                   │
+                   │
+                   │
+  ┌──────────────────────────────────┐
+  │ Are you sure?                    │
+  │                                  │
+  │  close project api and its 2     │
+  │  pane(s)?                        │
+  │                                  │
+  │  [ yes ]  [ no ]          y · n  │
+  └──────────────────────────────────┘
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │

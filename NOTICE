@@ -1,0 +1,31 @@
+Termada
+Copyright 2026 Shane0xM
+
+This product includes software from Herdr (https://github.com/herdrdev/herdr),
+licensed under the Apache License, Version 2.0:
+
+  - crates/ghostty-vt: Herdr's Rust binding to libghostty-vt, modified by
+    Termada in Cargo.toml, build.rs, src/lib.rs, and src/pane_graphics_files.rs.
+  - crates/termada-agents/manifests: Herdr's agent detection manifests.
+    Termada renamed antigravity.toml to agy.toml and github-copilot.toml to
+    copilot.toml, and extended manifests with Termada agent/tool/install keys.
+    index.toml and index.toml.sig are Termada's own.
+  - Further files adapted from Herdr state so in their header comment along
+    with what was changed.
+
+This product includes libghostty-vt from Ghostty (https://github.com/ghostty-org/ghostty),
+vendored under vendor/libghostty-vt with Herdr's patches (vendor/patches/libghostty-vt)
+and without the files its build does not read (listed in
+vendor/libghostty-vt.vendor.json), licensed under the MIT License:
+
+  Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors
+
+Third-party helper packages retained under vendor/libghostty-vt/pkg for
+libghostty-vt's build:
+
+  - highway (vendor/libghostty-vt/pkg/highway): Apache-2.0 / BSD-3-Clause
+    Copyright Google LLC; Arm Limited and/or its affiliates.
+  - simdutf (vendor/libghostty-vt/pkg/simdutf): Apache-2.0 / MIT
+    Copyright The simdutf authors.
+  - wuffs (vendor/libghostty-vt/pkg/wuffs): Apache-2.0 / MIT
+    Copyright The Wuffs Authors.

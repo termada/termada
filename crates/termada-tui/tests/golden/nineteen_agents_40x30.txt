@@ -1,0 +1,30 @@
+ tab Refactor the session st… │
+ ◉ 2 needs you …         ⁵  │ switch
+  claude   ⤢ ⋯ ×  │  claude  Approval
+$ claude           │
+                   │
+> Refactor the sess│
+                   │
+  Working…         │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │
+                   │

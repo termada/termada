@@ -1,0 +1,13 @@
+id = "dsh-tui"
+version = "2026.11.22.1"
+min_engine_version = 5
+name = "DeepSeek Harness"
+updated_at = "2026-11-22T00:00:00Z"
+
+[[rules]]
+id = "approval_card"
+state = "blocked"
+priority = 900
+region = "whole_recent"
+visible_blocker = true
+contains = ["[y]允许一次", "[n]拒绝"]

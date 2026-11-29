@@ -1,0 +1,166 @@
+//! Messages between agents: one agent's note to another, queued on the
+//! receiver's session and typed into it as a prompt once it is free.
+
+use serde::{Deserialize, Serialize};
+
+use crate::ids::{MessageId, PaneId, SessionId};
+
+/// How long a delivered or failed message stays in the model.
+pub(crate) const MESSAGES_KEPT_MS: i64 = 24 * 3_600_000;
+
+/// The agent that sent a message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sender {
+    /// Its pane.
+    pub pane: PaneId,
+    /// Its session when it sent the message.
+    pub session: SessionId,
+    /// Its name, or its pane's ID when it has none: what a reply names.
+    pub name: String,
+    /// The agent, by manifest ID (`claude`, `codex`).
+    pub agent: String,
+}
+
+/// An agent on another machine that sent a message; its replies find it
+/// there by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FarSender {
+    /// Its name, or its pane's ID when it has none.
+    pub name: String,
+    /// The agent, by manifest ID (`claude`, `codex`).
+    pub agent: String,
+    /// Its machine's name, as that machine calls itself.
+    pub machine: String,
+}
+
+/// The agent that started a worker: it hears when the worker finishes or
+/// asks something, and may stop it or answer for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Lead {
+    /// An agent on this machine, by its pane.
+    Pane(PaneId),
+    /// An agent on another machine.
+    Far(FarSender),
+}
+
+/// Where a message is on its way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MessageStatus {
+    /// Waiting for the receiver to be free.
+    Waiting,
+    /// Typed into the receiver; waiting for it to take it.
+    Typed,
+    /// The receiver took it as a prompt.
+    Delivered,
+    /// It never reached the receiver; the reason says why.
+    Failed,
+}
+
+impl MessageStatus {
+    /// The status in words: `waiting`, `typed`, `delivered`, `failed`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Typed => "typed",
+            Self::Delivered => "delivered",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// A message for an agent's session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentMessage {
+    /// ID.
+    pub id: MessageId,
+    /// The agent that sent it; `None` when it came from no agent's pane.
+    pub from: Option<Sender>,
+    /// The agent on another machine that sent it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_far: Option<FarSender>,
+    /// The session it goes to.
+    pub to: SessionId,
+    /// The receiver's name when it was sent, or its pane's ID when it had
+    /// none: what the sender knows it by, after its pane is gone too.
+    #[serde(default)]
+    pub to_name: String,
+    /// The receiver's conversation when it was sent; another conversation
+    /// in the same pane never receives it.
+    pub conversation: Option<String>,
+    /// What it says.
+    pub text: String,
+    /// The JSON Schema, as JSON, of the result the sender asks for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_schema: Option<String>,
+    /// The result the receiver gave, as JSON, once it matched the schema.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    /// Where it is.
+    pub status: MessageStatus,
+    /// Why it failed.
+    pub reason: Option<String>,
+    /// When it was sent (Unix milliseconds).
+    pub created_ms: i64,
+    /// When it last changed.
+    pub changed_ms: i64,
+}
+
+/// What names the sender in a shell command: its name when that needs no
+/// quoting, else its pane's ID.
+fn shell_word(from: &Sender) -> String {
+    let plain = !from.name.is_empty()
+        && from
+            .name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if plain {
+        from.name.clone()
+    } else {
+        from.pane.to_string()
+    }
+}
+
+/// The prompt that sends `messages`, oldest first, each in its own
+/// paragraph after the line naming its sender and how to reply.
+pub fn message_prompt(messages: &[&AgentMessage]) -> String {
+    let mut sorted = messages.to_vec();
+    sorted.sort_by_key(|m| (m.created_ms, m.id));
+    sorted
+        .iter()
+        .map(|m| match (&m.from, &m.from_far) {
+            (_, Some(far)) => format!(
+                "[Message from agent \"{name}\" ({agent}) on {machine} through Termada. Reply \
+                 with the send_message tool to \"{name}\"; Termada finds it on {machine}.] {text}",
+                name = far.name,
+                agent = far.agent,
+                machine = far.machine,
+                text = m.text.trim()
+            ),
+            (Some(from), None) => format!(
+                "[Message from agent \"{name}\" ({agent}) through Termada. Reply with the \
+                 send_message tool to \"{name}\", or run: termada agent message {target} \
+                 \"<reply>\"] {text}",
+                name = from.name,
+                agent = from.agent,
+                target = shell_word(from),
+                text = m.text.trim()
+            ),
+            (None, None) => m.text.trim().to_owned(),
+        } + &result_ask(m))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// What a message that asks for a result adds: how to give it.
+fn result_ask(m: &AgentMessage) -> String {
+    m.result_schema
+        .as_deref()
+        .map(|schema| {
+            format!(
+                "\n\nWhen you are done, give your result with the submit_result tool, as JSON \
+                 that matches this JSON Schema: {schema} Without that tool, run: termada agent \
+                 submit '<json>'"
+            )
+        })
+        .unwrap_or_default()
+}

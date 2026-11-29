@@ -1,0 +1,29 @@
+ Notifications        Mark all read │  close
+                                    │    ×
+──────────────────────────────────────────────
+ NEEDS YOU
+   Rate limiter for the public API    10d  ●
+    api · claude · permission: Bash  Approval
+
+   Release notes                      10d  ●
+    docs · claude · permission: Ba…  Approval
+
+ FAILED
+   Reindex job                        15m  ●
+    search · claude                    Failed
+
+ DONE
+   Invoice export                      4m  ●
+    billing · claude                     Done
+
+   Backfill events                    30m  ●
+    data · claude                        Done
+
+
+
+
+
+
+
+
+

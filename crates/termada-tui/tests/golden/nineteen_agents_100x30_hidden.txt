@@ -1,0 +1,30 @@
+ ● api                                                       tab Refactor the session st… │
+ ◉ 2 needs you · ● 1 failed · ● 2 done · 6 working                                   ⁵  │ switch
+  claude  Working                        ⤢ ⋯ ×  │  claude  Approval
+$ claude                                         │
+                                                 │
+> Refactor the session store                     │
+                                                 │
+  Working…                                       │
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 │

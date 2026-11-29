@@ -1,0 +1,8 @@
+# CI runners are slower and busier than a desk machine: a test that misses
+# a timing budget there runs again, and nextest reports it as flaky.
+[profile.ci]
+retries = 2
+# How fast input comes back after a flood is a property of a release build;
+# an unoptimised daemon on a two-core runner misses it every time. It still
+# runs in the default profile.
+default-filter = "not test(=flood_output_stays_bounded)"

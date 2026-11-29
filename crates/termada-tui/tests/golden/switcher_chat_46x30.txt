@@ -1,0 +1,29 @@
+ ● a…  tab Refactor the session st… │
+ ◉ 2 needs you · ● 1 failed …   ⁵  │ × close
+ Agents  This chat  ─────────────────────────
+  Refactor the session store
+  Split the store into a reader and a write…
+
+  continue
+  Moved the cache behind the writer and kep…
+
+  Why does the retry loop spin when the soc…
+  The loop treated a closed socket as a tim…
+
+  continue
+  Added a backoff with a cap of 30 seconds.
+
+▎ Run the tests
+▎ All 212 tests pass.
+
+  /review
+  No findings.
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,352 @@
+// Adapted from Herdr's `src/cli/plugin/bindings.rs` (Copyright Herdr contributors,
+// Apache-2.0; see NOTICE). Changes: tests removed, and usage lines name the program it runs as.
+
+use std::collections::HashMap;
+
+use clap::{Arg, ArgAction, ArgMatches, Command, builder::PossibleValue};
+
+use crate::cli::projection::{self, Input, ParseError};
+use crate::schema::plugins::{
+    PluginActionInvokeProjection, PluginActionListProjection, PluginLinkProjection,
+    PluginListProjection, PluginLogListProjection, PluginPaneCloseProjection,
+    PluginPaneFocusProjection, PluginPaneOpenProjection, PluginSetEnabledProjection,
+    PluginUnlinkProjection,
+};
+use crate::schema::{Method, PluginInvocationContext, PluginPanePlacement, SplitDirection};
+use termada_proto::PopupSize;
+
+pub(crate) use crate::cli::projection::{boolean, optional_text};
+
+pub(crate) fn required_text(name: &'static str, value: &'static str) -> Input<String> {
+    Input::value(name, value, |slot, value| {
+        *slot = value.to_owned();
+        Ok(())
+    })
+    .required()
+}
+
+pub(crate) fn id(name: &'static str, value: &'static str) -> Input<String> {
+    Input::positional(name, 0, |slot, value| {
+        *slot = value.to_owned();
+        Ok(())
+    })
+    .value_name(value)
+}
+
+pub(crate) fn path() -> Input<String> {
+    Input::positional("path", 0, |slot, value| {
+        *slot = super::super::normalize_plugin_path_arg(value)?;
+        Ok(())
+    })
+    .value_name("PATH")
+    .path()
+    .verbatim()
+}
+
+pub(crate) fn pane_id() -> Input<String> {
+    Input::positional("pane_id", 0, |slot, value| {
+        *slot = crate::cli::normalize_pane_id(value);
+        Ok(())
+    })
+    .value_name("PANE_ID")
+}
+
+pub(crate) fn environment() -> Input<HashMap<String, String>> {
+    Input::<HashMap<String, String>>::value("env", "KEY=VALUE", |slot, value| {
+        let (key, value) = crate::cli::parse_env_assignment(value)?;
+        slot.insert(key, value);
+        Ok(())
+    })
+}
+
+pub(crate) fn limit() -> Input<Option<usize>> {
+    Input::value("limit", "N", |slot, value| {
+        *slot = Some(
+            value
+                .parse()
+                .map_err(|_| ParseError::Usage(format!("invalid --limit value: {value}")))?,
+        );
+        Ok(())
+    })
+}
+
+const PLACEMENTS: [(&str, PluginPanePlacement, bool); 6] = [
+    ("overlay", PluginPanePlacement::Overlay, false),
+    ("popup", PluginPanePlacement::Popup, true),
+    ("split", PluginPanePlacement::Split, false),
+    ("tab", PluginPanePlacement::Tab, false),
+    ("zoomed", PluginPanePlacement::Zoomed, false),
+    ("fullscreen", PluginPanePlacement::Zoomed, true),
+];
+
+const DIRECTIONS: [(&str, SplitDirection); 2] = [
+    ("right", SplitDirection::Right),
+    ("down", SplitDirection::Down),
+];
+
+pub(crate) fn placement() -> Input<Option<PluginPanePlacement>> {
+    Input::value("placement", "PLACEMENT", |slot, value| {
+        *slot = Some(
+            PLACEMENTS
+                .iter()
+                .find(|(name, _, _)| *name == value)
+                .map(|(_, placement, _)| *placement)
+                .ok_or_else(|| ParseError::Usage(format!("invalid pane placement: {value}")))?,
+        );
+        Ok(())
+    })
+    .configure(|arg| {
+        arg.value_parser(clap::builder::PossibleValuesParser::new(
+            PLACEMENTS
+                .iter()
+                .map(|(name, _, hidden)| PossibleValue::new(*name).hide(*hidden)),
+        ))
+    })
+}
+
+pub(crate) fn direction() -> Input<Option<SplitDirection>> {
+    Input::value("direction", "DIRECTION", |slot, value| {
+        *slot = Some(
+            DIRECTIONS
+                .iter()
+                .find(|(name, _)| *name == value)
+                .map(|(_, direction)| direction.clone())
+                .ok_or_else(|| ParseError::Usage(format!("invalid split direction: {value}")))?,
+        );
+        Ok(())
+    })
+    .configure(|arg| {
+        arg.value_parser(clap::builder::PossibleValuesParser::new(
+            DIRECTIONS.iter().map(|(name, _)| *name),
+        ))
+    })
+}
+
+pub(crate) fn width() -> Input<Option<PopupSize>> {
+    Input::value("width", "SIZE", |slot, value| {
+        *slot = Some(PopupSize::parse(value).map_err(|error| format!("--width {error}"))?);
+        Ok(())
+    })
+}
+
+pub(crate) fn height() -> Input<Option<PopupSize>> {
+    Input::value("height", "SIZE", |slot, value| {
+        *slot = Some(PopupSize::parse(value).map_err(|error| format!("--height {error}"))?);
+        Ok(())
+    })
+}
+
+pub(crate) fn invocation_context() -> PluginInvocationContext {
+    PluginInvocationContext {
+        workspace_id: None,
+        workspace_label: None,
+        workspace_cwd: None,
+        worktree: None,
+        tab_id: None,
+        tab_label: None,
+        focused_pane_id: None,
+        focused_pane_cwd: None,
+        focused_pane_agent: None,
+        focused_pane_status: None,
+        selected_text: None,
+        invocation_source: Some("cli".into()),
+        correlation_id: None,
+        clicked_url: None,
+        link_handler_id: None,
+    }
+}
+
+struct Leaf {
+    name: &'static str,
+    about: &'static str,
+    arguments: fn() -> Vec<Arg>,
+    method: fn(&ArgMatches) -> Result<Method, ParseError>,
+    json: bool,
+}
+
+impl Leaf {
+    fn command(&self) -> Command {
+        let command = projection::command(self.name, (self.arguments)()).about(self.about);
+        if self.json {
+            command.arg(Arg::new("json").long("json").action(ArgAction::SetTrue))
+        } else {
+            command
+        }
+    }
+
+    fn method(&self, matches: &ArgMatches) -> Result<(Method, bool), ParseError> {
+        Ok((
+            (self.method)(matches)?,
+            self.json && matches.get_flag("json"),
+        ))
+    }
+}
+
+const DIRECT: &[Leaf] = &[
+    Leaf {
+        name: "link",
+        about: "Link a local plugin",
+        arguments: PluginLinkProjection::arguments,
+        method: |m| PluginLinkProjection::from_matches(m).map(Method::PluginLink),
+        json: false,
+    },
+    Leaf {
+        name: "unlink",
+        about: "Unlink a local plugin",
+        arguments: PluginUnlinkProjection::arguments,
+        method: |m| PluginUnlinkProjection::from_matches(m).map(Method::PluginUnlink),
+        json: false,
+    },
+    Leaf {
+        name: "enable",
+        about: "Enable a plugin",
+        arguments: PluginSetEnabledProjection::arguments,
+        method: |m| PluginSetEnabledProjection::from_matches(m).map(Method::PluginEnable),
+        json: false,
+    },
+    Leaf {
+        name: "disable",
+        about: "Disable a plugin",
+        arguments: PluginSetEnabledProjection::arguments,
+        method: |m| PluginSetEnabledProjection::from_matches(m).map(Method::PluginDisable),
+        json: false,
+    },
+    Leaf {
+        name: "list",
+        about: "List installed plugins",
+        arguments: PluginListProjection::arguments,
+        method: |m| PluginListProjection::from_matches(m).map(Method::PluginList),
+        json: true,
+    },
+];
+
+const ACTION: &[Leaf] = &[
+    Leaf {
+        name: "list",
+        about: "List plugin actions",
+        arguments: PluginActionListProjection::arguments,
+        method: |m| PluginActionListProjection::from_matches(m).map(Method::PluginActionList),
+        json: false,
+    },
+    Leaf {
+        name: "invoke",
+        about: "Invoke a plugin action",
+        arguments: PluginActionInvokeProjection::arguments,
+        method: |m| PluginActionInvokeProjection::from_matches(m).map(Method::PluginActionInvoke),
+        json: false,
+    },
+];
+
+const PANE: &[Leaf] = &[
+    Leaf {
+        name: "open",
+        about: "Open a plugin pane",
+        arguments: PluginPaneOpenProjection::arguments,
+        method: |m| PluginPaneOpenProjection::from_matches(m).map(Method::PluginPaneOpen),
+        json: false,
+    },
+    Leaf {
+        name: "focus",
+        about: "Focus a plugin pane",
+        arguments: PluginPaneFocusProjection::arguments,
+        method: |m| PluginPaneFocusProjection::from_matches(m).map(Method::PluginPaneFocus),
+        json: false,
+    },
+    Leaf {
+        name: "close",
+        about: "Close a plugin pane",
+        arguments: PluginPaneCloseProjection::arguments,
+        method: |m| PluginPaneCloseProjection::from_matches(m).map(Method::PluginPaneClose),
+        json: false,
+    },
+];
+
+const LOG: Leaf = Leaf {
+    name: "list",
+    about: "List plugin command logs",
+    arguments: PluginLogListProjection::arguments,
+    method: |m| PluginLogListProjection::from_matches(m).map(Method::PluginLogList),
+    json: false,
+};
+
+fn group(name: &'static str, about: &'static str, leaves: &[Leaf]) -> Command {
+    Command::new(name)
+        .about(about)
+        .subcommand_required(true)
+        .subcommands(leaves.iter().map(Leaf::command))
+}
+
+pub(crate) fn command() -> Command {
+    Command::new("plugin")
+        .about("Install and run workflow plugins")
+        .subcommand_required(true)
+        .subcommand(
+            Command::new("install")
+                .about("Install a plugin from GitHub")
+                .arg(
+                    Arg::new("source")
+                        .value_name("OWNER/REPO[/SUBDIR]")
+                        .required(true),
+                )
+                .arg(Arg::new("ref").long("ref").value_name("REF"))
+                .arg(
+                    Arg::new("yes")
+                        .short('y')
+                        .long("yes")
+                        .action(ArgAction::SetTrue),
+                ),
+        )
+        .subcommand(
+            Command::new("uninstall")
+                .about("Uninstall a plugin")
+                .arg(Arg::new("plugin").value_name("PLUGIN").required(true)),
+        )
+        .subcommand(
+            Command::new("update")
+                .about("Update GitHub-installed plugins")
+                .arg(Arg::new("plugins").value_name("PLUGIN").num_args(0..))
+                .arg(
+                    Arg::new("yes")
+                        .short('y')
+                        .long("yes")
+                        .action(ArgAction::SetTrue),
+                ),
+        )
+        .subcommand(Command::new("new").about("Make a plugin folder and link it"))
+        .subcommand(Command::new("check").about("Read a plugin's manifest and run its views once"))
+        .subcommands(DIRECT.iter().map(Leaf::command))
+        .subcommand(
+            Command::new("config-dir")
+                .about("Print a plugin config directory")
+                .arg(Arg::new("plugin_id").value_name("PLUGIN_ID").required(true)),
+        )
+        .subcommand(group("action", "List or invoke plugin actions", ACTION))
+        .subcommand(
+            projection::command("log", (LOG.arguments)())
+                .about("Inspect plugin command logs")
+                .visible_alias("logs")
+                .args_conflicts_with_subcommands(true)
+                .subcommand(LOG.command()),
+        )
+        .subcommand(group("pane", "Manage plugin-owned panes", PANE))
+}
+
+fn leaf_matches(leaves: &[Leaf], matches: &ArgMatches) -> Result<(Method, bool), ParseError> {
+    let (name, matches) = matches
+        .subcommand()
+        .ok_or_else(|| ParseError::Usage("missing plugin command".into()))?;
+    leaves
+        .iter()
+        .find(|leaf| leaf.name == name)
+        .ok_or_else(|| ParseError::Usage(format!("unknown plugin command: {name}")))?
+        .method(matches)
+}
+
+pub(crate) fn from_matches(matches: &ArgMatches) -> Result<(Method, bool), ParseError> {
+    match matches.subcommand() {
+        Some(("action", matches)) => leaf_matches(ACTION, matches),
+        Some(("pane", matches)) => leaf_matches(PANE, matches),
+        Some(("log", matches)) => LOG.method(matches.subcommand_matches("list").unwrap_or(matches)),
+        _ => leaf_matches(DIRECT, matches),
+    }
+}

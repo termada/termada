@@ -1,0 +1,5 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+# The vendored ghostty-vt crate has one 8-argument function; keep it unchanged.
+too-many-arguments-threshold = 8

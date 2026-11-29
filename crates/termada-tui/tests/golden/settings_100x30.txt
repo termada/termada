@@ -1,0 +1,30 @@
+ Agents ───────── Projects  │  Refactor the session st…    +                                  ⁵
+   Search agents…       +  │  claude  Working         ⤢ ⋯ ×  │  claude  Approval
+ ┌────────────────────────────────────────────────────────────────────────────────────────────────┐
+ │ Settings                                                                                       │
+ │                                                                                                │
+ │  General            Reload when the file changes                                           on  │
+ │  Look               Ask before closing a workspace                                         on  │
+ │  Sidebar            Name new tabs                                                          on  │
+ │  Tabs               Name new projects                                                      on  │
+ │  Mouse              Window title                                  {needs}{workspace} · {name}  │
+ │  Notifications      Prefix key                                                        ctrl b   │
+ │  Terminal           Phone layout up to                                                    109  │
+ │  Agents             Redraw on focus                                                        on  │
+ │  Machines                                                                                      │
+ │  Updates                                                                                       │
+ │  Keys                                                                                          │
+ │  File                                                                                          │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+▎│ enter open · / search · e edit the file · esc close                                            │
+▎└────────────────────────────────────────────────────────────────────────────────────────────────┘
+~  Stripe webhook retries  ▕│                                  │
+    billing      Working 2m ▕│                                  │
+ settings  keys  menu       «│                                  │

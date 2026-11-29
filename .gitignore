@@ -1,0 +1,9 @@
+/target/
+.zig-cache/
+/vendor/libghostty-vt/zig-pkg/
+CLAUDE.md
+HANDOFF.md
+/design/
+/docs/
+/spikes/
+.claude/*.lock

@@ -1,0 +1,20 @@
+ ● api               tab Refactor the session st… │
+ ◉ 2 needs you · ● 1 failed · ● 2 done …      ⁵  │ × close
+ Agents ──────────────────────────────────────── Projects 
+   Search agents…                                      +
+
+ ▾ data                                         30m  ⋯  + ▕
+     Backfill events                               30m  ⋯ ▕
+   research                                     45m  ⋯  + ▕
+ ▾ web   landing-copy                            2h  ⋯  + ▕
+     Landing page copy                              2h  ⋯ ▕
+ ▾ docs                                          3h  ⋯  + ▕
+     Release notes                                 10d  ⋯ ▕
+     Analytics, UI, Email                           3h  ⋯ ▕
+   design                                         1d  ⋯  + ▕
+   auth                                           3d  ⋯  + ▕
+                                                           ▕
+ Working 6 ───────────────────────────────────────────── ▾ ▕
+▎  Refactor the session store                           ⋯ ▕
+▎   api                                         Working 1m ▕
+ settings  keys  menu
