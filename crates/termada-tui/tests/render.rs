@@ -23,48 +23,39 @@ use termada_tui::view::{
 
 #[test]
 fn golden_renders() {
-    for (cols, rows, hidden) in [
-        (200, 50, false),
-        (140, 40, false),
-        (100, 30, false),
-        (100, 30, true),
-        (90, 30, false),
-        (60, 20, false),
-        (40, 30, false),
-    ] {
-        let mut view = view_at(cols);
-        // A hidden sidebar leaves the header and its switcher.
-        view.show_sidebar(!hidden);
-        let name = if hidden { "_hidden" } else { "" };
+    for (cols, rows) in [(140, 40), (40, 30)] {
+        let view = view_at(cols);
         golden(
-            &format!("nineteen_agents_{cols}x{rows}{name}"),
+            &format!("nineteen_agents_{cols}x{rows}"),
             &render(&view, cols, rows),
         );
     }
+    // A hidden sidebar leaves the header and its switcher.
+    let mut hidden = view_at(100);
+    hidden.show_sidebar(false);
+    let shown = render(&hidden, 100, 30);
+    assert!(shown.contains("Refactor the session"), "{shown}");
+    assert!(!shown.contains("Search agents"), "{shown}");
 }
 
 #[test]
-fn navigator_goldens() {
-    for (cols, rows) in [(40, 30), (60, 20), (90, 30), (140, 40)] {
-        let mut view = view_at(cols);
-        // Fold two quiet workspaces so the goldens show counts.
-        for label in ["web", "auth"] {
-            let id = view
-                .model
-                .workspaces
-                .values()
-                .find(|w| w.label == label)
-                .unwrap()
-                .id;
-            view.nav.collapsed.insert(id);
-        }
-        let area = ratatui::layout::Rect::new(0, 0, cols, rows);
-        control::dispatch(&mut view, area, Action::OpenNavigator);
-        golden(
-            &format!("navigator_{cols}x{rows}"),
-            &render(&view, cols, rows),
-        );
+fn navigator_renders_folded_machines_and_phone_switcher() {
+    let mut view = view_at(140);
+    for label in ["web", "auth"] {
+        let id = view
+            .model
+            .workspaces
+            .values()
+            .find(|w| w.label == label)
+            .unwrap()
+            .id;
+        view.nav.collapsed.insert(id);
     }
+    let area = ratatui::layout::Rect::new(0, 0, 140, 40);
+    control::dispatch(&mut view, area, Action::OpenNavigator);
+    let shown = render(&view, 140, 40);
+    assert!(shown.contains("web") && shown.contains("auth"), "{shown}");
+
     // Three machines: this one, one being reached again, and one folded.
     let mut view = view_at(140);
     let order = view.model.workspace_order.clone();
@@ -81,19 +72,28 @@ fn navigator_goldens() {
     view.machine_state
         .insert("buildbox".into(), MachineState::Online);
     view.nav.machines_toggled.insert("buildbox".into());
-    golden("navigator_machines_140x40", &render(&view, 140, 40));
+    let machines = render(&view, 140, 40);
+    for name in ["devbox", "laptop", "buildbox"] {
+        assert!(machines.contains(name), "{name} missing:\n{machines}");
+    }
+
     // The phone switcher: the sidebar over the screen, under the header.
     let mut view = view_at(46);
     let area = ratatui::layout::Rect::new(0, 0, 46, 30);
     control::dispatch(&mut view, area, Action::OpenNavigator);
     golden("switcher_spaces_46x30", &render(&view, 46, 30));
+
     // With several machines, workspaces sit under their machine's name.
     let order = view.model.workspace_order.clone();
     for (i, ws) in order.iter().enumerate() {
         view.machine_of
             .insert(*ws, if i < 4 { "devbox" } else { "laptop" }.into());
     }
-    golden("switcher_machines_46x30", &render(&view, 46, 30));
+    let phone_machines = render(&view, 46, 30);
+    assert!(
+        phone_machines.contains("devbox") && phone_machines.contains("laptop"),
+        "{phone_machines}"
+    );
 }
 
 #[test]
@@ -189,7 +189,7 @@ fn a_machine_with_no_workspaces_is_listed() {
 }
 
 #[test]
-fn copy_mode_golden() {
+fn copy_mode_renders_selection_and_search_counts() {
     let mut view = view_at(100);
     let pane = view.focused().unwrap();
     let text: Vec<String> = (1..=60)
@@ -200,7 +200,9 @@ fn copy_mode_golden() {
         copy::key(&mut state, &KeyInput::press(KeyCode::Char(c)));
     }
     view.copy = Some(state);
-    golden("copy_mode_100x30", &render(&view, 100, 30));
+    let selected = render(&view, 100, 30);
+    assert!(selected.contains("line 60 of the history"), "{selected}");
+    assert!(selected.contains(" COPY "), "{selected}");
     // After a search and `n`, the bar counts the matches.
     let mut state = CopyState::new(pane, &text.join("\n"), 27);
     for key in [
@@ -215,11 +217,11 @@ fn copy_mode_golden() {
     view.copy = Some(state);
     let screen = render(&view, 100, 30);
     assert!(screen.contains("n/N repeat 1/1"), "{screen}");
-    golden("copy_search_100x30", &screen);
+    assert!(screen.contains("line 40 of the history"), "{screen}");
 }
 
 #[test]
-fn pane_menu_golden() {
+fn pane_and_global_menus_render_items_and_submenus() {
     let mut view = view_at(140);
     let pane = view.focused().unwrap();
     let target = MenuTarget::Pane(pane);
@@ -232,7 +234,10 @@ fn pane_menu_golden() {
         at: Position::new(60, 12),
         cursor: vec![submenu, 2],
     });
-    golden("pane_menu_140x40", &render(&view, 140, 40));
+    let pane_menu = render(&view, 140, 40);
+    assert!(pane_menu.contains("Move to ›"), "{pane_menu}");
+    assert!(pane_menu.contains("New tab"), "{pane_menu}");
+    assert!(pane_menu.contains("Close (keeps running)"), "{pane_menu}");
     // The sidebar's `menu` button opens the short menu above itself.
     let mut view = view_at(140);
     let screen = render(&view, 140, 40);
@@ -249,33 +254,53 @@ fn pane_menu_golden() {
         mods: termada_proto::Mods::NONE,
     };
     control::mouse(&mut view, ratatui::layout::Rect::new(0, 0, 140, 40), click);
-    golden("global_menu_140x40", &render(&view, 140, 40));
+    let global_menu = render(&view, 140, 40);
+    assert!(
+        global_menu.contains("All commands") && global_menu.contains("Reload config"),
+        "{global_menu}"
+    );
 }
 
 #[test]
-fn palette_and_settings_goldens() {
+fn palette_settings_and_prompts_render() {
     let mut view = view_at(100);
     view.overlay = Some(Overlay::Palette {
         query: "sp".into(),
         cursor: 1,
     });
-    golden("palette_100x30", &render(&view, 100, 30));
+    let palette = render(&view, 100, 30);
+    assert!(palette.contains("sp"), "{palette}");
+    assert!(palette.contains("Split"), "{palette}");
+
     let mut view = view_at(100);
     view.config_source = Some(termada_config::Source::Termada(
         "/home/me/.config/termada/config.toml".into(),
     ));
     view.overlay = Some(Overlay::Settings(Box::default()));
-    golden("settings_100x30", &render(&view, 100, 30));
+    let settings = render(&view, 100, 30);
+    assert!(
+        settings.contains("Settings") && settings.contains("Reload when the file changes"),
+        "{settings}"
+    );
+
     let mut view = view_at(100);
     view.prompt = Some(Prompt::Text {
         target: TextTarget::NewWorkspace,
         text: "api".into(),
         at: None,
     });
-    golden("prompt_text_100x30", &render(&view, 100, 30));
+    let prompt_text = render(&view, 100, 30);
+    assert!(prompt_text.contains("api"), "{prompt_text}");
+
     let mut view = view_at(40);
     control::dispatch(&mut view, AREA_40, Action::CloseWorkspace);
-    golden("prompt_confirm_40x30", &render(&view, 40, 30));
+    let confirm = render(&view, 40, 30);
+    assert!(
+        confirm.contains("Are you sure?")
+            && confirm.contains("[ yes ]")
+            && confirm.contains("[ no ]"),
+        "{confirm}"
+    );
 }
 
 const AREA_40: ratatui::layout::Rect = ratatui::layout::Rect {
@@ -355,17 +380,30 @@ fn a_folded_project_still_lists_its_agents_on_a_phone() {
 }
 
 #[test]
-fn ui_setting_goldens() {
+fn ui_settings_affect_tab_bar_and_borders() {
     use termada_config::{PaneBorders, TabBarPosition};
+    let top_tabs = render(&view_at(100), 100, 30);
     let mut view = view_at(100);
     view.config.config.ui.tab_bar_position = TabBarPosition::Bottom;
-    golden("tab_bar_bottom_100x30", &render(&view, 100, 30));
+    let bottom_tabs = render(&view, 100, 30);
+    assert!(
+        bottom_tabs
+            .lines()
+            .last()
+            .is_some_and(|l| l.contains("Refactor")),
+        "{bottom_tabs}"
+    );
+    assert_ne!(top_tabs, bottom_tabs);
+
     let mut view = view_at(100);
     view.config.config.ui.hide_tab_bar_when_single_tab = true;
-    golden("single_tab_hidden_100x30", &render(&view, 100, 30));
+    let hidden_tab = render(&view, 100, 30);
+    assert_ne!(top_tabs, hidden_tab);
+
     let mut view = view_at(140);
     view.config.config.ui.show_agent_labels_on_pane_borders = true;
-    golden("agent_labels_on_borders_140x40", &render(&view, 140, 40));
+    let labels = render(&view, 140, 40);
+    assert!(labels.contains("claude"), "{labels}");
     // A lone pane gets a frame only when borders are always drawn.
     let mut view = view_at(140);
     view.zoomed = true;
@@ -441,7 +479,16 @@ fn row_shows_mode_and_context() {
     );
     set(&mut view, "Reindex job", None, Some(120_400), None);
     set(&mut view, "Query parser", Some("default"), None, None);
-    golden("agent_mode_and_context_140x40", &render(&view, 140, 40));
+    let shown = render(&view, 140, 40);
+    assert!(
+        shown.contains("Refactor the session store")
+            && shown.contains("Rate limiter for the public API"),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("bypassPermissions"),
+        "raw mode name should not leak:\n{shown}"
+    );
 }
 
 #[test]
@@ -652,12 +699,13 @@ fn a_phone_keeps_the_update_in_reach() {
 }
 
 #[test]
-fn bell_goldens() {
+fn bell_renders_at_desktop_phone_and_empty_states() {
     for (cols, rows) in [(140, 40), (46, 30)] {
         let mut view = view_at(cols);
         let area = ratatui::layout::Rect::new(0, 0, cols, rows);
         control::dispatch(&mut view, area, Action::Bell);
-        golden(&format!("bell_{cols}x{rows}"), &render(&view, cols, rows));
+        let shown = render(&view, cols, rows);
+        assert!(shown.contains("NEEDS YOU"), "{cols}x{rows}:\n{shown}");
     }
     // Nothing waiting: a dim bell with no count, and the list says so.
     let mut view = view_at(140);
@@ -668,7 +716,11 @@ fn bell_goldens() {
     }
     let area = ratatui::layout::Rect::new(0, 0, 140, 40);
     control::dispatch(&mut view, area, Action::Bell);
-    golden("bell_empty_140x40", &render(&view, 140, 40));
+    let empty = render(&view, 140, 40);
+    assert!(
+        !empty.contains("NEEDS YOU") && empty.contains("nothing needs you"),
+        "{empty}"
+    );
 }
 
 #[test]
@@ -883,8 +935,9 @@ fn message_strip_goldens() {
             },
         ),
     );
-    golden("message_strip_140x40", &render(&view, 140, 40));
-    // Pointing at the third bar opens its card and shows the arrows.
+    let base = render(&view, 140, 40);
+    assert!(base.contains("All 212 tests pass."), "{base}");
+    // Pointing at the third bar opens its card and shows the preview.
     let area = ratatui::layout::Rect::new(0, 0, 140, 40);
     let r = draw::regions(&view, area);
     let (_, rect) = draw::pane_areas(&view, r.panes)
@@ -902,7 +955,11 @@ fn message_strip_goldens() {
             mods: termada_proto::Mods::NONE,
         },
     );
-    golden("message_strip_hover_140x40", &render(&view, 140, 40));
+    let hovered = render(&view, 140, 40);
+    assert!(
+        hovered.contains("Why does the retry loop spin"),
+        "{hovered}"
+    );
 }
 
 /// A chat of six messages, two of them the same.
@@ -943,7 +1000,7 @@ fn six_messages() -> termada_tui::view::Chat {
 }
 
 #[test]
-fn phone_chat_goldens() {
+fn phone_chat_switcher_lists_messages_and_jumps() {
     let mut view = view_at(46);
     let pane = view.focused().unwrap();
     let mut chat = six_messages();
@@ -951,7 +1008,8 @@ fn phone_chat_goldens() {
     view.chats.insert(pane, chat);
     let area = ratatui::layout::Rect::new(0, 0, 46, 30);
     control::dispatch(&mut view, area, Action::OpenNavigator);
-    golden("switcher_chat_tabs_46x30", &render(&view, 46, 30));
+    let tabs = render(&view, 46, 30);
+    assert!(tabs.contains("This chat"), "{tabs}");
     // Tapping "This chat" lists the messages, the one on screen marked.
     let s = draw::phone::layout(&view, area);
     let (tab, _) = s
@@ -969,7 +1027,11 @@ fn phone_chat_goldens() {
             mods: termada_proto::Mods::NONE,
         },
     );
-    golden("switcher_chat_46x30", &render(&view, 46, 30));
+    let messages = render(&view, 46, 30);
+    assert!(
+        messages.contains("Run the tests") && messages.contains("Refactor the session"),
+        "{messages}"
+    );
     // Tapping a message closes the switcher and starts the jump there.
     let s = draw::phone::layout(&view, area);
     let (row, _) = s

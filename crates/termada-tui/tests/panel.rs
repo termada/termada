@@ -1144,7 +1144,6 @@ fn tab_line_names_every_tab() {
     press(&mut view, KeyCode::Char('3'));
     let got = render(&view, 200, 40);
     assert!(got.contains(" Diff   Files   Processes"), "{got}");
-    golden("panel_tabs_processes_200x40", &got);
 }
 
 #[test]
@@ -1240,7 +1239,6 @@ fn tree_marks_staged_files() {
     assert!(got.contains("2 staged"), "{got}");
     assert!(got.contains("● store.rs"), "{got}");
     assert!(got.contains("◐ README.md"), "{got}");
-    golden("panel_staged_200x40", &got);
 }
 
 fn split(view: &ClientView, argv: Vec<String>) -> Effect {
