@@ -141,6 +141,24 @@ pub(crate) fn spawn_refresher(
                                     Vec::new()
                                 }
                             };
+                            let tracked_heads: HashSet<String> = if remembered.is_empty() {
+                                HashSet::new()
+                            } else {
+                                store
+                                    .model()
+                                    .await
+                                    .ok()
+                                    .and_then(|m| {
+                                        m.session_in(pane).map(|s| {
+                                            s.prs
+                                                .iter()
+                                                .filter(|pr| pr.state.is_some())
+                                                .filter_map(|pr| pr.head.clone())
+                                                .collect()
+                                        })
+                                    })
+                                    .unwrap_or_default()
+                            };
                             for dir in dirs {
                                 discover_branch_bg(
                                     pane,
@@ -153,6 +171,9 @@ pub(crate) fn spawn_refresher(
                                 );
                             }
                             for (dir, branch) in remembered {
+                                if tracked_heads.contains(&branch) {
+                                    continue;
+                                }
                                 discover_branch_bg(
                                     pane,
                                     dir,
