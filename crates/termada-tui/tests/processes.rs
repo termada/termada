@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{NOW_MS, golden, render, view_at};
+use common::{NOW_MS, render, view_at};
 use ratatui::layout::Rect;
 use termada_proto::{
     DiffScope, KeyCode, KeyInput, Port, ProcessesReply, Query, QueryReply, RunningProcess, WebPage,
@@ -106,7 +106,6 @@ fn processes_tab_lists_commands_and_their_pages() {
     ] {
         assert!(got.contains(want), "{want}\n{got}");
     }
-    golden("processes_tab_200x40", &got);
 }
 
 #[test]

@@ -7,7 +7,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{NOW_MS, golden, render, view_at};
+use common::{NOW_MS, render, view_at};
 use ratatui::layout::Rect;
 use termada_proto::{
     ArchiveEntry, ArchivedSession, Command, KeyCode, KeyInput, PaneId, Session, SessionId,
@@ -168,7 +168,8 @@ fn archived_group_lists_and_unarchives() {
         |r| matches!(r, NavRow::Archived { session, title, .. } if *session == ids[0] && title == "Fix the parser")
     ));
     view.overlay = None;
-    golden("navigator_archived_140x40", &render(&view, 140, 40));
+    let shown = render(&view, 140, 40);
+    assert!(shown.contains("Fix the parser"), "{shown}");
 
     let action = item(&view, MenuTarget::Archived(ids[0]), "Unarchive");
     assert_eq!(

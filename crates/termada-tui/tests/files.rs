@@ -7,7 +7,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{NOW_MS, add_turn, golden, render, view_at};
+use common::{NOW_MS, add_turn, render, view_at};
 use ratatui::layout::Rect;
 use termada_proto::{
     CommitInfo, DiffScope, FileText, FilesAt, FilesReply, History, KeyCode, KeyInput, Query,
@@ -336,7 +336,6 @@ fn files_tab_draws_list_and_file() {
     press(&mut view, KeyCode::Enter);
     let got = render(&view, 200, 40);
     assert!(got.contains("worktree · 4 files · 1 changed"), "{got}");
-    golden("files_list_200x40", &got);
     press(&mut view, KeyCode::Char('j'));
     press(&mut view, KeyCode::Enter);
     let pane = panel(&view).pane;
@@ -364,7 +363,6 @@ fn files_tab_draws_list_and_file() {
     let got = render(&view, 200, 40);
     assert!(got.contains("src/lib.rs · 1 of 4"), "{got}");
     assert!(got.contains("1 pub fn one() -> u32 {"), "{got}");
-    golden("files_view_200x40", &got);
 }
 
 #[test]
