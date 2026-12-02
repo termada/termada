@@ -11,7 +11,7 @@
    ops               12m +  │                                                                                    │                         │                                                    │
  ▾ search            15m +  │                                                                                    │                         │  Pull request                                      │
      Reindex job        15m │                                                                                    │                         │    #12 Raise the store limit                   ↗  │
- ▾ data              30m +  │                                                                                    │                         │  ✗ 1 of 4 checks failing · changes requested · 2…  │
+ ▾ data              30m +  │                                                                                    │                         │  Open · ✗ 1 of 4 checks failing · changes reques…  │
      Backfill events    30m │                                                                                    │                         │    Send the feedback to the agent                 │
    research          45m +  │                                                                                    │                         │                                                    │
  ▾ web   landing-copy 2h +  │                                                                                    │                         │  ────────────────────────────────────────────────  │

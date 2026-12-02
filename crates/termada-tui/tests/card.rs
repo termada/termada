@@ -254,7 +254,7 @@ fn card_draws_the_branch_pull_request_and_next_step() {
         "Commit & push",
         "Pull request",
         "#12 Raise the store limit",
-        "✗ 1 of 4 checks failing · changes requested",
+        "Open · ✗ 1 of 4 checks failing · changes",
         "Send the feedback to the agent",
         "Running",
     ] {

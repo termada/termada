@@ -388,6 +388,8 @@ fn pr_rows(view: &ClientView, pane: PaneId, f: &ChatFacts) -> Vec<Row> {
     let mut line = Vec::new();
     if pr.draft {
         line.push(("Draft".into(), Tone::Dim));
+    } else if pr.state == "OPEN" {
+        line.push(("Open".into(), Tone::Good));
     }
     let (words, tone) = match checks(pr) {
         Checks::Failing(n, of) => (format!("✗ {n} of {of} checks failing"), Tone::Bad),
