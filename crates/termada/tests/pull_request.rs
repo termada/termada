@@ -16,9 +16,10 @@ const VIEW: &str = r#"{"number":12,"title":"Refactor the store","url":"https://e
 "reviewDecision":"","statusCheckRollup":[],
 "reviews":[{"author":{"login":"rev"},"body":"Looks close.","submittedAt":"2026-10-19T10:00:00Z"}]}"#;
 
-const COMMENTS: &str = r#"[{"user":{"login":"rev"},"body":"Off by one.","path":"src/store.rs",
-"line":12,"diff_hunk":"@@ -1 +1 @@\n-a\n+b","created_at":"2026-10-19T10:05:00Z",
-"html_url":"https://example.com/pull/12#r1"}]"#;
+const COMMENTS: &str = r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasPreviousPage":false},"nodes":[
+{"isResolved":false,"isOutdated":false,"path":"src/store.rs","line":12,"originalLine":12,
+ "comments":{"nodes":[{"author":{"login":"rev"},"body":"Off by one.","diffHunk":"@@ -1 +1 @@\n-a\n+b",
+ "createdAt":"2026-10-19T10:05:00Z","url":"https://example.com/pull/12#r1"}]}}]}}}}}"#;
 
 /// Writes a fake `gh` in `bin` that logs to `log` and prints the fixtures.
 fn fake_gh(bin: &Path, log: &Path) {
@@ -68,9 +69,9 @@ fn pull_request_reads_the_branch_pr() {
         "{logged}"
     );
     assert_eq!(lines[2], top.to_str().unwrap());
-    assert_eq!(
-        lines[3],
-        "api repos/{owner}/{repo}/pulls/12/comments?per_page=100&sort=created&direction=desc"
+    assert!(
+        lines[3].starts_with("api graphql -F owner={owner} -F name={repo} -F number=12 -f query="),
+        "{logged}"
     );
 }
 

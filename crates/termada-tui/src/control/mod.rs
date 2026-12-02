@@ -20,6 +20,7 @@ mod navigator;
 mod new_chat;
 mod panel;
 mod plugins;
+mod pr_feedback;
 mod processes;
 mod saving;
 mod scope;

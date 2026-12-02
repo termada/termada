@@ -166,7 +166,7 @@ pub(super) fn pull_request(
     }];
     if f.pr().is_some() || !open_extra.is_empty() || !settled_extra.is_empty() {
         if f.pr().is_some() {
-            rows.extend(pr_rows(view, pane, f));
+            rows.extend(pr_rows(view, f));
         }
         for pr in open_extra {
             rows.extend(tracked_pr_rows(view, pr));
@@ -214,7 +214,7 @@ pub(super) fn pull_request(
                 None,
                 Act::Git(action),
             )),
-            _ => rows.extend(pr_rows(view, pane, f)),
+            _ => rows.extend(pr_rows(view, f)),
         }
     }
     rows
@@ -339,8 +339,8 @@ fn tracked_pr_rows(view: &ClientView, pr: &termada_proto::TrackedPr) -> Vec<Row>
 }
 
 /// The branch pull request's rows: its number and title, how its checks and
-/// reviews stand, and sending its feedback; or why there is none.
-fn pr_rows(view: &ClientView, pane: PaneId, f: &ChatFacts) -> Vec<Row> {
+/// reviews stand, and reviewing its feedback; or why there is none.
+fn pr_rows(view: &ClientView, f: &ChatFacts) -> Vec<Row> {
     let Some(reply) = &f.pull_request.reply else {
         return vec![Row::text(vec![(
             "Looking for a pull request…".into(),
@@ -405,8 +405,9 @@ fn pr_rows(view: &ClientView, pane: PaneId, f: &ChatFacts) -> Vec<Row> {
         Some("CHANGES_REQUESTED") => line.push(("changes requested".into(), Tone::Warn)),
         _ => {}
     }
-    if !pr.comments.is_empty() {
-        line.push((count_usize(pr.comments.len(), "comment"), Tone::Dim));
+    let open_comments = pr.comments.iter().filter(|c| c.is_open()).count();
+    if open_comments > 0 {
+        line.push((count_usize(open_comments, "comment"), Tone::Dim));
     }
     if !line.is_empty() {
         let mut spans = Vec::new();
@@ -418,18 +419,19 @@ fn pr_rows(view: &ClientView, pane: PaneId, f: &ChatFacts) -> Vec<Row> {
         }
         rows.push(Row::text(spans).with_detail(PrDetail::Branch));
     }
-    let failing = matches!(checks(pr), Checks::Failing(..));
-    let agent = view
-        .model
-        .session_in(pane)
-        .is_some_and(|s| s.agent.is_some());
-    if agent && pr.state == "OPEN" && (failing || !pr.comments.is_empty()) {
+    let failing = pr
+        .checks
+        .iter()
+        .filter(|c| c.state == termada_proto::PrCheckState::Failed)
+        .count();
+    let feedback_count = failing + open_comments;
+    if pr.state == "OPEN" && feedback_count > 0 {
         rows.push(Row::item(
             Icon::Message.get(view),
-            "Send the feedback to the agent".into(),
+            format!("Review feedback ({feedback_count})"),
             Tone::Link,
-            None,
-            Act::SendFeedback,
+            Some(("›", Tone::Dim)),
+            Act::ReviewFeedback,
         ));
     }
     rows

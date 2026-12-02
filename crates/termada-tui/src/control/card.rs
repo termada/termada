@@ -1,12 +1,8 @@
 //! The chat card: asking for the followed chats' branch, pull request and
-//! commands, the card's keys, and what its rows do, sending a pull
-//! request's feedback to the agent among them.
-
-use std::path::PathBuf;
+//! commands, the card's keys, and what its rows do.
 
 use termada_proto::{
-    Command, CommandError, DiffScope, DiffSide, KeyCode, KeyInput, LineRange, PaneId, PaneStatus,
-    PrCheckState, PullRequest, Query, QueryReply,
+    CommandError, KeyCode, KeyInput, PaneId, PaneStatus, PrCheckState, Query, QueryReply,
 };
 
 use super::panel::REFRESH_MS;
@@ -335,17 +331,9 @@ pub fn act_on(view: &mut ClientView, pane: PaneId, act: Act) -> Vec<Effect> {
             view.overlay = None;
             vec![Effect::Open(url)]
         }
-        Act::SendFeedback => {
-            view.overlay = None;
-            let Some(pr) = facts.pr() else {
-                return Vec::new();
-            };
-            let top = facts
-                .pull_request
-                .reply
-                .as_ref()
-                .and_then(|r| r.top.clone());
-            send(view, pane, top, feedback(pr))
+        Act::ReviewFeedback => {
+            super::pr_feedback::open(view, pane);
+            Vec::new()
         }
         Act::SignIn => {
             view.overlay = None;
@@ -436,79 +424,4 @@ pub fn run_git(
         .unwrap_or_default();
     let argv = super::git::argv(action, message.unwrap_or(""), &folder);
     custom::temporary_split(pane, argv, After::Reveal)
-}
-
-/// A pull request's failing checks and comments, as comments for the
-/// agent.
-fn feedback(pr: &PullRequest) -> Vec<Item> {
-    let checks = pr
-        .checks
-        .iter()
-        .filter(|c| c.state == PrCheckState::Failed)
-        .map(|check| Item {
-            path: PathBuf::new(),
-            lines: None,
-            excerpt: Vec::new(),
-            text: match &check.url {
-                Some(url) => format!("The check {} failed: {url}", check.name),
-                None => format!("The check {} failed.", check.name),
-            },
-        });
-    let comments = pr.comments.iter().map(|c| Item {
-        path: c.path.clone().unwrap_or_default(),
-        lines: c.path.as_ref().and(c.line).map(|line| LineRange {
-            side: DiffSide::New,
-            start: line,
-            end: line,
-        }),
-        excerpt: c.hunk.clone(),
-        text: format!("{}: {}", c.author, c.body.trim()),
-    });
-    checks.chain(comments).collect()
-}
-
-/// One piece of feedback as a comment for the agent.
-struct Item {
-    path: PathBuf,
-    lines: Option<LineRange>,
-    excerpt: Vec<String>,
-    text: String,
-}
-
-/// Queues `items` on `pane`'s agent session and sends them.
-fn send(
-    view: &mut ClientView,
-    pane: PaneId,
-    top: Option<PathBuf>,
-    items: Vec<Item>,
-) -> Vec<Effect> {
-    // A plain shell's session would hold the feedback with no one to read it.
-    let agent = view.model.session_in(pane).filter(|s| s.agent.is_some());
-    let Some(session) = agent.map(|s| s.id) else {
-        view.message = Some("no agent session in this pane".into());
-        return Vec::new();
-    };
-    let Some(top) = top else {
-        view.message = Some("the pane is not in a git repository".into());
-        return Vec::new();
-    };
-    if items.is_empty() {
-        view.message = Some("no failing checks or comments to send".into());
-        return Vec::new();
-    }
-    view.tell(format!("sent {} to the agent's queue", items.len()));
-    items
-        .into_iter()
-        .map(|i| Command::CommentAdd {
-            session,
-            scope: DiffScope::Branch,
-            top: top.clone(),
-            path: i.path,
-            lines: i.lines,
-            excerpt: i.excerpt,
-            text: i.text,
-        })
-        .chain([Command::CommentSend { session }])
-        .map(|c| Effect::Command(c, After::Nothing))
-        .collect()
 }
