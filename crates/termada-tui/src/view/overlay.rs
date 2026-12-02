@@ -173,6 +173,8 @@ pub enum Overlay {
         pane: PaneId,
         /// The highlighted row, among those that act.
         cursor: usize,
+        /// The row currently under the mouse pointer, among all card rows.
+        hover: Option<usize>,
         /// True while the git button's other steps show.
         more: bool,
         /// True while collapsed merged/closed pull requests are expanded.

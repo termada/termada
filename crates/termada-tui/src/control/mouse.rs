@@ -86,10 +86,24 @@ fn event(view: &mut ClientView, area: Rect, m: MouseInput) -> Vec<Effect> {
     if let Some(Overlay::Card {
         pane,
         cursor,
+        hover,
         more,
         settled_prs,
     }) = view.overlay.clone()
     {
+        if m.kind == MouseKind::Moved {
+            let next_hover = draw::card::hover_row(view, area, at);
+            if next_hover != hover {
+                view.overlay = Some(Overlay::Card {
+                    pane,
+                    cursor,
+                    hover: next_hover,
+                    more,
+                    settled_prs,
+                });
+            }
+            return Vec::new();
+        }
         if m.kind != MouseKind::Down(MouseButton::Left) {
             return Vec::new();
         }
@@ -98,6 +112,7 @@ fn event(view: &mut ClientView, area: Rect, m: MouseInput) -> Vec<Effect> {
                 view.overlay = Some(Overlay::Card {
                     pane,
                     cursor: place,
+                    hover,
                     more,
                     settled_prs,
                 });
@@ -107,6 +122,7 @@ fn event(view: &mut ClientView, area: Rect, m: MouseInput) -> Vec<Effect> {
                 view.overlay = Some(Overlay::Card {
                     pane,
                     cursor,
+                    hover,
                     more,
                     settled_prs,
                 });

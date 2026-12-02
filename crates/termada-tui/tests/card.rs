@@ -528,3 +528,91 @@ fn card_shows_two_recent_merged_prs_and_collapses_older_when_none_are_open() {
         "merged PRs should not show failing checks:\n{got}"
     );
 }
+
+#[test]
+fn hovering_a_pr_row_shows_ci_details_in_side_popover_on_desktop_only() {
+    use termada_proto::{MouseInput, MouseKind, TrackedPr};
+
+    let mut view = view_at(200);
+    let session = view.focused_session().unwrap().id;
+    let mut merged =
+        TrackedPr::from_url("https://github.com/acme/web/pull/88", NOW_MS - 100).unwrap();
+    merged.title = Some("Ship login modal".into());
+    merged.state = Some("MERGED".into());
+    merged.checks_passed = 2;
+    merged.head = Some("feat/login".into());
+    view.model.sessions.get_mut(&session).unwrap().prs = vec![merged];
+    card_with(&mut view, pr());
+
+    // Initially cursor is on `Commit & push`: no side popover yet.
+    let initial = render(&view, 200, 40);
+    assert!(
+        !initial.contains("deploy"),
+        "unexpected popover:\n{initial}"
+    );
+
+    // Hover the open branch PR's checks line: side popover lists individual checks (failures first).
+    let pane = pane(&view);
+    let layout = termada_tui::draw::card::layout(&view, AREA, pane, 0, false, false);
+    let checks_line = layout
+        .lines
+        .iter()
+        .find(|l| {
+            l.row
+                .spans
+                .iter()
+                .any(|(t, _)| t.contains("checks failing"))
+        })
+        .expect("missing checks row");
+    control::mouse(
+        &mut view,
+        AREA,
+        MouseInput {
+            kind: MouseKind::Moved,
+            col: checks_line.rect.x + 1,
+            row: checks_line.rect.y,
+            mods: Default::default(),
+        },
+    );
+    let hovered = render(&view, 200, 40);
+    for want in ["✗ test", "● deploy", "✓ lint", "· docs"] {
+        assert!(hovered.contains(want), "missing {want:?} in:\n{hovered}");
+    }
+    let pos_fail = hovered.find("✗ test").unwrap();
+    let pos_pass = hovered.find("✓ lint").unwrap();
+    assert!(
+        pos_fail < pos_pass,
+        "expected failed checks first:\n{hovered}"
+    );
+
+    // Hover the merged tracked PR: side popover shows repo slug, branch, and check summary.
+    let merged_line = layout
+        .lines
+        .iter()
+        .find(|l| l.row.spans.iter().any(|(t, _)| t.contains("#88")))
+        .expect("missing #88 row");
+    control::mouse(
+        &mut view,
+        AREA,
+        MouseInput {
+            kind: MouseKind::Moved,
+            col: merged_line.rect.x + 1,
+            row: merged_line.rect.y,
+            mods: Default::default(),
+        },
+    );
+    let merged_hover = render(&view, 200, 40);
+    for want in ["acme/web", "feat/login", "✓ 2 checks passed"] {
+        assert!(
+            merged_hover.contains(want),
+            "missing {want:?} in:\n{merged_hover}"
+        );
+    }
+
+    // At 46-column phone width the side popover never draws over the card.
+    let narrow = render(&view, 46, 40);
+    assert!(
+        !narrow.contains("acme/web"),
+        "popover should not render on phone width:\n{narrow}"
+    );
+}

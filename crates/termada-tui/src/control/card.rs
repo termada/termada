@@ -208,6 +208,7 @@ pub fn toggle(view: &mut ClientView, pane: PaneId) {
     view.overlay = Some(Overlay::Card {
         pane,
         cursor,
+        hover: None,
         more: false,
         settled_prs: false,
     });
@@ -220,6 +221,7 @@ pub(super) fn key(view: &mut ClientView, key: &KeyInput) -> Vec<Effect> {
         cursor,
         more,
         settled_prs,
+        ..
     }) = view.overlay.clone()
     else {
         return Vec::new();
@@ -233,6 +235,7 @@ pub(super) fn key(view: &mut ClientView, key: &KeyInput) -> Vec<Effect> {
         view.overlay = Some(Overlay::Card {
             pane,
             cursor,
+            hover: None,
             more,
             settled_prs,
         });
@@ -275,6 +278,7 @@ pub fn act_on(view: &mut ClientView, pane: PaneId, act: Act) -> Vec<Effect> {
                 view.overlay = Some(Overlay::Card {
                     pane,
                     cursor: cursor.min(max),
+                    hover: None,
                     more,
                     settled_prs,
                 });
@@ -290,14 +294,18 @@ pub fn act_on(view: &mut ClientView, pane: PaneId, act: Act) -> Vec<Effect> {
             }) = view.overlay.clone()
             {
                 let settled_prs = !settled_prs;
-                let max = rows(view, pane, more, settled_prs)
+                let acts: Vec<Act> = rows(view, pane, more, settled_prs)
                     .into_iter()
-                    .filter(|r| r.act.is_some())
-                    .count()
-                    .saturating_sub(1);
+                    .filter_map(|r| r.act)
+                    .collect();
+                let next_cursor = acts
+                    .iter()
+                    .position(|a| matches!(a, Act::ToggleSettledPrs))
+                    .unwrap_or_else(|| cursor.min(acts.len().saturating_sub(1)));
                 view.overlay = Some(Overlay::Card {
                     pane,
-                    cursor: cursor.min(max),
+                    cursor: next_cursor,
+                    hover: None,
                     more,
                     settled_prs,
                 });
