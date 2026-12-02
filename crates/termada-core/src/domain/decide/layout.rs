@@ -229,6 +229,7 @@ pub(in crate::domain) fn decide(
                         && merged.checks_passed == existing.checks_passed
                         && merged.checks_failed == existing.checks_failed
                         && merged.checks_pending == existing.checks_pending
+                        && merged.checks == existing.checks
                         && merged.head == existing.head
                 })
             });
