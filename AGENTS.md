@@ -84,6 +84,11 @@ replay agent plays a scenario from `crates/termada/examples/replay` through the
 real hook command and writes real files, so states, turns, checks and review all
 run for free. The `test-termada` skill has the details.
 
+To dogfood a build in the user's own window without touching their running
+daemon, back up `~/.local/bin/termada` and install the release binary there.
+Termada detects the replaced binary on disk and enables **Upgrade** in the bell
+menu so the user switches when ready.
+
 ## Test data
 
 Fixtures use `/home/me` and made-up names. No real paths, hostnames, customers or
@@ -99,6 +104,9 @@ credentials. Tests never touch the real `~/.claude`, `~/.codex`, `~/.ssh`,
 - Test names and comments say what the code does, never the bug's history;
   that goes in the pull request.
 - Do not add a test per function, or tests that mostly exercise mocks.
+- Do not add new full-screen golden `.txt` snapshots. Assert the specific
+  behavior, text, or bounds directly in Rust so small copy changes do not churn
+  unrelated snapshot files.
 
 Before you finish:
 
@@ -174,7 +182,12 @@ Three tables route most changes:
 
 - One product and one binary. Add a crate only when something else must use it
   without the rest.
+- One owner per file; split along real seams before a file grows past ~500–600
+  lines of mixed responsibilities.
 - Prefer deleting to adding. Do not keep code for a caller that does not exist.
+- Respect existing architectural boundaries: do not bolt on speculative
+  heuristics (like scrollback scraping or polling shared folders for idle
+  sessions) to paper over an edge case.
 - Strong defaults first, then a way to change them.
 - A window draws as a pure function of its view.
 - Say what is wrong and how to fix it in every error.
