@@ -2664,3 +2664,47 @@ fn pr_hook_reports_wait_for_github_verification() {
     );
     assert!(m.sessions[&session].prs.is_empty());
 }
+
+#[test]
+fn session_report_pr_emits_update_when_check_details_change_with_same_counts() {
+    let mut m = Model::default();
+    let (_, _, pane) = new_workspace(&mut m);
+    let session = m.session_in(pane).unwrap().id;
+    let mut initial = termada_proto::TrackedPr::from_url("https://github.com/acme/web/pull/7", 10)
+        .expect("valid PR url");
+    initial.state = Some("OPEN".into());
+    initial.checks_pending = 1;
+    run(&mut m, Command::SessionReportPr { pane, pr: initial }).unwrap();
+    assert!(m.sessions[&session].prs[0].checks.is_empty());
+
+    let mut refreshed =
+        termada_proto::TrackedPr::from_url("https://github.com/acme/web/pull/7", 20)
+            .expect("valid PR url");
+    refreshed.state = Some("OPEN".into());
+    refreshed.checks_pending = 1;
+    refreshed.checks = vec![termada_proto::PrCheck {
+        name: "Test (Linux)".into(),
+        state: termada_proto::PrCheckState::Pending,
+        url: None,
+    }];
+    let d = decide(
+        &m,
+        &Command::SessionReportPr {
+            pane,
+            pr: refreshed,
+        },
+        20,
+    )
+    .unwrap();
+    for e in &d.events {
+        m.apply(e);
+    }
+    assert!(
+        d.events
+            .iter()
+            .any(|e| matches!(e, Event::SessionPrUpdated { .. })),
+        "expected SessionPrUpdated when individual checks changed"
+    );
+    assert_eq!(m.sessions[&session].prs[0].checks.len(), 1);
+    assert_eq!(m.sessions[&session].prs[0].checks[0].name, "Test (Linux)");
+}

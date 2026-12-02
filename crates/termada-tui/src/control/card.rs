@@ -25,6 +25,9 @@ const PROCESSES_EVERY_MS: i64 = 5_000;
 /// How often the pull request is read: `gh` reaches the network.
 const PR_EVERY_MS: i64 = 60_000;
 
+/// Faster poll while an open pull request has running checks or none reported yet.
+const PR_ACTIVE_EVERY_MS: i64 = 15_000;
+
 /// How soon the pull request is read again after a git step starts, so
 /// one it opened shows.
 const PR_AFTER_STEP_MS: i64 = 10_000;
@@ -85,7 +88,16 @@ pub fn card_tick(view: &mut ClientView) -> Vec<Effect> {
             ));
         }
         let remote = f.status().is_some_and(|s| s.has_remote);
-        if remote && f.pull_request.due(now, PR_EVERY_MS) {
+        let pr_every = if f.pr().is_some_and(|pr| {
+            pr.state == "OPEN"
+                && (pr.checks.is_empty()
+                    || pr.checks.iter().any(|c| c.state == PrCheckState::Pending))
+        }) {
+            PR_ACTIVE_EVERY_MS
+        } else {
+            PR_EVERY_MS
+        };
+        if remote && f.pull_request.due(now, pr_every) {
             out.push(ask(
                 &mut f.pull_request,
                 now,
