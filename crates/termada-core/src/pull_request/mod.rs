@@ -2,6 +2,10 @@
 //! user's own `gh`, in the repository's top folder. Runs programs and
 //! waits on them, so callers keep it off the core.
 
+mod watch;
+
+pub(crate) use watch::{BG_LIMIT, PrVerify, branch_discovery_for_events, spawn_refresher};
+
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -115,20 +119,24 @@ pub fn refresh_by_url(url: &str, gh: &OsStr, limit: Duration) -> Result<TrackedP
     Ok(TrackedPr::from_pull_request(&pr, termada_proto::now_ms()))
 }
 
-/// Discovers the pull request for the branch currently checked out at `dir`,
-/// skipping non-git folders, detached `HEAD`, the repository's default branch,
-/// and repositories with no git remote. Returns `Ok(None)` when no pull
-/// request exists for the branch.
+/// Discovers the pull request for `branch` (or the checked-out `HEAD` branch
+/// when `None`) in `dir`, skipping non-git folders, detached `HEAD`, default
+/// branches, and repositories with no git remote.
 pub fn discover_branch_pr(
     dir: &Path,
+    branch: Option<&str>,
     gh: &OsStr,
     limit: Duration,
 ) -> Result<Option<TrackedPr>, String> {
     let Ok(top) = termada_review::git::repo_root(dir) else {
         return Ok(None);
     };
-    let Some(head) = current_branch(&top) else {
-        return Ok(None);
+    let head = match branch {
+        Some(name) if !name.is_empty() => name.to_owned(),
+        _ => match current_branch(&top) {
+            Some(name) => name,
+            None => return Ok(None),
+        },
     };
     if is_default_branch(&top, &head) {
         return Ok(None);
@@ -137,24 +145,36 @@ pub fn discover_branch_pr(
         return Ok(None);
     }
     let deadline = Instant::now() + limit;
-    let raw = match run(
-        &top,
-        gh,
-        &["pr", "view", "--json", TRACK_FIELDS],
-        deadline,
-        limit,
-    ) {
+    let raw = match branch {
+        Some(name) => run(
+            &top,
+            gh,
+            &["pr", "view", name, "--json", TRACK_FIELDS],
+            deadline,
+            limit,
+        ),
+        None => run(
+            &top,
+            gh,
+            &["pr", "view", "--json", TRACK_FIELDS],
+            deadline,
+            limit,
+        ),
+    };
+    let raw = match raw {
         Ok(raw) => raw,
-        Err(why) if why == NO_PULL_REQUEST => match fallback_branch_pr(&top, gh, deadline, limit) {
-            Some(num) => run(
-                &top,
-                gh,
-                &["pr", "view", &num.to_string(), "--json", TRACK_FIELDS],
-                deadline,
-                limit,
-            )?,
-            None => return Ok(None),
-        },
+        Err(why) if why == NO_PULL_REQUEST => {
+            match fallback_branch_pr(&top, Some(&head), gh, deadline, limit) {
+                Some(num) => run(
+                    &top,
+                    gh,
+                    &["pr", "view", &num.to_string(), "--json", TRACK_FIELDS],
+                    deadline,
+                    limit,
+                )?,
+                None => return Ok(None),
+            }
+        }
         Err(why) => return Err(why),
     };
     let view: View = parse(&raw)?;
@@ -165,11 +185,11 @@ pub fn discover_branch_pr(
     )))
 }
 
-fn current_branch(top: &Path) -> Option<String> {
+pub(super) fn current_branch(top: &Path) -> Option<String> {
     git_stdout(top, &["symbolic-ref", "--short", "-q", "HEAD"])
 }
 
-fn is_default_branch(top: &Path, head: &str) -> bool {
+pub(super) fn is_default_branch(top: &Path, head: &str) -> bool {
     if let Some(origin_head) = git_stdout(
         top,
         &["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"],
@@ -199,442 +219,6 @@ fn git_stdout(top: &Path, args: &[&str]) -> Option<String> {
     (out.status.success() && !text.is_empty()).then_some(text)
 }
 
-/// Work queued for the background pull-request refresher.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PrVerify {
-    /// An explicit PR URL waiting for GitHub verification before persistence.
-    Url {
-        pane: termada_proto::PaneId,
-        url: String,
-    },
-    /// Discover any pull request for the branch checked out in `dirs` for
-    /// `pane` (skipping default branches and repositories without a remote).
-    Branch {
-        pane: termada_proto::PaneId,
-        dirs: Vec<PathBuf>,
-    },
-}
-
-/// How often open tracked PRs are refreshed and active non-main branches are
-/// checked in the background.
-const REFRESH_EVERY: Duration = Duration::from_secs(45);
-/// How long one background `gh pr view` call may take.
-pub(crate) const BG_LIMIT: Duration = Duration::from_secs(12);
-
-/// Verifies explicitly reported PR URLs against GitHub, discovers PRs for
-/// active non-main branches across every agent and shell, and keeps open
-/// tracked PRs up to date in the background.
-pub(crate) fn spawn_refresher(
-    store: crate::store::Store,
-    core: crate::core::CoreHandle,
-    mut verify_rx: tokio::sync::mpsc::UnboundedReceiver<PrVerify>,
-) {
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(REFRESH_EVERY);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        // Consume the immediate first tick so startup stays quiet.
-        tick.tick().await;
-        let in_flight = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::<
-            String,
-        >::new()));
-        let failed = std::sync::Arc::new(std::sync::Mutex::new(
-            std::collections::HashSet::<String>::new(),
-        ));
-        let limit = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
-        loop {
-            tokio::select! {
-                Some(work) = verify_rx.recv() => {
-                    match work {
-                        PrVerify::Url { pane, url } => {
-                            if failed
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .contains(&url)
-                            {
-                                continue;
-                            }
-                            let Ok(model) = store.model().await else { continue };
-                            let Some(session) = model.session_in(pane) else { continue };
-                            let already_verified = session
-                                .prs
-                                .iter()
-                                .any(|pr| pr.url == url && pr.state.is_some());
-                            refresh_url_bg(
-                                url,
-                                vec![pane],
-                                !already_verified,
-                                core.clone(),
-                                in_flight.clone(),
-                                failed.clone(),
-                                limit.clone(),
-                            );
-                        }
-                        PrVerify::Branch { pane, dirs } => {
-                            for dir in dirs {
-                                discover_branch_bg(
-                                    pane,
-                                    dir,
-                                    core.clone(),
-                                    in_flight.clone(),
-                                    limit.clone(),
-                                );
-                            }
-                        }
-                    }
-                }
-                _ = tick.tick() => {
-                    let Ok(model) = store.model().await else { continue };
-                    let now = termada_proto::now_ms();
-                    let stale_ms = i64::try_from(REFRESH_EVERY.as_millis()).unwrap_or(45_000);
-                    let mut by_url: std::collections::HashMap<
-                        String,
-                        (Vec<termada_proto::PaneId>, bool),
-                    > = std::collections::HashMap::new();
-                    let known_failed = failed
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .clone();
-                    for pane in model.panes.values() {
-                        if !matches!(pane.status, termada_proto::PaneStatus::Running { .. }) {
-                            continue;
-                        }
-                        let Some(session) = model.sessions.get(&pane.session) else {
-                            continue;
-                        };
-                        for pr in &session.prs {
-                            if now.saturating_sub(pr.updated_ms) < stale_ms {
-                                continue;
-                            }
-                            let should_poll = match pr.state.as_deref() {
-                                Some("OPEN") => true,
-                                Some(_) => pr.checks_pending > 0,
-                                None => !known_failed.contains(&pr.url),
-                            };
-                            if should_poll {
-                                let entry = by_url
-                                    .entry(pr.url.clone())
-                                    .or_insert_with(|| (Vec::new(), pr.state.is_none()));
-                                entry.0.push(pane.id);
-                                entry.1 &= pr.state.is_none();
-                            }
-                        }
-                    }
-                    for (url, (panes, record_failure)) in by_url {
-                        refresh_url_bg(
-                            url,
-                            panes,
-                            record_failure,
-                            core.clone(),
-                            in_flight.clone(),
-                            failed.clone(),
-                            limit.clone(),
-                        );
-                    }
-                    for (pane, dirs) in active_branch_candidates(&model) {
-                        for dir in dirs {
-                            discover_branch_bg(
-                                pane,
-                                dir,
-                                core.clone(),
-                                in_flight.clone(),
-                                limit.clone(),
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    });
-}
-
-/// Panes and folders that should be checked for branch PRs on the background
-/// tick: actively working panes (or open turns) and any pane that is the sole
-/// running pane in its folder. Idle neighbours sharing a workspace folder are
-/// skipped so a branch PR never attaches to unrelated sessions.
-pub(crate) fn active_branch_candidates(
-    model: &termada_proto::Model,
-) -> Vec<(termada_proto::PaneId, Vec<PathBuf>)> {
-    let cwd_counts = running_cwd_counts(model);
-    let open_places = open_turn_places(model);
-    let mut out = Vec::new();
-    for pane in model.panes.values() {
-        if !matches!(pane.status, termada_proto::PaneStatus::Running { .. }) {
-            continue;
-        }
-        let Some(session) = model.sessions.get(&pane.session) else {
-            continue;
-        };
-        let open = open_places.get(&session.id);
-        let active = session.activity == termada_proto::AgentState::Working || open.is_some();
-        let sole = cwd_counts.get(pane.cwd.as_path()).copied().unwrap_or(0) == 1;
-        if !active && !sole {
-            continue;
-        }
-        let mut dirs = Vec::new();
-        if !pane.cwd.as_os_str().is_empty() {
-            dirs.push(pane.cwd.clone());
-        }
-        if let Some(places) = open {
-            for dir in places {
-                if !dir.as_os_str().is_empty() && !dirs.contains(dir) {
-                    dirs.push(dir.clone());
-                }
-            }
-        }
-        if dirs.is_empty() {
-            continue;
-        }
-        if dirs.len() == 1 && known_branch_needs_no_discovery(model, pane, session) {
-            continue;
-        }
-        out.push((pane.id, dirs));
-    }
-    out
-}
-
-/// Branch discovery work triggered by durable events:
-/// - `TurnEnded`: always checks the turn's worktrees plus the pane's folder.
-/// - `PaneGit` / `WorkspaceGit`: checks qualifying (active or sole-in-folder)
-///   panes on non-main branches whose open PR is not already tracked.
-pub(crate) fn branch_discovery_for_events(
-    model: &termada_proto::Model,
-    written: &[termada_proto::EventEnvelope],
-) -> Vec<PrVerify> {
-    let mut per_pane: std::collections::HashMap<termada_proto::PaneId, Vec<PathBuf>> =
-        std::collections::HashMap::new();
-    let mut push_dir = |pane: termada_proto::PaneId, dir: PathBuf| {
-        if dir.as_os_str().is_empty() {
-            return;
-        }
-        let entry = per_pane.entry(pane).or_default();
-        if !entry.contains(&dir) {
-            entry.push(dir);
-        }
-    };
-    let cwd_counts = running_cwd_counts(model);
-    let open_places = open_turn_places(model);
-    for env in written {
-        match &env.event {
-            termada_proto::Event::TurnEnded { turn, .. } => {
-                let Some(turn) = model.turns.get(turn) else {
-                    continue;
-                };
-                let Some(session) = model.sessions.get(&turn.session) else {
-                    continue;
-                };
-                let Some(pane) = model.panes.get(&session.pane) else {
-                    continue;
-                };
-                for place in &turn.places {
-                    push_dir(pane.id, place.top.clone());
-                }
-                push_dir(pane.id, pane.cwd.clone());
-            }
-            termada_proto::Event::PaneGit {
-                pane: pane_id,
-                branch: Some(branch),
-            } => {
-                let Some(pane) = model.panes.get(pane_id) else {
-                    continue;
-                };
-                if !matches!(pane.status, termada_proto::PaneStatus::Running { .. }) {
-                    continue;
-                }
-                let Some(session) = model.sessions.get(&pane.session) else {
-                    continue;
-                };
-                let active = session.activity == termada_proto::AgentState::Working
-                    || open_places.contains_key(&session.id);
-                let sole = cwd_counts.get(pane.cwd.as_path()).copied().unwrap_or(0) == 1;
-                if (active || sole) && !has_open_pr_for_branch(session, branch) {
-                    push_dir(pane.id, pane.cwd.clone());
-                }
-            }
-            termada_proto::Event::WorkspaceGit {
-                id: workspace,
-                git: Some(git),
-            } if !matches!(git.branch.as_str(), "main" | "master") => {
-                for pane in model.panes.values() {
-                    if !matches!(pane.status, termada_proto::PaneStatus::Running { .. })
-                        || model.workspace_of(pane.id) != Some(*workspace)
-                        || model.pane_git.contains_key(&pane.id)
-                    {
-                        continue;
-                    }
-                    let Some(session) = model.sessions.get(&pane.session) else {
-                        continue;
-                    };
-                    let active = session.activity == termada_proto::AgentState::Working
-                        || open_places.contains_key(&session.id);
-                    let sole = cwd_counts.get(pane.cwd.as_path()).copied().unwrap_or(0) == 1;
-                    if (active || sole) && !has_open_pr_for_branch(session, &git.branch) {
-                        push_dir(pane.id, pane.cwd.clone());
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    per_pane
-        .into_iter()
-        .map(|(pane, dirs)| PrVerify::Branch { pane, dirs })
-        .collect()
-}
-
-fn running_cwd_counts(model: &termada_proto::Model) -> std::collections::HashMap<&Path, usize> {
-    let mut counts = std::collections::HashMap::new();
-    for pane in model.panes.values() {
-        if matches!(pane.status, termada_proto::PaneStatus::Running { .. }) {
-            *counts.entry(pane.cwd.as_path()).or_insert(0) += 1;
-        }
-    }
-    counts
-}
-
-fn open_turn_places(
-    model: &termada_proto::Model,
-) -> std::collections::HashMap<termada_proto::SessionId, Vec<PathBuf>> {
-    let mut places: std::collections::HashMap<termada_proto::SessionId, Vec<PathBuf>> =
-        std::collections::HashMap::new();
-    for turn in model.turns.values() {
-        if turn.ended_ms.is_none() {
-            let entry = places.entry(turn.session).or_default();
-            for place in &turn.places {
-                if !place.top.as_os_str().is_empty() && !entry.contains(&place.top) {
-                    entry.push(place.top.clone());
-                }
-            }
-        }
-    }
-    places
-}
-
-fn has_open_pr_for_branch(session: &termada_proto::Session, branch: &str) -> bool {
-    session
-        .prs
-        .iter()
-        .any(|pr| pr.state.as_deref() == Some("OPEN") && pr.head.as_deref() == Some(branch))
-}
-
-/// True when `git_watch` already knows the pane is on its default branch, or
-/// the session already tracks an `OPEN` PR for that branch (which the URL
-/// refresh loop keeps up to date).
-fn known_branch_needs_no_discovery(
-    model: &termada_proto::Model,
-    pane: &termada_proto::Pane,
-    session: &termada_proto::Session,
-) -> bool {
-    if let Some(branch) = model.pane_git.get(&pane.id) {
-        return has_open_pr_for_branch(session, branch);
-    }
-    let Some(ws_id) = model.workspace_of(pane.id) else {
-        return false;
-    };
-    let Some(ws) = model.workspaces.get(&ws_id) else {
-        return false;
-    };
-    if ws.cwd != pane.cwd {
-        return false;
-    }
-    let Some(git) = model.git.get(&ws_id) else {
-        return false;
-    };
-    matches!(git.branch.as_str(), "main" | "master") || has_open_pr_for_branch(session, &git.branch)
-}
-
-fn discover_branch_bg(
-    pane: termada_proto::PaneId,
-    dir: PathBuf,
-    core: crate::core::CoreHandle,
-    in_flight: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
-    limit: std::sync::Arc<tokio::sync::Semaphore>,
-) {
-    let key = format!("branch:{pane}:{}", dir.display());
-    {
-        let mut guard = in_flight
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !guard.insert(key.clone()) {
-            return;
-        }
-    }
-    tokio::spawn(async move {
-        let _permit = limit.acquire_owned().await.ok();
-        let found = tokio::task::spawn_blocking(move || {
-            discover_branch_pr(&dir, OsStr::new("gh"), BG_LIMIT)
-        })
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .flatten();
-        if let Some(pr) = found {
-            let _ = core
-                .submit(
-                    termada_proto::CommandId::new(),
-                    termada_proto::Command::SessionReportPr { pane, pr },
-                )
-                .await
-                .await;
-        }
-        in_flight
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&key);
-    });
-}
-
-fn refresh_url_bg(
-    url: String,
-    panes: Vec<termada_proto::PaneId>,
-    record_failure: bool,
-    core: crate::core::CoreHandle,
-    in_flight: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
-    failed: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
-    limit: std::sync::Arc<tokio::sync::Semaphore>,
-) {
-    {
-        let mut guard = in_flight
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !guard.insert(url.clone()) {
-            return;
-        }
-    }
-    tokio::spawn(async move {
-        let _permit = limit.acquire_owned().await.ok();
-        let query_url = url.clone();
-        let fetched = tokio::task::spawn_blocking(move || {
-            refresh_by_url(&query_url, OsStr::new("gh"), BG_LIMIT)
-        })
-        .await
-        .ok()
-        .and_then(Result::ok);
-        if let Some(updated) = fetched {
-            for pane in panes {
-                let _ = core
-                    .submit(
-                        termada_proto::CommandId::new(),
-                        termada_proto::Command::SessionReportPr {
-                            pane,
-                            pr: updated.clone(),
-                        },
-                    )
-                    .await
-                    .await;
-            }
-        } else if record_failure {
-            failed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(url.clone());
-        }
-        in_flight
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&url);
-    });
-}
-
 /// Both `gh` calls, or the problem in words.
 fn read(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Result<PullRequest, String> {
     let view = match run(
@@ -645,16 +229,18 @@ fn read(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Result<Pu
         limit,
     ) {
         Ok(raw) => raw,
-        Err(why) if why == NO_PULL_REQUEST => match fallback_branch_pr(top, gh, deadline, limit) {
-            Some(num) => run(
-                top,
-                gh,
-                &["pr", "view", &num.to_string(), "--json", VIEW_FIELDS],
-                deadline,
-                limit,
-            )?,
-            None => return Err(why),
-        },
+        Err(why) if why == NO_PULL_REQUEST => {
+            match fallback_branch_pr(top, None, gh, deadline, limit) {
+                Some(num) => run(
+                    top,
+                    gh,
+                    &["pr", "view", &num.to_string(), "--json", VIEW_FIELDS],
+                    deadline,
+                    limit,
+                )?,
+                None => return Err(why),
+            }
+        }
         Err(why) => return Err(why),
     };
     let view: View = parse(&view)?;
@@ -666,25 +252,24 @@ fn read(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Result<Pu
     Ok(assemble(view, inline))
 }
 
-/// Fallback when `gh pr view` finds no tracking PR for the checked-out branch
+/// Fallback when `gh pr view` finds no tracking PR for the branch
 /// (e.g. fork/upstream setups or unpushed tracking refs): looks up the newest
-/// PR whose head branch matches `HEAD`.
-fn fallback_branch_pr(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Option<u64> {
+/// PR whose head branch matches `branch` (or `HEAD` when `None`).
+fn fallback_branch_pr(
+    top: &Path,
+    branch: Option<&str>,
+    gh: &OsStr,
+    deadline: Instant,
+    limit: Duration,
+) -> Option<u64> {
     #[derive(Deserialize)]
     struct Item {
         number: u64,
     }
-    let branch = Command::new("git")
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .current_dir(top)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .filter(|b| !b.is_empty() && b != "HEAD")?;
+    let branch = match branch {
+        Some(name) if !name.is_empty() => name.to_owned(),
+        _ => current_branch(top)?,
+    };
     let out = run(
         top,
         gh,
@@ -1245,7 +830,7 @@ mod tests {
         let must_not_run = s.script("echo 'gh should not be invoked' >&2; exit 99");
         // Local-only repository (no remote): returns Ok(None) without calling `gh`.
         assert_eq!(
-            discover_branch_pr(s.repo.path(), must_not_run.as_os_str(), LIMIT).unwrap(),
+            discover_branch_pr(s.repo.path(), None, must_not_run.as_os_str(), LIMIT).unwrap(),
             None
         );
 
@@ -1276,7 +861,7 @@ mod tests {
         ]);
 
         // On a feature branch with a remote: discovers the branch's PR through `gh`.
-        let found = discover_branch_pr(s.repo.path(), s.gh(VIEW, "[]").as_os_str(), LIMIT)
+        let found = discover_branch_pr(s.repo.path(), None, s.gh(VIEW, "[]").as_os_str(), LIMIT)
             .unwrap()
             .expect("expected PR on feature branch");
         assert_eq!(found.number, 12);
@@ -1286,169 +871,19 @@ mod tests {
         // On the default branch: returns Ok(None) without calling `gh`.
         git(&["checkout", "-q", "main"]);
         assert_eq!(
-            discover_branch_pr(s.repo.path(), must_not_run.as_os_str(), LIMIT).unwrap(),
+            discover_branch_pr(s.repo.path(), None, must_not_run.as_os_str(), LIMIT).unwrap(),
             None
         );
-    }
 
-    #[test]
-    fn branch_discovery_targets_active_or_sole_panes_without_polluting_idle_neighbours() {
-        use termada_proto::{
-            AgentState, Event, EventEnvelope, Model, Pane, PaneId, PaneStatus, Session, SessionId,
-            Tab, TabId, Turn, TurnId, TurnOutcome, TurnPlace, Workspace, WorkspaceGit, WorkspaceId,
-        };
-
-        let mut model = Model::default();
-        let ws = WorkspaceId::new();
-        let tab = TabId::new();
-        let active_pane = PaneId::new();
-        let idle_pane = PaneId::new();
-        let sole_pane = PaneId::new();
-        let active_session = SessionId::new();
-        let idle_session = SessionId::new();
-        let sole_session = SessionId::new();
-
-        let shared_dir = PathBuf::from("/home/me/app");
-        let worktree_dir = PathBuf::from("/home/me/app-wt");
-        let extra_repo = PathBuf::from("/home/me/other");
-
-        model.workspaces.insert(
-            ws,
-            Workspace {
-                id: ws,
-                label: "app".into(),
-                cwd: shared_dir.clone(),
-                tabs: vec![tab],
-                tokens: Default::default(),
-            },
-        );
-        model.tabs.insert(
-            tab,
-            Tab {
-                id: tab,
-                workspace: ws,
-                label: None,
-                layout: termada_proto::Layout::Pane(active_pane),
-            },
-        );
-        let mk_pane = |id: PaneId, session: SessionId, cwd: PathBuf| Pane {
-            id,
-            tab,
-            label: None,
-            cwd,
-            argv: Vec::new(),
-            status: PaneStatus::Running { child_pid: 1 },
-            session,
-            temporary: false,
-            pinned_size: None,
-            right_click_to_program: false,
-            scopes: Vec::new(),
-            lead: None,
-            watches_pr: false,
-        };
-        let mk_session = |id: SessionId, pane: PaneId, activity: AgentState| {
-            let mut s = Session::new(id, pane, 0);
-            s.activity = activity;
-            s
-        };
-        model.panes.insert(
-            active_pane,
-            mk_pane(active_pane, active_session, shared_dir.clone()),
-        );
-        model.panes.insert(
-            idle_pane,
-            mk_pane(idle_pane, idle_session, shared_dir.clone()),
-        );
-        model
-            .panes
-            .insert(sole_pane, mk_pane(sole_pane, sole_session, worktree_dir));
-        model.sessions.insert(
-            active_session,
-            mk_session(active_session, active_pane, AgentState::Working),
-        );
-        model.sessions.insert(
-            idle_session,
-            mk_session(idle_session, idle_pane, AgentState::Idle),
-        );
-        model.sessions.insert(
-            sole_session,
-            mk_session(sole_session, sole_pane, AgentState::Idle),
-        );
-
-        let git = WorkspaceGit {
-            branch: "fix/thing".into(),
-            behind: 0,
-            ahead: 1,
-            remote: Some("https://github.com/acme/app.git".into()),
-            main: Some(shared_dir.clone()),
-            linked: false,
-        };
-        let ws_event = EventEnvelope {
-            seq: 1,
-            at_ms: 1,
-            command_id: None,
-            event: Event::WorkspaceGit {
-                id: ws,
-                git: Some(git),
-            },
-        };
-        let work = branch_discovery_for_events(&model, &[ws_event]);
-        let panes: std::collections::HashSet<_> = work
-            .iter()
-            .filter_map(|w| match w {
-                PrVerify::Branch { pane, .. } => Some(*pane),
-                PrVerify::Url { .. } => None,
-            })
-            .collect();
-        // Active pane and sole-in-folder pane are checked; idle neighbour in shared folder is not.
-        assert!(panes.contains(&active_pane));
-        assert!(panes.contains(&sole_pane));
-        assert!(!panes.contains(&idle_pane));
-
-        // TurnEnded always checks the turn's worktrees plus the pane's folder.
-        let turn_id = TurnId::new();
-        model.turns.insert(
-            turn_id,
-            Turn {
-                id: turn_id,
-                session: idle_session,
-                number: 1,
-                agent_turn_id: None,
-                prompt: None,
-                started_ms: 1,
-                ended_ms: Some(2),
-                outcome: Some(TurnOutcome::Finished),
-                summary: None,
-                places: vec![TurnPlace {
-                    top: extra_repo.clone(),
-                    start: None,
-                    end: None,
-                    files: None,
-                }],
-                authored: Vec::new(),
-                checks: Vec::new(),
-                restored: None,
-                source: Default::default(),
-            },
-        );
-        let turn_event = EventEnvelope {
-            seq: 2,
-            at_ms: 2,
-            command_id: None,
-            event: Event::TurnEnded {
-                turn: turn_id,
-                at_ms: 2,
-                outcome: TurnOutcome::Finished,
-                summary: None,
-            },
-        };
-        let work = branch_discovery_for_events(&model, &[turn_event]);
-        assert_eq!(
-            work,
-            vec![PrVerify::Branch {
-                pane: idle_pane,
-                dirs: vec![extra_repo, shared_dir],
-            }]
-        );
+        // Named non-default branch discovery still finds `work` even while `main` is checked out.
+        let named = discover_branch_pr(
+            s.repo.path(),
+            Some("work"),
+            s.gh(VIEW, "[]").as_os_str(),
+            LIMIT,
+        )
+        .unwrap()
+        .expect("expected PR for named branch while on main");
+        assert_eq!(named.number, 12);
     }
 }
