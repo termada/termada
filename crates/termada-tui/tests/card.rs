@@ -621,3 +621,27 @@ fn hovering_a_pr_row_shows_ci_details_in_side_popover_on_desktop_only() {
         "popover should not render on phone width:\n{narrow}"
     );
 }
+
+#[test]
+fn review_from_clean_feature_branch_opens_branch_diff_and_shows_branch_name() {
+    let mut view = view_at(200);
+    let mut clean_branch = status();
+    clean_branch.branch = Some("feat/widget".into());
+    clean_branch.changed = 0;
+    clean_branch.on_base = false;
+    clean_branch.past_base = 2;
+    branch(&mut view, clean_branch);
+    answer(&mut view, PullRequestReply::default());
+    let pane = pane(&view);
+    control::toggle_card(&mut view, pane);
+
+    choose(&mut view, &Act::Review);
+    let _ = press(&mut view, KeyCode::Enter);
+    let panel = view.panel().expect("expected review panel to open");
+    assert_eq!(panel.scope, DiffScope::Branch);
+    let label = termada_tui::draw::panel::scope_label(&view, panel);
+    assert!(
+        label.starts_with("feat/widget vs "),
+        "expected branch name in review scope label, got {label:?}"
+    );
+}

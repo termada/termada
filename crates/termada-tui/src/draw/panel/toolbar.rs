@@ -47,8 +47,11 @@ pub fn tab_columns() -> Vec<(PanelTab, u16, u16)> {
         .collect()
 }
 
+/// Longest branch name shown on the Branch scope button before truncation.
+const BRANCH_NAME_MAX: usize = 24;
+
 /// What the scope button says: `Latest turn`, `Turn 3`, `Uncommitted`,
-/// `Changes vs main`.
+/// `<branch> vs <base>` (or `Changes vs <base>` when the branch is unknown).
 pub fn scope_label(view: &ClientView, panel: &Panel) -> String {
     match panel.scope {
         DiffScope::Turn(_) if panel.follow => "Latest turn".into(),
@@ -58,8 +61,32 @@ pub fn scope_label(view: &ClientView, panel: &Panel) -> String {
         }
         DiffScope::Session => "All turns".into(),
         DiffScope::Uncommitted => "Uncommitted".into(),
-        DiffScope::Branch => format!("Changes vs {}", branch_base(view, panel)),
+        DiffScope::Branch => {
+            let base = branch_base(view, panel);
+            match branch_name(view, panel) {
+                Some(branch) => {
+                    let short = super::super::truncate(&branch, BRANCH_NAME_MAX);
+                    format!("{short} vs {base}")
+                }
+                None => format!("Changes vs {base}"),
+            }
+        }
     }
+}
+
+/// The current branch name for `panel`'s pane, when known from the chat card
+/// or git watcher.
+fn branch_name(view: &ClientView, panel: &Panel) -> Option<String> {
+    view.facts
+        .get(&panel.pane)
+        .and_then(|f| f.status())
+        .and_then(|s| s.branch.clone())
+        .or_else(|| view.model.pane_git.get(&panel.pane).cloned())
+        .or_else(|| {
+            let ws = view.model.workspace_of(panel.pane)?;
+            view.model.git.get(&ws).map(|g| g.branch.clone())
+        })
+        .filter(|b| !b.is_empty())
 }
 
 /// The longest worktree name the worktree button shows.

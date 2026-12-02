@@ -293,6 +293,15 @@ pub(in crate::control) fn open_tab(
     effects
 }
 
+/// Opens the review panel on `pane`'s Diff tab at `scope`, focused.
+pub(in crate::control) fn open_scope(
+    view: &mut ClientView,
+    pane: PaneId,
+    scope: DiffScope,
+) -> Vec<Effect> {
+    open(view, pane, scope)
+}
+
 /// `Esc` with nothing else to undo: a narrow panel closes, a wide one
 /// hands the keys back to the pane.
 pub(in crate::control) fn leave(view: &mut ClientView, narrow: bool) {

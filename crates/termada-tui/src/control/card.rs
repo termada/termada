@@ -354,7 +354,14 @@ pub fn act_on(view: &mut ClientView, pane: PaneId, act: Act) -> Vec<Effect> {
         }
         Act::Review => {
             view.overlay = None;
-            super::panel::open_tab(view, pane, PanelTab::Diff)
+            let show_branch = facts
+                .status()
+                .is_some_and(|s| s.changed == 0 && !s.on_base && s.past_base > 0);
+            if show_branch {
+                super::panel::open_scope(view, pane, termada_proto::DiffScope::Branch)
+            } else {
+                super::panel::open_tab(view, pane, PanelTab::Diff)
+            }
         }
         Act::Processes => {
             view.overlay = None;
