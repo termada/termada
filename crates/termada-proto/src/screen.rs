@@ -178,6 +178,9 @@ pub struct ScreenFrame {
     pub full: bool,
     /// Changed rows, by index.
     pub rows: Vec<(u16, Row)>,
+    /// Row indices that soft-wrap onto the following row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wrapped_rows: Vec<u16>,
     /// Cursor.
     pub cursor: CursorState,
     /// The title the program set, if any.

@@ -49,11 +49,12 @@ pub(super) fn selection_drag(
     let rect = pane_rect(view, area, sel.pane)?;
     let inside =
         |v: u16, start: u16, len: u16| v.clamp(start, start + len.saturating_sub(1)) - start;
-    let (ox, oy) = draw::pane_pan(view, sel.pane, rect);
-    let head = (
-        inside(m.col, rect.x, rect.width) + ox,
-        inside(m.row, rect.y, rect.height) + oy,
-    );
+    let vis_x = inside(m.col, rect.x, rect.width);
+    let vis_y = inside(m.row, rect.y, rect.height);
+    let head = draw::pane_cell(view, sel.pane, rect, vis_x, vis_y).unwrap_or_else(|| {
+        let (ox, oy) = draw::pane_pan(view, sel.pane, rect);
+        (vis_x + ox, vis_y + oy)
+    });
     match m.kind {
         MouseKind::Drag(MouseButton::Left) => {
             view.selection = Some(Selection { head, ..sel });
@@ -96,12 +97,6 @@ pub(super) fn copy_selection(view: &ClientView, sel: &Selection) -> Vec<Effect> 
         }
         _ => Vec::new(),
     }
-}
-
-/// True when `pane`'s current PTY screen is held smaller by another window
-/// than this desktop slot and not pinned.
-fn screen_smaller_and_unpinned(view: &ClientView, pane: PaneId, rect: Rect) -> bool {
-    crate::draw::panes::held_smaller(view, pane, rect)
 }
 
 /// A left press on the focused pane: a double-click selects the word under
@@ -244,15 +239,16 @@ pub(super) fn pane(view: &mut ClientView, area: Rect, m: MouseInput, at: Positio
         // A click in a pane gives it the keys back.
         panel.focused = false;
     }
-    let (ox, oy) = draw::pane_pan(view, pane, rect);
-    let (x, y) = (m.col - rect.x + ox, m.row - rect.y + oy);
+    let (vis_x, vis_y) = (m.col - rect.x, m.row - rect.y);
+    let mapped = draw::pane_cell(view, pane, rect, vis_x, vis_y);
+    let (x, y) = mapped.unwrap_or_else(|| {
+        let (ox, oy) = draw::pane_pan(view, pane, rect);
+        (vis_x + ox, vis_y + oy)
+    });
     let tracking = view.screens.get(&pane).is_some_and(|s| s.mouse_tracking);
     // A screen smaller than its slot (pinned, or not yet resized) leaves
     // a margin with no cells; clicks there only focus or open the menu.
-    let in_grid = view
-        .screens
-        .get(&pane)
-        .is_none_or(|s| x < s.size.cols && y < s.size.rows);
+    let in_grid = !view.screens.contains_key(&pane) || mapped.is_some();
     let cell = MouseInput {
         col: x,
         row: y,
@@ -302,32 +298,16 @@ pub(super) fn pane(view: &mut ClientView, area: Rect, m: MouseInput, at: Positio
             }
             Vec::new()
         }
-        MouseKind::Down(MouseButton::Left) if !in_grid => {
-            // Clicking the margin around a smaller-sized pane reclaims this
-            // window's size without sending out-of-bounds coordinates.
-            if screen_smaller_and_unpinned(view, pane, rect) {
-                vec![Effect::Input(pane, InputEvent::Focus(true))]
-            } else {
-                Vec::new()
-            }
-        }
         _ if !in_grid => Vec::new(),
         // Shift selects here even in a program that takes the mouse, as
         // terminals do.
         MouseKind::Down(MouseButton::Left) if !tracking || m.mods.contains(Mods::SHIFT) => {
-            let mut effects = press(view, pane, (x, y));
-            if screen_smaller_and_unpinned(view, pane, rect) {
-                effects.push(Effect::Input(pane, InputEvent::Focus(true)));
-            }
-            effects
+            press(view, pane, (x, y))
         }
         MouseKind::Down(MouseButton::Left) => {
-            let mut effects = press(view, pane, (x, y));
+            let effects = press(view, pane, (x, y));
             if view.selection.is_some_and(|s| s.dragging) {
                 view.held_click = Some((pane, cell));
-            }
-            if screen_smaller_and_unpinned(view, pane, rect) {
-                effects.push(Effect::Input(pane, InputEvent::Focus(true)));
             }
             effects
         }

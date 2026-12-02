@@ -118,7 +118,7 @@ impl Actor {
         }
         let listened = self.listens_for_focus();
         self.term.write(bytes);
-        if self.focused && !listened && self.listens_for_focus() {
+        if !self.focused.is_empty() && !listened && self.listens_for_focus() {
             self.write_focus(true);
         }
         self.keep_modes();

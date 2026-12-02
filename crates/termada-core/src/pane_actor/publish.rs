@@ -105,8 +105,14 @@ impl Actor {
         } else {
             prev.row_versions.clone()
         };
+        let mut wrapped = if full {
+            vec![false; height]
+        } else {
+            prev.row_wrapped.clone()
+        };
         rows.resize_with(height, || Arc::new(Row::new()));
         versions.resize(height, 0);
+        wrapped.resize(height, false);
         {
             let mut iter = self.render.populate_row_iterator(&mut self.row_iter)?;
             let mut y = 0usize;
@@ -124,8 +130,12 @@ impl Actor {
                         None => break,
                     }
                 };
+                let is_wrapped = iter.wrapped().unwrap_or(false);
                 let row = read_row(&mut iter, &mut self.row_cells, size.cols)?;
                 iter.clear_dirty()?;
+                if let Some(slot) = wrapped.get_mut(at) {
+                    *slot = is_wrapped;
+                }
                 if let Some(slot) = rows.get_mut(at)
                     && (full || **slot != row)
                 {
@@ -146,6 +156,7 @@ impl Actor {
             size,
             rows,
             row_versions: versions,
+            row_wrapped: wrapped,
             cursor: CursorState {
                 x,
                 y,

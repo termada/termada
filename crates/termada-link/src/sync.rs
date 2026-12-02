@@ -38,6 +38,7 @@ mod tests {
             size: Size { cols: 10, rows: 2 },
             full: base == 0,
             rows: Vec::new(),
+            wrapped_rows: Vec::new(),
             cursor: CursorState::default(),
             title: None,
             mouse_tracking: false,

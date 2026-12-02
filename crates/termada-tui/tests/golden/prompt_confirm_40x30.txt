@@ -3,10 +3,10 @@
   claude   ⤢ ⋯ ×  │  claude  Approval
 $ claude           │
                    │
-> Refactor the sess│
+> Refactor the     │
+session store      │
                    │
   Working…         │
-                   │
                    │
                    │
   ┌──────────────────────────────────┐

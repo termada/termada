@@ -27,6 +27,7 @@ pub mod plugins;
 pub(crate) mod popup;
 pub(crate) mod processes;
 pub mod prompt;
+pub(crate) mod reflow;
 pub mod saving;
 mod search;
 pub mod settings;
@@ -250,6 +251,25 @@ pub fn pan(screen: &PaneView, rect: Rect) -> (u16, u16) {
 /// [`pan`] for `pane`, zero when its screen is unknown.
 pub fn pane_pan(view: &ClientView, pane: PaneId, rect: Rect) -> (u16, u16) {
     view.screens.get(&pane).map_or((0, 0), |s| pan(s, rect))
+}
+
+/// Canonical `(col, row)` in `pane`'s screen shown at viewport offset
+/// `(vis_x, vis_y)`, accounting for local reflow when narrower than the PTY.
+pub fn pane_cell(
+    view: &ClientView,
+    pane: PaneId,
+    rect: Rect,
+    vis_x: u16,
+    vis_y: u16,
+) -> Option<(u16, u16)> {
+    let screen = view.screens.get(&pane)?;
+    if reflow::should_reflow(screen, rect) {
+        reflow::layout(screen, rect).source_cell(vis_x, vis_y)
+    } else {
+        let (ox, oy) = pan(screen, rect);
+        let (x, y) = (vis_x.saturating_add(ox), vis_y.saturating_add(oy));
+        (x < screen.size.cols && y < screen.size.rows).then_some((x, y))
+    }
 }
 
 /// Where the tab line goes: nowhere unless the window shows tabs.

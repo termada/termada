@@ -55,11 +55,19 @@ impl Shown {
             .filter(|&(y, (_, &version))| full || version > self.versions[y])
             .map(|(y, (row, _))| (u16::try_from(y).unwrap_or(u16::MAX), (**row).clone()))
             .collect();
+        let wrapped_rows = screen
+            .row_wrapped
+            .iter()
+            .enumerate()
+            .filter(|&(_, &w)| w)
+            .map(|(y, _)| u16::try_from(y).unwrap_or(u16::MAX))
+            .collect();
         ScreenFrame {
             pane,
             size: screen.size,
             full,
             rows,
+            wrapped_rows,
             cursor: screen.cursor,
             title: screen.title.clone(),
             mouse_tracking: screen.mouse_tracking,
@@ -275,6 +283,7 @@ mod tests {
             },
             rows: (0..versions.len()).map(|y| Arc::new(row(y))).collect(),
             row_versions: versions.to_vec(),
+            row_wrapped: vec![false; versions.len()],
             cursor: CursorState::default(),
             title: None,
             mouse_tracking: false,

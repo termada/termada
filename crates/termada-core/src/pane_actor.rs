@@ -3,7 +3,7 @@
 //! 16 ms. Reading only as fast as the terminal digests keeps memory bounded
 //! under flood output: the PTY fills and the program waits.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -61,10 +61,6 @@ const OUTBOX_LIMIT: usize = termada_proto::MAX_FRAME;
 const EXIT_DRAIN: Duration = Duration::from_millis(300);
 /// Cell size in pixels reported to apps that ask; no client has pixels yet.
 const CELL_PX: (u32, u32) = (8, 16);
-/// How long a smaller attached client (such as a phone) keeps sizing a pane
-/// after its last input while a larger attached client (such as a desktop) is
-/// watching the same pane.
-const SMALL_OWNER_IDLE: Duration = Duration::from_secs(15);
 /// How long a re-adopted pane stays one column narrower, so full-screen apps
 /// get a resize signal and redraw.
 const REDRAW_NUDGE: Duration = Duration::from_millis(50);
@@ -268,14 +264,9 @@ struct Actor {
     /// Where program output is read into, kept between reads.
     read_buf: Vec<u8>,
     size: Size,
-    owner: Option<ConnId>,
-    /// The size the owner shows, which the terminal follows unless pinned.
-    owner_view: Option<Size>,
-    /// When the current owner last interacted with the pane.
-    owner_input_at: Option<Instant>,
     /// Every attached client's current viewport size for this pane.
     views: HashMap<ConnId, Size>,
-    /// A size kept whatever the owner shows.
+    /// A size kept whatever the attached windows show.
     pinned: Option<Size>,
     pending_resize: Option<Size>,
     last_resize: Instant,
@@ -293,9 +284,10 @@ struct Actor {
     detector: Option<Detector>,
     /// When the user last typed or pasted here.
     typed_at: Option<Instant>,
-    /// True while the window sizing this pane gives it focus, so a program
-    /// that starts listening for focus late still hears it has it.
-    focused: bool,
+    /// Attached windows that currently give this pane focus, so a program that
+    /// starts listening for focus late still hears it has it, and one window
+    /// losing focus never clears another's.
+    focused: HashSet<ConnId>,
     /// Sent text waiting for the user to pause.
     waiting_text: VecDeque<String>,
     facts: Facts,
@@ -389,9 +381,6 @@ impl Actor {
             outbox: VecDeque::new(),
             read_buf: vec![0; 64 * 1024],
             size,
-            owner: None,
-            owner_view: None,
-            owner_input_at: None,
             views: HashMap::new(),
             pinned: None,
             pending_resize: None,
@@ -409,7 +398,7 @@ impl Actor {
             cwd: None,
             detector: Some(Detector::new(pane, adopted.child_pid, Instant::now())),
             typed_at: None,
-            focused: false,
+            focused: HashSet::new(),
             waiting_text: VecDeque::new(),
             facts,
             screen_tx,
@@ -508,7 +497,6 @@ impl Actor {
                 self.read_link();
             }
             self.apply_pending_resize();
-            self.maybe_reclaim_smaller_owner();
             self.end_nudge();
             self.maybe_ack_exit();
             self.maybe_publish();
@@ -534,9 +522,6 @@ impl Actor {
             at(self.last_resize + RESIZE_DEBOUNCE);
         }
         if let Some(t) = self.nudge_until {
-            at(t);
-        }
-        if let Some(t) = self.small_owner_reclaim_at() {
             at(t);
         }
         if let Some(t) = self.typed_at
@@ -581,50 +566,34 @@ impl Actor {
         match cmd {
             PaneCmd::Attach { from, view } => {
                 self.views.insert(from, view);
-                if self.owner.is_none() {
-                    self.owner = Some(from);
-                    self.owner_view = Some(view);
-                    self.owner_input_at = Some(Instant::now());
-                    self.resize_now(self.pinned.unwrap_or(view));
-                } else if self.owner == Some(from) {
-                    self.owner_view = Some(view);
+                if let Some(want) = self.desired_size() {
+                    self.resize_now(want);
                 }
             }
             PaneCmd::Detach { from } => {
                 self.views.remove(&from);
-                if self.owner == Some(from) {
-                    self.owner = None;
-                    self.owner_view = None;
-                    self.owner_input_at = None;
-                    if let Some((next, view)) = self.largest_attached(None) {
-                        self.owner = Some(next);
-                        self.owner_view = Some(view);
-                        self.owner_input_at = None;
-                        self.resize_now(self.pinned.unwrap_or(view));
-                    } else {
-                        // Nobody shows it now: the program has lost focus.
+                if let Some(want) = self.desired_size() {
+                    self.resize_now(want);
+                    if self.focused.remove(&from) && self.focused.is_empty() {
                         self.write_focus(false);
                     }
+                } else {
+                    // Nobody shows it now: the program has lost focus.
+                    self.focused.clear();
+                    self.write_focus(false);
                 }
             }
             PaneCmd::ViewSize { from, view } => {
                 self.views.insert(from, view);
-                if self.owner.is_none() || (self.views.len() == 1 && self.views.contains_key(&from))
-                {
-                    self.owner = Some(from);
-                    self.owner_input_at = Some(Instant::now());
-                }
-                if self.owner == Some(from) {
-                    self.owner_view = Some(view);
-                    // The newest size replaces a queued one; back at the
-                    // pane's size, nothing is left to do.
-                    let want = self.pinned.unwrap_or(view);
+                if let Some(want) = self.desired_size() {
+                    // The newest desired size replaces a queued one; back at
+                    // the pane's size, nothing is left to do.
                     self.pending_resize = (want != self.size).then_some(want);
                 }
             }
             PaneCmd::Pin(size) => {
                 self.pinned = size;
-                if let Some(want) = size.or(self.owner_view) {
+                if let Some(want) = self.desired_size() {
                     self.resize_now(want);
                 }
             }
@@ -632,31 +601,23 @@ impl Actor {
                 self.term.scroll_viewport_delta(-(lines as isize));
                 self.dirty = true;
             }
-            PaneCmd::Input { from, view, input } => {
-                self.views.insert(from, view);
-                // The last device to type or take focus owns the size;
-                // losing focus claims nothing, and if a smaller owner loses
-                // focus while a larger window is attached, hand size back to
-                // the larger window right away.
+            PaneCmd::Input { from, input } => {
+                // Input never changes the PTY size: the widest attached window
+                // sets it, and narrower windows reflow locally.
                 if matches!(input, InputEvent::Focus(false)) {
-                    if self.owner == Some(from) {
-                        if let Some((next, next_view)) = self.larger_attached(from, view) {
-                            self.owner = Some(next);
-                            self.owner_view = Some(next_view);
-                            self.owner_input_at = None;
-                            self.resize_now(self.pinned.unwrap_or(next_view));
-                        } else {
-                            self.write_focus(false);
-                        }
+                    if self.focused.remove(&from) && self.focused.is_empty() {
+                        self.write_focus(false);
                     }
                     return;
                 }
                 if matches!(input, InputEvent::Focus(true)) {
-                    self.focused = true;
+                    let was_empty = self.focused.is_empty();
+                    self.focused.insert(from);
+                    if was_empty {
+                        self.write_focus(true);
+                    }
+                    return;
                 }
-                self.owner = Some(from);
-                self.owner_view = Some(view);
-                self.owner_input_at = Some(Instant::now());
                 // Nothing reads keys once the program ended; Enter asks for
                 // the shell.
                 if self.exit.is_some() {
@@ -688,10 +649,6 @@ impl Actor {
                         self.term.scroll_viewport_bottom();
                         self.dirty = true;
                     }
-                }
-                let want = self.pinned.unwrap_or(view);
-                if want != self.size {
-                    self.resize_now(want);
                 }
                 let bytes = self.encode(&input);
                 self.write(&bytes);

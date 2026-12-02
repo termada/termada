@@ -447,23 +447,47 @@ fn true_colour_and_wide_chars_reach_frames() {
 }
 
 #[test]
-fn watching_never_resizes() {
+fn widest_attached_window_sets_pty_size_while_narrower_windows_type_and_resize() {
     let d = Daemon::start();
-    let mut a = Client::ready(&d.sock());
-    let pane = quiet_shell(&mut a);
-    a.attach(pane, SMALL);
-    a.wait_screen(pane, 5 * SECOND, |s| s.line(0).starts_with('$'));
-    a.type_text(pane, SMALL, "echo typed\n");
-    a.wait_screen(pane, SECOND, |s| s.has_line("typed"));
+    let mut phone = Client::ready(&d.sock());
+    let pane = quiet_shell(&mut phone);
+    phone.attach(pane, SMALL);
+    phone.wait_screen(pane, 5 * SECOND, |s| s.line(0).starts_with('$'));
+    phone.type_text(pane, SMALL, "echo solo\n");
+    phone.wait_screen(pane, SECOND, |s| s.size == SMALL && s.has_line("solo"));
 
-    let mut b = Client::ready(&d.sock());
-    b.attach(pane, BIG);
-    b.send(&ClientMsg::ViewSize { pane, view: BIG });
-    let watched = b.wait_screen(pane, SECOND, |s| s.has_line("typed"));
-    assert_eq!(watched.size, SMALL, "the watcher draws the typist's size");
+    // Attaching a wider desktop window grows the PTY to desktop width even
+    // while the smaller window was active.
+    let mut desktop = Client::ready(&d.sock());
+    desktop.attach(pane, BIG);
+    desktop.wait_screen(pane, 2 * SECOND, |s| s.size == BIG);
 
-    a.type_text(pane, SMALL, "stty size\n");
-    a.wait_screen(pane, SECOND, |s| s.has_line("24 80"));
+    // Focusing, resizing (e.g. mobile keyboard opening), or typing on the
+    // narrower window never shrinks the desktop PTY.
+    let keyboard_up = termada_proto::Size { cols: 46, rows: 16 };
+    phone.send(&ClientMsg::ViewSize {
+        pane,
+        view: keyboard_up,
+    });
+    phone.send(&ClientMsg::Input {
+        pane,
+        view: keyboard_up,
+        input: termada_proto::InputEvent::Focus(true),
+    });
+    phone.type_text(pane, keyboard_up, "echo from-phone\n");
+    let after_phone = desktop.wait_screen(pane, 2 * SECOND, |s| s.has_line("from-phone"));
+    assert_eq!(
+        after_phone.size, BIG,
+        "narrower window typing or resizing shrunk the wider window's PTY"
+    );
+    let big = format!("{} {}", BIG.rows, BIG.cols);
+    desktop.type_text(pane, BIG, "stty size\n");
+    desktop.wait_screen(pane, SECOND, |s| s.has_line(&big));
+
+    // Once the wider window detaches, the PTY resizes naturally to the
+    // remaining narrower window.
+    desktop.send(&ClientMsg::Detach { pane });
+    phone.wait_screen(pane, 2 * SECOND, |s| s.size == keyboard_up);
 }
 
 /// Regression: a window that shrank and grew back within the resize
@@ -485,73 +509,6 @@ fn a_size_undone_within_the_debounce_is_not_applied() {
     c.drain(Duration::from_millis(500));
     let s = c.wait_screen(pane, SECOND, |_| true);
     assert_eq!(s.size, BIG, "the pane kept a size the window had left");
-}
-
-/// Regression: a window losing focus took the pane's size, so leaving a
-/// window resized every program to it. Gaining focus takes
-/// the size and losing it takes nothing.
-#[test]
-fn losing_focus_keeps_the_size_and_gaining_it_takes_it() {
-    let d = Daemon::start();
-    let mut a = Client::ready(&d.sock());
-    let pane = quiet_shell(&mut a);
-    a.attach(pane, SMALL);
-    a.wait_screen(pane, 5 * SECOND, |s| s.line(0).starts_with('$'));
-    a.type_text(pane, SMALL, "echo typed\n");
-    a.wait_screen(pane, SECOND, |s| s.has_line("typed"));
-
-    let mut b = Client::ready(&d.sock());
-    b.attach(pane, BIG);
-    let focus = |gained| ClientMsg::Input {
-        pane,
-        view: BIG,
-        input: termada_proto::InputEvent::Focus(gained),
-    };
-    b.send(&focus(false));
-    b.drain(Duration::from_millis(500));
-    let watched = b.wait_screen(pane, SECOND, |s| s.has_line("typed"));
-    assert_eq!(watched.size, SMALL, "losing focus took the size");
-
-    b.send(&focus(true));
-    b.wait_screen(pane, SECOND, |s| s.size == BIG);
-}
-
-#[test]
-fn detaching_a_smaller_window_restores_the_larger_windows_size() {
-    let d = Daemon::start();
-    let mut desktop = Client::ready(&d.sock());
-    let pane = quiet_shell(&mut desktop);
-    desktop.attach(pane, BIG);
-    desktop.wait_screen(pane, 5 * SECOND, |s| s.line(0).starts_with('$'));
-
-    let mut phone = Client::ready(&d.sock());
-    phone.attach(pane, SMALL);
-    phone.type_text(pane, SMALL, "echo phone\n");
-    phone.wait_screen(pane, SECOND, |s| s.size == SMALL && s.has_line("phone"));
-
-    phone.send(&ClientMsg::Detach { pane });
-    desktop.wait_screen(pane, 2 * SECOND, |s| s.size == BIG);
-}
-
-#[test]
-fn smaller_window_losing_focus_restores_the_larger_windows_size() {
-    let d = Daemon::start();
-    let mut desktop = Client::ready(&d.sock());
-    let pane = quiet_shell(&mut desktop);
-    desktop.attach(pane, BIG);
-    desktop.wait_screen(pane, 5 * SECOND, |s| s.line(0).starts_with('$'));
-
-    let mut phone = Client::ready(&d.sock());
-    phone.attach(pane, SMALL);
-    phone.type_text(pane, SMALL, "echo phone\n");
-    phone.wait_screen(pane, SECOND, |s| s.size == SMALL && s.has_line("phone"));
-
-    phone.send(&ClientMsg::Input {
-        pane,
-        view: SMALL,
-        input: termada_proto::InputEvent::Focus(false),
-    });
-    desktop.wait_screen(pane, 2 * SECOND, |s| s.size == BIG);
 }
 
 #[test]

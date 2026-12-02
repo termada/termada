@@ -202,11 +202,7 @@ pub enum PaneCmd {
     /// A client's view changed size.
     ViewSize { from: ConnId, view: Size },
     /// A client typed, clicked, pasted, or changed focus.
-    Input {
-        from: ConnId,
-        view: Size,
-        input: InputEvent,
-    },
+    Input { from: ConnId, input: InputEvent },
     /// Text from `pane.send_text`, written as is once the user pauses
     /// typing, or at once when `now` (after any text still waiting).
     Text {
@@ -345,6 +341,8 @@ pub struct PaneScreen {
     pub rows: Vec<Arc<Row>>,
     /// The version at which each row last changed.
     pub row_versions: Vec<u64>,
+    /// True when a row soft-wraps onto the following row.
+    pub row_wrapped: Vec<bool>,
     /// Where the cursor is.
     pub cursor: CursorState,
     /// The window title the program set.
@@ -370,6 +368,7 @@ impl PaneScreen {
             size,
             rows: blank_rows(usize::from(size.rows)),
             row_versions: vec![0; usize::from(size.rows)],
+            row_wrapped: vec![false; usize::from(size.rows)],
             cursor: CursorState {
                 x: 0,
                 y: 0,
