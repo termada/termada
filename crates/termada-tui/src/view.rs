@@ -42,6 +42,8 @@ pub struct PaneView {
     pub size: Size,
     /// Rows, one per terminal row.
     pub rows: Vec<Row>,
+    /// True when a row soft-wraps onto the following row.
+    pub wrapped: Vec<bool>,
     pub cursor: Option<CursorState>,
     /// The program's window title.
     pub title: Option<String>,
@@ -65,10 +67,18 @@ impl PaneView {
         if frame.full || self.size != frame.size {
             self.size = frame.size;
             self.rows = vec![Row::new(); usize::from(frame.size.rows)];
+            self.wrapped = vec![false; usize::from(frame.size.rows)];
         }
         for (y, row) in frame.rows {
             if let Some(slot) = self.rows.get_mut(usize::from(y)) {
                 *slot = row;
+            }
+        }
+        self.wrapped.resize(usize::from(self.size.rows), false);
+        self.wrapped.fill(false);
+        for y in frame.wrapped_rows {
+            if let Some(slot) = self.wrapped.get_mut(usize::from(y)) {
+                *slot = true;
             }
         }
         self.cursor = Some(frame.cursor);
@@ -282,8 +292,6 @@ pub struct ClientView {
     pub host_colors: crate::theme::HostColors,
     /// Capabilities detected for the host terminal.
     pub term_caps: crate::term_caps::TermCaps,
-    /// Size this window asked the daemon for each currently attached pane.
-    pub attached_sizes: HashMap<PaneId, termada_proto::Size>,
 }
 
 /// A page of the review panel's scope menu.
@@ -431,7 +439,6 @@ impl ClientView {
             wsl: false,
             host_colors: crate::theme::HostColors::default(),
             term_caps: crate::term_caps::TermCaps::default(),
-            attached_sizes: HashMap::new(),
             config_error: None,
             mouse_capture: true,
             last_focus: HashMap::new(),

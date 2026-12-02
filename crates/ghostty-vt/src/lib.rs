@@ -3349,6 +3349,30 @@ impl<'a> RowIter<'a> {
         Ok(dirty)
     }
 
+    pub fn wrapped(&self) -> Result<bool, Error> {
+        let mut raw: ffi::GhosttyRow = 0;
+        // SAFETY: raw output matches GhosttyRenderStateRowData_RAW.
+        unsafe {
+            ffi::ghostty_render_state_row_get(
+                self.iterator.raw,
+                ffi::GhosttyRenderStateRowData_GHOSTTY_RENDER_STATE_ROW_DATA_RAW,
+                (&mut raw as *mut ffi::GhosttyRow).cast(),
+            )
+            .into_result()?;
+        }
+        let mut wrapped = false;
+        // SAFETY: wrapped output matches GhosttyRowData_WRAP.
+        unsafe {
+            ffi::ghostty_row_get(
+                raw,
+                ffi::GhosttyRowData_GHOSTTY_ROW_DATA_WRAP,
+                (&mut wrapped as *mut bool).cast(),
+            )
+            .into_result()?;
+        }
+        Ok(wrapped)
+    }
+
     pub fn clear_dirty(&mut self) -> Result<(), Error> {
         self.set_dirty(false)
     }

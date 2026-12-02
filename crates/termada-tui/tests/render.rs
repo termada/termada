@@ -1235,87 +1235,46 @@ fn a_heading_folds_after_the_search_box_on_a_phone() {
 }
 
 #[test]
-fn a_smaller_pane_frames_its_margin_and_click_reclaims_size() {
-    let mut view = view_at(140);
-    let pane = view.focused().unwrap();
-    let area = ratatui::layout::Rect::new(0, 0, 140, 40);
-    let rect = draw::pane_rects(&view, draw::regions(&view, area).panes)
-        .into_iter()
-        .find(|(p, _)| *p == pane)
-        .unwrap()
-        .1;
-    view.attached_sizes.insert(
-        pane,
-        Size {
-            cols: rect.width,
-            rows: rect.height,
-        },
-    );
-    view.screens.insert(
-        pane,
-        text_screen(&["hello from phone"], Size { cols: 46, rows: 16 }),
-    );
-    let shown = render(&view, 140, 40);
-    assert!(
-        shown.contains("sized for smaller window (46×16) · click to fit")
-            || shown.contains("46×16 · click to fit"),
-        "{shown}"
-    );
-    // Clicking the unused margin inside `rect` (outside the 46x16 grid) reclaims desktop size.
-    let effects = control::mouse(
-        &mut view,
-        area,
-        termada_proto::MouseInput {
-            kind: termada_proto::MouseKind::Down(termada_proto::MouseButton::Left),
-            col: rect.x + rect.width.saturating_sub(2),
-            row: rect.y + rect.height.saturating_sub(2),
-            mods: termada_proto::Mods::NONE,
-        },
-    );
-    assert!(
-        effects.iter().any(|e| matches!(
-            e,
-            control::Effect::Input(p, termada_proto::InputEvent::Focus(true)) if *p == pane
-        )),
-        "expected Focus(true) to reclaim desktop size, got {effects:?}"
-    );
-}
-
-#[test]
-fn a_phone_does_not_show_a_smaller_window_bar_for_a_wider_desktop_pane() {
+fn narrow_viewport_reflows_wider_desktop_screen_without_clipping() {
     let mut view = view_at(46);
     view.overlay = None;
     view.zoomed = true;
     let pane = view.focused().unwrap();
-    let area = ratatui::layout::Rect::new(0, 0, 46, 52);
-    let rect = draw::pane_rects(&view, draw::regions(&view, area).panes)
-        .into_iter()
-        .find(|(p, _)| *p == pane)
-        .unwrap()
-        .1;
-    view.attached_sizes.insert(
-        pane,
+    let mut lines = vec![
+        "This long desktop response explains every detail cleanly across the full width".to_owned(),
+        "─".repeat(120),
+        "> testing".to_owned(),
+        "─".repeat(120),
+        format!("{:>120}", "auto · default · ready"),
+    ];
+    let mut screen = text_screen(
+        &lines.iter().map(String::as_str).collect::<Vec<_>>(),
         Size {
-            cols: rect.width,
-            rows: rect.height,
+            cols: 120,
+            rows: 40,
         },
     );
-    // Landscape desktop is wider (160 cols) than the portrait phone (46 cols),
-    // even though it has fewer rows (40 < 50).
-    view.screens.insert(
-        pane,
-        text_screen(
-            &["hello from desktop"],
-            Size {
-                cols: 160,
-                rows: 40,
-            },
-        ),
+    screen.cursor = Some(termada_proto::CursorState {
+        x: 9,
+        y: 2,
+        visible: true,
+        ..termada_proto::CursorState::default()
+    });
+    lines.clear();
+    view.screens.insert(pane, screen);
+
+    let shown = render(&view, 46, 24);
+    assert!(
+        shown.contains("across the full width"),
+        "long desktop line should wrap instead of clipping:\n{shown}"
     );
-    let shown = render(&view, 46, 52);
+    assert!(
+        shown.contains("> testing") && shown.contains("auto · default · ready"),
+        "prompt and footer should remain visible:\n{shown}"
+    );
     assert!(
         !shown.contains("click to fit") && !shown.contains("sized for smaller"),
-        "phone should not show a smaller-window bar for a wider desktop pane:\n{shown}"
+        "unexpected smaller-window bar:\n{shown}"
     );
 }
 

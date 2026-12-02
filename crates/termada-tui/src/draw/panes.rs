@@ -184,65 +184,115 @@ fn pane_in(
     let selection = view
         .selection
         .filter(|s| s.pane == pane && s.anchor != s.head);
-    // A pane larger than its slot (a pinned size) shows the part
-    // around its cursor.
-    let (ox, oy) = super::pan(screen, rect);
     // In a split, the panes without the keys are dimmed.
     let faint = away.is_some()
         || (framing == super::Framing::Lined && !view.zoomed && Some(pane) != focused);
-    for (y, row) in screen
-        .rows
-        .iter()
-        .enumerate()
-        .skip(usize::from(oy))
-        .take(usize::from(rect.height))
-    {
-        let y = layout::cells(y);
-        let mut x = 0u16;
-        for cell in row {
-            if x >= ox + rect.width {
+    let cursor_pos = if super::reflow::should_reflow(screen, rect) {
+        let reflowed = super::reflow::layout(screen, rect);
+        for (vy, row) in reflowed.rows.iter().enumerate() {
+            let vy = layout::cells(vy);
+            if vy >= rect.height {
                 break;
             }
-            if cell.width == 0 {
-                // The second column of a wide character, already counted.
-                continue;
-            }
-            let w = u16::from(cell.width.max(1));
-            if x < ox {
-                x += w;
-                continue;
-            }
-            let col = x - ox;
-            let pos = (rect.x + col, rect.y + y - oy);
-            if cell.width == 2 && col + 1 >= rect.width {
-                // A wide character that would cross the pane's edge.
-                buf[pos].set_symbol(" ");
-                break;
-            }
-            let symbol = if cell.text.is_empty() {
-                " "
-            } else {
-                cell.text.as_str()
-            };
-            let mut cell_style = style_for(&cell.style, view.term_caps.color_depth);
-            if faint {
-                cell_style = cell_style.add_modifier(Modifier::DIM);
-            }
-            // Selection flips reverse video, so inverse text shows it too.
-            if selection.is_some_and(|s| s.contains(x, y)) {
-                cell_style = if cell_style.add_modifier.contains(Modifier::REVERSED) {
-                    cell_style.remove_modifier(Modifier::REVERSED)
-                } else {
-                    cell_style.add_modifier(Modifier::REVERSED)
+            let mut col = 0u16;
+            for &glyph in row {
+                if col >= rect.width {
+                    break;
+                }
+                let w = glyph.width();
+                let pos = (rect.x + col, rect.y + vy);
+                if w == 2 && col + 1 >= rect.width {
+                    buf[pos].set_symbol(" ");
+                    break;
+                }
+                let (symbol, raw_style) = match glyph {
+                    super::reflow::Glyph::Orig { cell, .. } => (
+                        if cell.text.is_empty() {
+                            " "
+                        } else {
+                            cell.text.as_str()
+                        },
+                        &cell.style,
+                    ),
+                    super::reflow::Glyph::Fill(ref style) => (" ", style),
                 };
+                let mut cell_style = style_for(raw_style, view.term_caps.color_depth);
+                if faint {
+                    cell_style = cell_style.add_modifier(Modifier::DIM);
+                }
+                if selection.is_some_and(|s| glyph.orig().is_some_and(|(x, y)| s.contains(x, y))) {
+                    cell_style = if cell_style.add_modifier.contains(Modifier::REVERSED) {
+                        cell_style.remove_modifier(Modifier::REVERSED)
+                    } else {
+                        cell_style.add_modifier(Modifier::REVERSED)
+                    };
+                }
+                buf[pos].set_symbol(symbol).set_style(cell_style);
+                col += w;
             }
-            buf[pos].set_symbol(symbol).set_style(cell_style);
-            x += w;
         }
-    }
-    if held_smaller(view, pane, rect) {
-        smaller_viewport_frame(buf, rect, screen.size, view.palette);
-    }
+        reflowed.cursor.and_then(|(cx, cy)| {
+            (cx < rect.width && cy < rect.height).then_some(Position::new(rect.x + cx, rect.y + cy))
+        })
+    } else {
+        // A pane larger than its slot (alt-screen or pinned size) shows the
+        // part around its cursor.
+        let (ox, oy) = super::pan(screen, rect);
+        for (y, row) in screen
+            .rows
+            .iter()
+            .enumerate()
+            .skip(usize::from(oy))
+            .take(usize::from(rect.height))
+        {
+            let y = layout::cells(y);
+            let mut x = 0u16;
+            for cell in row {
+                if x >= ox + rect.width {
+                    break;
+                }
+                if cell.width == 0 {
+                    // The second column of a wide character, already counted.
+                    continue;
+                }
+                let w = u16::from(cell.width.max(1));
+                if x < ox {
+                    x += w;
+                    continue;
+                }
+                let col = x - ox;
+                let pos = (rect.x + col, rect.y + y - oy);
+                if cell.width == 2 && col + 1 >= rect.width {
+                    // A wide character that would cross the pane's edge.
+                    buf[pos].set_symbol(" ");
+                    break;
+                }
+                let symbol = if cell.text.is_empty() {
+                    " "
+                } else {
+                    cell.text.as_str()
+                };
+                let mut cell_style = style_for(&cell.style, view.term_caps.color_depth);
+                if faint {
+                    cell_style = cell_style.add_modifier(Modifier::DIM);
+                }
+                // Selection flips reverse video, so inverse text shows it too.
+                if selection.is_some_and(|s| s.contains(x, y)) {
+                    cell_style = if cell_style.add_modifier.contains(Modifier::REVERSED) {
+                        cell_style.remove_modifier(Modifier::REVERSED)
+                    } else {
+                        cell_style.add_modifier(Modifier::REVERSED)
+                    };
+                }
+                buf[pos].set_symbol(symbol).set_style(cell_style);
+                x += w;
+            }
+        }
+        screen.cursor.and_then(|c| {
+            let (cx, cy) = (c.x.checked_sub(ox)?, c.y.checked_sub(oy)?);
+            (cx < rect.width && cy < rect.height).then_some(Position::new(rect.x + cx, rect.y + cy))
+        })
+    };
     if let Some(track) = track {
         scrollbar(buf, track, screen, (view.palette, Some(pane) == focused));
     }
@@ -291,11 +341,9 @@ fn pane_in(
         && let Some(c) = screen.cursor
         && screen.scroll_offset == 0
         && screen.exited.is_none()
-        && let (Some(cx), Some(cy)) = (c.x.checked_sub(ox), c.y.checked_sub(oy))
-        && cx < rect.width
-        && cy < rect.height
+        && let Some(pos) = cursor_pos
     {
-        return Some((Position::new(rect.x + cx, rect.y + cy), c.visible));
+        return Some((pos, c.visible));
     }
     None
 }
@@ -471,128 +519,6 @@ fn away_note(state: MachineState) -> &'static str {
         | MachineState::Online
         | MachineState::Attention
         | MachineState::Newer => "◌ reconnecting",
-    }
-}
-
-/// True when another genuinely smaller window (such as a phone) currently
-/// holds `pane`'s PTY smaller than this desktop slot and the pane is not
-/// pinned. Never triggers on phone-width viewports or when a wider desktop
-/// window simply has fewer rows than a tall portrait phone.
-pub(crate) fn held_smaller(view: &ClientView, pane: PaneId, rect: Rect) -> bool {
-    if view.width_class == crate::layout::WidthClass::Phone {
-        return false;
-    }
-    let unpinned = view
-        .model
-        .panes
-        .get(&pane)
-        .is_none_or(|p| p.pinned_size.is_none());
-    let Some(screen) = view.screens.get(&pane) else {
-        return false;
-    };
-    let Some(want) = view.attached_sizes.get(&pane) else {
-        return false;
-    };
-    let screen_area = u32::from(screen.size.cols) * u32::from(screen.size.rows);
-    let want_area = u32::from(want.cols) * u32::from(want.rows);
-    unpinned
-        && screen_area < want_area
-        && screen.size.cols <= rect.width
-        && screen.size.rows <= rect.height
-        && (screen.size.cols < want.cols || screen.size.rows < want.rows)
-        && (screen.size.cols < rect.width || screen.size.rows < rect.height)
-}
-
-/// Frames the unused margin when another smaller window (such as a phone)
-/// currently sizes this pane smaller than its slot, replacing bare dead space
-/// with a subtle boundary and a click-to-fit hint.
-fn smaller_viewport_frame(
-    buf: &mut Buffer,
-    rect: Rect,
-    size: termada_proto::Size,
-    palette: Palette,
-) {
-    let used_w = size.cols.min(rect.width);
-    let used_h = size.rows.min(rect.height);
-    let bg_style = TuiStyle::new().bg(palette.panel_bg);
-    let border_style = TuiStyle::new().fg(palette.overlay0).bg(palette.panel_bg);
-
-    // Fill unused right and bottom exterior with panel_bg.
-    if used_w < rect.width {
-        let right = Rect {
-            x: rect.x + used_w,
-            y: rect.y,
-            width: rect.width - used_w,
-            height: rect.height,
-        };
-        buf.set_style(right, bg_style);
-    }
-    if used_h < rect.height {
-        let bottom = Rect {
-            x: rect.x,
-            y: rect.y + used_h,
-            width: used_w,
-            height: rect.height - used_h,
-        };
-        buf.set_style(bottom, bg_style);
-    }
-
-    // Draw subtle edge lines along the live PTY boundary.
-    if used_w < rect.width {
-        let bx = rect.x + used_w;
-        for y in rect.y..rect.y + used_h {
-            buf[(bx, y)].set_symbol("│").set_style(border_style);
-        }
-    }
-    if used_h < rect.height {
-        let by = rect.y + used_h;
-        for x in rect.x..rect.x + used_w {
-            buf[(x, by)].set_symbol("─").set_style(border_style);
-        }
-    }
-    if used_w < rect.width && used_h < rect.height {
-        buf[(rect.x + used_w, rect.y + used_h)]
-            .set_symbol("┘")
-            .set_style(border_style);
-    }
-
-    // Place a subtle hint in the unused bottom or right margin.
-    let full_label = format!(
-        " sized for smaller window ({}×{}) · click to fit ",
-        size.cols, size.rows
-    );
-    let short_label = format!(" {}×{} · click to fit ", size.cols, size.rows);
-    let hint_style = TuiStyle::new().fg(palette.overlay1).bg(palette.panel_bg);
-    if used_h + 1 < rect.height {
-        let row = Rect {
-            x: rect.x,
-            y: rect.y + used_h + 1,
-            width: rect.width,
-            height: 1,
-        };
-        let label = if layout::cols(&full_label) <= row.width {
-            &full_label
-        } else if layout::cols(&short_label) <= row.width {
-            &short_label
-        } else {
-            return;
-        };
-        put(buf, row, 1, label, hint_style);
-    } else if used_w + 2 < rect.width {
-        let margin = Rect {
-            x: rect.x + used_w + 1,
-            y: rect.y,
-            width: rect.width - used_w - 1,
-            height: 1,
-        };
-        let label = if layout::cols(&full_label) <= margin.width {
-            &full_label
-        } else if layout::cols(&short_label) <= margin.width {
-            &short_label
-        } else {
-            return;
-        };
-        put(buf, margin, 0, label, hint_style);
     }
 }
 

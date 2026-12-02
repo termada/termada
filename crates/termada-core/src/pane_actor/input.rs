@@ -41,7 +41,6 @@ impl Actor {
 
     /// Tells the program it gained or lost focus, when it asked to hear.
     pub(super) fn write_focus(&mut self, gained: bool) {
-        self.focused = gained;
         let bytes = self.encode(&InputEvent::Focus(gained));
         self.write(&bytes);
     }

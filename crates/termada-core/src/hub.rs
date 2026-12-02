@@ -622,7 +622,11 @@ async fn read_loop<R: AsyncRead + Unpin>(
                     let _ = tx.send(answer);
                 }
             }
-            ClientMsg::Input { pane, view, input } => {
+            ClientMsg::Input {
+                pane,
+                view: _,
+                input,
+            } => {
                 // Typing outside a scoped caller's panes is dropped, as a
                 // view-only device's is.
                 if identity.is_some() {
@@ -637,11 +641,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
                 if !matches!(input, InputEvent::Focus(_)) {
                     hub.clipboard.typed(pane, away.then_some(out));
                 }
-                let cmd = PaneCmd::Input {
-                    from: conn,
-                    view,
-                    input,
-                };
+                let cmd = PaneCmd::Input { from: conn, input };
                 match hub.panes.get(pane) {
                     Some(h) => {
                         h.send(cmd);

@@ -1,0 +1,649 @@
+//! Local screen reflow for clients narrower than the pane's PTY.
+//!
+//! When a wider window sets the PTY width, narrower windows (a phone, tablet,
+//! or smaller desktop split) reflow normal-screen output to fit their own
+//! viewport instead of shrinking the PTY or cropping lines horizontally.
+
+use ratatui::layout::Rect;
+use termada_proto::{Cell, Color, Style};
+
+use crate::view::PaneView;
+
+/// One glyph on a reflowed row, either borrowed from the canonical screen or
+/// synthesized padding (such as right-alignment or a shaded bar fill).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Glyph<'a> {
+    Orig { cell: &'a Cell, pos: (u16, u16) },
+    Fill(Style),
+}
+
+impl<'a> Glyph<'a> {
+    pub(crate) fn width(self) -> u16 {
+        match self {
+            Self::Orig { cell, .. } => u16::from(cell.width.max(1)),
+            Self::Fill(_) => 1,
+        }
+    }
+
+    pub(crate) fn orig(self) -> Option<(u16, u16)> {
+        match self {
+            Self::Orig { pos, .. } => Some(pos),
+            Self::Fill(_) => None,
+        }
+    }
+}
+
+/// Visible reflowed rows and mapped cursor for a viewport of `(width, height)`.
+pub(crate) struct Reflowed<'a> {
+    pub(crate) rows: Vec<Vec<Glyph<'a>>>,
+    pub(crate) cursor: Option<(u16, u16)>,
+}
+
+impl Reflowed<'_> {
+    /// Canonical `(col, row)` cell shown at viewport offset `(vis_x, vis_y)`.
+    pub(crate) fn source_cell(&self, vis_x: u16, vis_y: u16) -> Option<(u16, u16)> {
+        let row = self.rows.get(usize::from(vis_y))?;
+        let mut col = 0u16;
+        for &g in row {
+            let w = g.width();
+            if vis_x < col + w {
+                return g.orig();
+            }
+            col = col.saturating_add(w);
+        }
+        None
+    }
+}
+
+/// True when `screen` should reflow locally into `rect` instead of cropping.
+pub(crate) fn should_reflow(screen: &PaneView, rect: Rect) -> bool {
+    !screen.alt_screen && rect.width > 0 && rect.height > 0 && screen.size.cols > rect.width
+}
+
+/// Reflows `screen` to fit `rect.width` columns and selects the visible
+/// `rect.height` rows anchored around the cursor and bottom content.
+pub(crate) fn layout<'a>(screen: &'a PaneView, rect: Rect) -> Reflowed<'a> {
+    let width = rect.width;
+    let height = usize::from(rect.height);
+    let cursor = screen
+        .cursor
+        .filter(|_| screen.scroll_offset == 0 && screen.exited.is_none())
+        .map(|c| (c.x, c.y));
+
+    let lines = logical_lines(screen, cursor);
+    let mut out_rows: Vec<Vec<Glyph<'a>>> = Vec::with_capacity(lines.len());
+    let mut mapped_cursor: Option<(u16, usize)> = None;
+
+    for line in lines {
+        emit_line(
+            line,
+            screen.size.cols,
+            width,
+            &mut out_rows,
+            &mut mapped_cursor,
+        );
+    }
+
+    let content_end = out_rows
+        .iter()
+        .rposition(|row| !row_is_blank(row))
+        .map_or(0, |i| i + 1);
+    let cursor_row = mapped_cursor.map(|(_, r)| r);
+    let bottom = content_end.max(cursor_row.map_or(0, |r| r + 1));
+
+    let mut start = bottom.saturating_sub(height);
+    if let Some(cr) = cursor_row {
+        if cr < start {
+            start = cr;
+        } else if cr >= start + height {
+            start = cr + 1 - height;
+        }
+    }
+
+    let end = (start + height).min(out_rows.len());
+    let visible = if start < end {
+        out_rows.drain(start..end).collect()
+    } else {
+        Vec::new()
+    };
+    let cursor = mapped_cursor.and_then(|(cx, cr)| {
+        let vy = cr.checked_sub(start)?;
+        (vy < height).then(|| (cx, u16::try_from(vy).unwrap_or(u16::MAX)))
+    });
+
+    Reflowed {
+        rows: visible,
+        cursor,
+    }
+}
+
+struct LogicalLine<'a> {
+    glyphs: Vec<Glyph<'a>>,
+    cursor_idx: Option<usize>,
+    fill_bg: Option<Style>,
+}
+
+/// Joins soft-wrapped physical rows into logical lines and trims trailing
+/// blank padding while preserving any trailing shaded background and cursor.
+fn logical_lines<'a>(screen: &'a PaneView, cursor: Option<(u16, u16)>) -> Vec<LogicalLine<'a>> {
+    let mut lines = Vec::new();
+    let mut y = 0usize;
+    let total = screen.rows.len();
+
+    while y < total {
+        let mut glyphs: Vec<Glyph<'a>> = Vec::new();
+        let mut cursor_idx: Option<usize> = None;
+
+        loop {
+            let row = &screen.rows[y];
+            let py = u16::try_from(y).unwrap_or(u16::MAX);
+            let mut x = 0u16;
+            for cell in row {
+                if cell.width == 0 {
+                    continue;
+                }
+                let w = u16::from(cell.width.max(1));
+                if let Some((cx, cy)) = cursor
+                    && cy == py
+                    && cx >= x
+                    && cx < x.saturating_add(w)
+                {
+                    cursor_idx = Some(glyphs.len());
+                }
+                glyphs.push(Glyph::Orig { cell, pos: (x, py) });
+                x = x.saturating_add(w);
+            }
+            if let Some((cx, cy)) = cursor
+                && cy == py
+                && cursor_idx.is_none()
+            {
+                let pad = cx.saturating_sub(x).min(screen.size.cols);
+                for _ in 0..pad {
+                    glyphs.push(Glyph::Fill(Style::default()));
+                }
+                cursor_idx = Some(glyphs.len());
+                glyphs.push(Glyph::Fill(Style::default()));
+            }
+            let wraps = screen.wrapped.get(y).copied().unwrap_or(false);
+            y += 1;
+            if !wraps || y >= total {
+                break;
+            }
+        }
+
+        let last_nb = glyphs.iter().rposition(|g| !glyph_is_blank(*g));
+        let fill_bg = last_nb
+            .and_then(|idx| glyphs.get(idx + 1))
+            .or_else(|| glyphs.last())
+            .and_then(|g| {
+                if glyph_is_blank(*g) {
+                    let bg = glyph_style(*g).bg;
+                    (bg != Color::Default).then_some(Style {
+                        bg,
+                        ..Style::default()
+                    })
+                } else {
+                    None
+                }
+            });
+
+        let mut keep = last_nb.map_or(0, |i| i + 1);
+        if let Some(ci) = cursor_idx {
+            keep = keep.max(ci + 1).min(glyphs.len());
+        }
+        glyphs.truncate(keep);
+
+        lines.push(LogicalLine {
+            glyphs,
+            cursor_idx,
+            fill_bg,
+        });
+    }
+
+    lines
+}
+
+fn emit_line<'a>(
+    line: LogicalLine<'a>,
+    src_cols: u16,
+    width: u16,
+    out: &mut Vec<Vec<Glyph<'a>>>,
+    mapped_cursor: &mut Option<(u16, usize)>,
+) {
+    let LogicalLine {
+        glyphs,
+        cursor_idx,
+        fill_bg,
+    } = line;
+
+    if glyphs.is_empty() {
+        let mut row = Vec::new();
+        pad_fill(&mut row, 0, width, fill_bg);
+        out.push(row);
+        return;
+    }
+
+    if cursor_idx.is_none()
+        && let Some(row) = try_rule(&glyphs, src_cols, width, fill_bg)
+    {
+        out.push(row);
+        return;
+    }
+
+    if let Some((row, cur_col)) = try_right_align(&glyphs, cursor_idx, width, fill_bg) {
+        if let Some(col) = cur_col {
+            *mapped_cursor = Some((col, out.len()));
+        }
+        out.push(row);
+        return;
+    }
+
+    if cursor_idx.is_none()
+        && let Some(row) = try_split_bar(&glyphs, width, fill_bg)
+    {
+        out.push(row);
+        return;
+    }
+
+    wrap_line(&glyphs, cursor_idx, width, fill_bg, out, mapped_cursor);
+}
+
+/// Collapses full-width horizontal rules (`─────`) and box borders (`╭───╮`)
+/// into one row at `width` instead of wrapping them across multiple rows.
+fn try_rule<'a>(
+    glyphs: &[Glyph<'a>],
+    src_cols: u16,
+    width: u16,
+    fill_bg: Option<Style>,
+) -> Option<Vec<Glyph<'a>>> {
+    let first = glyphs.iter().position(|g| !glyph_is_blank(*g))?;
+    let last = glyphs.iter().rposition(|g| !glyph_is_blank(*g))?;
+    if last <= first {
+        return None;
+    }
+    let span_cols = slice_cols(&glyphs[first..=last]);
+    let total_cols = slice_cols(glyphs);
+    if total_cols <= width && span_cols < src_cols / 2 {
+        return None;
+    }
+
+    let indent = slice_cols(&glyphs[..first]);
+    let first_ch = glyph_char(glyphs[first])?;
+    let last_ch = glyph_char(glyphs[last])?;
+
+    // Box border like `╭──────────╮` or `├──────────┤`.
+    if matching_right_corner(first_ch) == Some(last_ch) && last >= first + 4 {
+        let mid = &glyphs[first + 1..last];
+        let rule_ch = glyph_char(mid[0])?;
+        if is_rule_char(rule_ch) && mid.iter().all(|g| glyph_char(*g) == Some(rule_ch)) {
+            let cap_indent = indent.min(width.saturating_sub(3) / 4);
+            let inner = width.saturating_sub(cap_indent + 2);
+            let mut row = Vec::with_capacity(usize::from(width));
+            row.extend(std::iter::repeat_n(
+                Glyph::Fill(fill_bg.unwrap_or_default()),
+                usize::from(cap_indent),
+            ));
+            row.push(glyphs[first]);
+            row.extend(std::iter::repeat_n(mid[0], usize::from(inner)));
+            row.push(glyphs[last]);
+            return Some(row);
+        }
+    }
+
+    // Pure horizontal rule like `────────────`.
+    if is_rule_char(first_ch)
+        && glyphs[first..=last]
+            .iter()
+            .all(|g| glyph_char(*g) == Some(first_ch))
+        && span_cols >= width.min(src_cols / 2).max(4)
+    {
+        let cap_indent = indent.min(width / 4);
+        let count = width.saturating_sub(cap_indent);
+        let mut row = Vec::with_capacity(usize::from(width));
+        row.extend(std::iter::repeat_n(
+            Glyph::Fill(fill_bg.unwrap_or_default()),
+            usize::from(cap_indent),
+        ));
+        row.extend(std::iter::repeat_n(glyphs[first], usize::from(count)));
+        return Some(row);
+    }
+
+    None
+}
+
+/// Re-right-aligns right-aligned footer/status lines that fit within `width`.
+fn try_right_align<'a>(
+    glyphs: &[Glyph<'a>],
+    cursor_idx: Option<usize>,
+    width: u16,
+    fill_bg: Option<Style>,
+) -> Option<(Vec<Glyph<'a>>, Option<u16>)> {
+    let first = glyphs.iter().position(|g| !glyph_is_blank(*g))?;
+    let last = glyphs.iter().rposition(|g| !glyph_is_blank(*g))?;
+    if !glyphs[..first]
+        .iter()
+        .all(|g| glyph_style(*g).bg == Color::Default)
+    {
+        return None;
+    }
+    let indent = slice_cols(&glyphs[..first]);
+    let content_cols = slice_cols(&glyphs[first..=last]);
+    if indent < 4 || indent.saturating_add(content_cols) <= width || content_cols > width {
+        return None;
+    }
+    if let Some(ci) = cursor_idx
+        && ci < first
+    {
+        return None;
+    }
+
+    let pad = width - content_cols;
+    let mut row = Vec::with_capacity(usize::from(width));
+    row.extend(std::iter::repeat_n(
+        Glyph::Fill(fill_bg.unwrap_or_default()),
+        usize::from(pad),
+    ));
+    let mut col = pad;
+    let mut cur_col = None;
+    for (offset, &g) in glyphs[first..=last].iter().enumerate() {
+        if cursor_idx == Some(first + offset) {
+            cur_col = Some(col);
+        }
+        col = col.saturating_add(g.width());
+        row.push(g);
+    }
+    if let Some(ci) = cursor_idx
+        && ci > last
+    {
+        cur_col = Some(col.min(width.saturating_sub(1)));
+    }
+    Some((row, cur_col))
+}
+
+/// Compresses wide single-gap left/right status bars so both sides stay on one
+/// row when they fit together in `width`.
+fn try_split_bar<'a>(
+    glyphs: &[Glyph<'a>],
+    width: u16,
+    fill_bg: Option<Style>,
+) -> Option<Vec<Glyph<'a>>> {
+    let total_cols = slice_cols(glyphs);
+    if total_cols <= width {
+        return None;
+    }
+    let first = glyphs.iter().position(|g| !glyph_is_blank(*g))?;
+    let last = glyphs.iter().rposition(|g| !glyph_is_blank(*g))?;
+
+    let mut best_gap: Option<(usize, usize, u16)> = None;
+    let mut i = first;
+    while i <= last {
+        if glyph_is_blank(glyphs[i]) && glyph_style(glyphs[i]).bg == Color::Default {
+            let start = i;
+            let mut gap_cols = 0u16;
+            while i <= last
+                && glyph_is_blank(glyphs[i])
+                && glyph_style(glyphs[i]).bg == Color::Default
+            {
+                gap_cols = gap_cols.saturating_add(glyphs[i].width());
+                i += 1;
+            }
+            if gap_cols >= 8 && best_gap.is_none_or(|(_, _, best)| gap_cols > best) {
+                best_gap = Some((start, i, gap_cols));
+            }
+        } else {
+            i += 1;
+        }
+    }
+
+    let (gap_start, gap_end, _) = best_gap?;
+    let left = &glyphs[..gap_start];
+    let right = &glyphs[gap_end..=last];
+    let left_cols = slice_cols(left);
+    let right_cols = slice_cols(right);
+    if left_cols.saturating_add(right_cols).saturating_add(2) > width {
+        return None;
+    }
+
+    let new_gap = width - left_cols - right_cols;
+    let mut row = Vec::with_capacity(usize::from(width));
+    row.extend_from_slice(left);
+    row.extend(std::iter::repeat_n(
+        Glyph::Fill(fill_bg.unwrap_or_default()),
+        usize::from(new_gap),
+    ));
+    row.extend_from_slice(right);
+    Some(row)
+}
+
+/// Word-aware soft-wrap for normal text, prompts, code, and diffs.
+fn wrap_line<'a>(
+    glyphs: &[Glyph<'a>],
+    cursor_idx: Option<usize>,
+    width: u16,
+    fill_bg: Option<Style>,
+    out: &mut Vec<Vec<Glyph<'a>>>,
+    mapped_cursor: &mut Option<(u16, usize)>,
+) {
+    let min_break_col = (width / 3).max(1);
+    let mut start = 0usize;
+
+    while start < glyphs.len() {
+        let mut col = 0u16;
+        let mut i = start;
+        let mut seen_non_blank = false;
+        let mut last_space: Option<usize> = None;
+
+        while i < glyphs.len() {
+            let g = glyphs[i];
+            let w = g.width();
+            if col > 0 && col.saturating_add(w) > width {
+                break;
+            }
+            if !glyph_is_blank(g) {
+                seen_non_blank = true;
+            } else if seen_non_blank && col >= min_break_col {
+                last_space = Some(i);
+            }
+            col = col.saturating_add(w);
+            i += 1;
+        }
+
+        // Guarantee progress even if width == 1 and a wide character appears.
+        if i == start {
+            i += 1;
+        }
+
+        let (end, next_start) = if i < glyphs.len()
+            && let Some(sp) = last_space
+            && cursor_idx != Some(sp)
+        {
+            (sp, sp + 1)
+        } else {
+            (i, i)
+        };
+
+        let row_idx = out.len();
+        let mut row = Vec::with_capacity(end - start);
+        let mut vis_col = 0u16;
+        for (offset, &g) in glyphs[start..end].iter().enumerate() {
+            if cursor_idx == Some(start + offset) {
+                *mapped_cursor = Some((vis_col.min(width.saturating_sub(1)), row_idx));
+            }
+            vis_col = vis_col.saturating_add(g.width());
+            row.push(g);
+        }
+        pad_fill(&mut row, vis_col, width, fill_bg);
+        out.push(row);
+
+        start = next_start;
+    }
+}
+
+fn pad_fill(row: &mut Vec<Glyph<'_>>, used_cols: u16, width: u16, fill_bg: Option<Style>) {
+    if let Some(style) = fill_bg
+        && used_cols < width
+    {
+        row.extend(std::iter::repeat_n(
+            Glyph::Fill(style),
+            usize::from(width - used_cols),
+        ));
+    }
+}
+
+fn slice_cols(glyphs: &[Glyph<'_>]) -> u16 {
+    glyphs
+        .iter()
+        .fold(0u16, |acc, g| acc.saturating_add(g.width()))
+}
+
+fn glyph_is_blank(g: Glyph<'_>) -> bool {
+    match g {
+        Glyph::Orig { cell, .. } => cell.text.is_empty() || cell.text == " ",
+        Glyph::Fill(_) => true,
+    }
+}
+
+fn glyph_style(g: Glyph<'_>) -> Style {
+    match g {
+        Glyph::Orig { cell, .. } => cell.style,
+        Glyph::Fill(style) => style,
+    }
+}
+
+fn glyph_char(g: Glyph<'_>) -> Option<char> {
+    match g {
+        Glyph::Orig { cell, .. } => {
+            let mut chars = cell.text.chars();
+            let ch = chars.next()?;
+            chars.next().is_none().then_some(ch)
+        }
+        Glyph::Fill(_) => None,
+    }
+}
+
+fn row_is_blank(row: &[Glyph<'_>]) -> bool {
+    row.iter()
+        .all(|g| glyph_is_blank(*g) && glyph_style(*g).bg == Color::Default)
+}
+
+fn is_rule_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '─' | '━' | '═' | '╌' | '╍' | '┄' | '┅' | '┈' | '┉' | '⎯' | '▔' | '▁'
+    )
+}
+
+fn matching_right_corner(left: char) -> Option<char> {
+    match left {
+        '╭' => Some('╮'),
+        '╰' => Some('╯'),
+        '┌' => Some('┐'),
+        '└' => Some('┘'),
+        '├' => Some('┤'),
+        '╔' => Some('╗'),
+        '╚' => Some('╝'),
+        '╠' => Some('╣'),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use termada_proto::{CursorState, Size};
+
+    use super::*;
+
+    fn row_of(text: &str) -> Vec<Cell> {
+        text.chars()
+            .map(|c| Cell {
+                text: c.to_string(),
+                width: 1,
+                style: Style::default(),
+            })
+            .collect()
+    }
+
+    fn text_of(row: &[Glyph<'_>]) -> String {
+        let mut s = String::new();
+        for &g in row {
+            match g {
+                Glyph::Orig { cell, .. } => {
+                    if cell.text.is_empty() {
+                        s.push(' ');
+                    } else {
+                        s.push_str(&cell.text);
+                    }
+                }
+                Glyph::Fill(_) => s.push(' '),
+            }
+        }
+        s.trim_end().to_owned()
+    }
+
+    fn screen_of(lines: &[&str], wrapped: &[bool], cols: u16, cursor: (u16, u16)) -> PaneView {
+        let rows: Vec<Vec<Cell>> = lines.iter().map(|l| row_of(l)).collect();
+        PaneView {
+            size: Size {
+                cols,
+                rows: u16::try_from(rows.len()).unwrap(),
+            },
+            rows,
+            wrapped: wrapped.to_vec(),
+            cursor: Some(CursorState {
+                x: cursor.0,
+                y: cursor.1,
+                visible: true,
+                ..CursorState::default()
+            }),
+            ..PaneView::default()
+        }
+    }
+
+    #[test]
+    fn joins_soft_wrapped_lines_and_word_wraps_to_narrow_viewport() {
+        let s = screen_of(
+            &[
+                "The quick brown fox jumps over the lazy ",
+                "dog near the riverbank",
+            ],
+            &[true, false],
+            40,
+            (0, 0),
+        );
+        let r = layout(&s, Rect::new(0, 0, 20, 10));
+        let rendered: Vec<String> = r.rows.iter().map(|row| text_of(row)).collect();
+        assert_eq!(
+            rendered,
+            vec![
+                "The quick brown fox",
+                "jumps over the lazy",
+                "dog near the",
+                "riverbank",
+            ]
+        );
+    }
+
+    #[test]
+    fn collapses_rules_right_aligns_footer_and_anchors_cursor_above_keyboard() {
+        let mut lines = Vec::new();
+        for i in 0..20 {
+            lines.push(format!("line {i} from desktop session"));
+        }
+        lines.push("─".repeat(120));
+        lines.push("> testing".to_owned());
+        lines.push("─".repeat(120));
+        lines.push(format!("{:>120}", "auto · default · ready"));
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let s = screen_of(&refs, &vec![false; refs.len()], 120, (9, 21));
+
+        let r = layout(&s, Rect::new(0, 0, 40, 6));
+        let rendered: Vec<String> = r.rows.iter().map(|row| text_of(row)).collect();
+        assert_eq!(rendered.len(), 6);
+        assert_eq!(rendered[2], "─".repeat(40));
+        assert_eq!(rendered[3], "> testing");
+        assert_eq!(rendered[4], "─".repeat(40));
+        assert!(rendered[5].ends_with("auto · default · ready"));
+        assert_eq!(rendered[5].chars().count(), 40);
+        assert_eq!(r.cursor, Some((9, 3)));
+    }
+}

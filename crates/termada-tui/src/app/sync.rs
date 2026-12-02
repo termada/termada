@@ -36,7 +36,6 @@ impl App {
             .collect();
         for pane in gone {
             self.attached.remove(&pane);
-            self.view.attached_sizes.remove(&pane);
             self.send(&ClientMsg::Detach { pane });
         }
         for (pane, view) in shown {
@@ -46,7 +45,6 @@ impl App {
                 Some(_) => continue,
             }
             self.attached.insert(pane, view);
-            self.view.attached_sizes.insert(pane, view);
         }
     }
 
