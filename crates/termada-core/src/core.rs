@@ -145,8 +145,8 @@ pub struct Runtime {
     pub panes: Panes,
     /// The checkpoint worker.
     pub checkpoints: std::sync::mpsc::Sender<Job>,
-    /// Pull request URLs from hooks waiting for GitHub verification off-core.
-    pub pr_verify: mpsc::UnboundedSender<(PaneId, String)>,
+    /// Pull request verifications and branch discoveries waiting to run off-core.
+    pub(crate) pr_verify: mpsc::UnboundedSender<crate::pull_request::PrVerify>,
     /// Environments handed from ending programs to their replacements.
     pub carried: panes::Carried,
     /// Panes whose program Termada is ending to start another.
@@ -511,9 +511,11 @@ impl Core {
         self.last_report.insert(key.clone(), report.seq);
         self.heard.insert(report.pane, crate::now_ms());
         let pr_verify = match &report.body {
-            termada_proto::ReportBody::Pr { url } => {
-                termada_proto::TrackedPr::from_url(url, 0).map(|pr| (report.pane, pr.url))
-            }
+            termada_proto::ReportBody::Pr { url } => termada_proto::TrackedPr::from_url(url, 0)
+                .map(|pr| crate::pull_request::PrVerify::Url {
+                    pane: report.pane,
+                    url: pr.url,
+                }),
             _ => None,
         };
         let (known_tx, known) = std::sync::mpsc::channel();
@@ -557,8 +559,8 @@ impl Core {
                 Some(seq) => self.last_report.insert(key, seq),
                 None => self.last_report.remove(&key),
             };
-        } else if let Some((pane, url)) = pr_verify {
-            let _ = self.runtime.pr_verify.send((pane, url));
+        } else if let Some(verify) = pr_verify {
+            let _ = self.runtime.pr_verify.send(verify);
         }
         let ready = match (written.is_ok(), edits.try_recv()) {
             (true, Ok(Some(edits))) => self.watch_edits(edits, ack, answer),
@@ -581,6 +583,7 @@ impl Core {
     async fn after_commit(&mut self, written: &[EventEnvelope]) {
         self.resume_imported(written).await;
         self.checkpoint_turns(written).await;
+        self.discover_branch_prs(written).await;
         if written.iter().any(|env| may_deliver(&env.event)) {
             self.deliver().await;
         }
@@ -660,6 +663,31 @@ impl Core {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Queues off-core branch PR discovery when a turn ends or git reports a
+    /// non-main branch change.
+    async fn discover_branch_prs(&self, written: &[EventEnvelope]) {
+        let relevant = written.iter().any(|env| {
+            matches!(
+                env.event,
+                Event::TurnEnded { .. }
+                    | Event::PaneGit {
+                        branch: Some(_),
+                        ..
+                    }
+                    | Event::WorkspaceGit { git: Some(_), .. }
+            )
+        });
+        if !relevant {
+            return;
+        }
+        let Ok(model) = self.store.model().await else {
+            return;
+        };
+        for work in crate::pull_request::branch_discovery_for_events(&model, written) {
+            let _ = self.runtime.pr_verify.send(work);
         }
     }
 

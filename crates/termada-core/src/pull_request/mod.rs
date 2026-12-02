@@ -2,6 +2,10 @@
 //! user's own `gh`, in the repository's top folder. Runs programs and
 //! waits on them, so callers keep it off the core.
 
+mod watch;
+
+pub(crate) use watch::{BG_LIMIT, PrVerify, branch_discovery_for_events, spawn_refresher};
+
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -115,162 +119,104 @@ pub fn refresh_by_url(url: &str, gh: &OsStr, limit: Duration) -> Result<TrackedP
     Ok(TrackedPr::from_pull_request(&pr, termada_proto::now_ms()))
 }
 
-/// How often open tracked PRs are refreshed in the background.
-const REFRESH_EVERY: Duration = Duration::from_secs(45);
-/// How long one background `gh pr view <url>` call may take.
-pub(crate) const BG_LIMIT: Duration = Duration::from_secs(12);
-
-/// Verifies hook-reported PR URLs against GitHub before persisting them and
-/// keeps active tracked PRs up to date in the background. Settled PRs with
-/// no running checks are not re-polled, and unverified URLs that fail lookup
-/// are remembered in memory so they are never retried repeatedly.
-pub(crate) fn spawn_refresher(
-    store: crate::store::Store,
-    core: crate::core::CoreHandle,
-    mut verify_rx: tokio::sync::mpsc::UnboundedReceiver<(termada_proto::PaneId, String)>,
-) {
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(REFRESH_EVERY);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        // Consume the immediate first tick so startup stays quiet.
-        tick.tick().await;
-        let in_flight = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::<
-            String,
-        >::new()));
-        let failed = std::sync::Arc::new(std::sync::Mutex::new(
-            std::collections::HashSet::<String>::new(),
-        ));
-        let limit = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
-        loop {
-            tokio::select! {
-                Some((pane, url)) = verify_rx.recv() => {
-                    if failed
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .contains(&url)
-                    {
-                        continue;
-                    }
-                    let Ok(model) = store.model().await else { continue };
-                    let Some(session) = model.session_in(pane) else { continue };
-                    let already_verified = session
-                        .prs
-                        .iter()
-                        .any(|pr| pr.url == url && pr.state.is_some());
-                    refresh_url_bg(
-                        url,
-                        vec![pane],
-                        !already_verified,
-                        core.clone(),
-                        in_flight.clone(),
-                        failed.clone(),
-                        limit.clone(),
-                    );
-                }
-                _ = tick.tick() => {
-                    let Ok(model) = store.model().await else { continue };
-                    let now = termada_proto::now_ms();
-                    let stale_ms = i64::try_from(REFRESH_EVERY.as_millis()).unwrap_or(45_000);
-                    let mut by_url: std::collections::HashMap<
-                        String,
-                        (Vec<termada_proto::PaneId>, bool),
-                    > = std::collections::HashMap::new();
-                    let known_failed = failed
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .clone();
-                    for pane in model.panes.values() {
-                        if !matches!(pane.status, termada_proto::PaneStatus::Running { .. }) {
-                            continue;
-                        }
-                        let Some(session) = model.sessions.get(&pane.session) else {
-                            continue;
-                        };
-                        for pr in &session.prs {
-                            if now.saturating_sub(pr.updated_ms) < stale_ms {
-                                continue;
-                            }
-                            let should_poll = match pr.state.as_deref() {
-                                Some("OPEN") => true,
-                                Some(_) => pr.checks_pending > 0,
-                                None => !known_failed.contains(&pr.url),
-                            };
-                            if should_poll {
-                                let entry = by_url
-                                    .entry(pr.url.clone())
-                                    .or_insert_with(|| (Vec::new(), pr.state.is_none()));
-                                entry.0.push(pane.id);
-                                entry.1 &= pr.state.is_none();
-                            }
-                        }
-                    }
-                    for (url, (panes, record_failure)) in by_url {
-                        refresh_url_bg(
-                            url,
-                            panes,
-                            record_failure,
-                            core.clone(),
-                            in_flight.clone(),
-                            failed.clone(),
-                            limit.clone(),
-                        );
-                    }
-                }
+/// Discovers the pull request for `branch` (or the checked-out `HEAD` branch
+/// when `None`) in `dir`, skipping non-git folders, detached `HEAD`, default
+/// branches, and repositories with no git remote.
+pub fn discover_branch_pr(
+    dir: &Path,
+    branch: Option<&str>,
+    gh: &OsStr,
+    limit: Duration,
+) -> Result<Option<TrackedPr>, String> {
+    let Ok(top) = termada_review::git::repo_root(dir) else {
+        return Ok(None);
+    };
+    let head = match branch {
+        Some(name) if !name.is_empty() => name.to_owned(),
+        _ => match current_branch(&top) {
+            Some(name) => name,
+            None => return Ok(None),
+        },
+    };
+    if is_default_branch(&top, &head) {
+        return Ok(None);
+    }
+    if termada_review::git::remote_url(&top).is_none() {
+        return Ok(None);
+    }
+    let deadline = Instant::now() + limit;
+    let raw = match branch {
+        Some(name) => run(
+            &top,
+            gh,
+            &["pr", "view", name, "--json", TRACK_FIELDS],
+            deadline,
+            limit,
+        ),
+        None => run(
+            &top,
+            gh,
+            &["pr", "view", "--json", TRACK_FIELDS],
+            deadline,
+            limit,
+        ),
+    };
+    let raw = match raw {
+        Ok(raw) => raw,
+        Err(why) if why == NO_PULL_REQUEST => {
+            match fallback_branch_pr(&top, Some(&head), gh, deadline, limit) {
+                Some(num) => run(
+                    &top,
+                    gh,
+                    &["pr", "view", &num.to_string(), "--json", TRACK_FIELDS],
+                    deadline,
+                    limit,
+                )?,
+                None => return Ok(None),
             }
         }
-    });
+        Err(why) => return Err(why),
+    };
+    let view: View = parse(&raw)?;
+    let pr = assemble(view, Vec::new());
+    Ok(Some(TrackedPr::from_pull_request(
+        &pr,
+        termada_proto::now_ms(),
+    )))
 }
 
-fn refresh_url_bg(
-    url: String,
-    panes: Vec<termada_proto::PaneId>,
-    record_failure: bool,
-    core: crate::core::CoreHandle,
-    in_flight: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
-    failed: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
-    limit: std::sync::Arc<tokio::sync::Semaphore>,
-) {
-    {
-        let mut guard = in_flight
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !guard.insert(url.clone()) {
-            return;
-        }
+pub(super) fn current_branch(top: &Path) -> Option<String> {
+    git_stdout(top, &["symbolic-ref", "--short", "-q", "HEAD"])
+}
+
+pub(super) fn is_default_branch(top: &Path, head: &str) -> bool {
+    if let Some(origin_head) = git_stdout(
+        top,
+        &["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"],
+    ) {
+        let default = origin_head
+            .split_once('/')
+            .map_or(origin_head.as_str(), |(_, branch)| branch);
+        return head == default;
     }
-    tokio::spawn(async move {
-        let _permit = limit.acquire_owned().await.ok();
-        let query_url = url.clone();
-        let fetched = tokio::task::spawn_blocking(move || {
-            refresh_by_url(&query_url, OsStr::new("gh"), BG_LIMIT)
-        })
-        .await
-        .ok()
-        .and_then(Result::ok);
-        if let Some(updated) = fetched {
-            for pane in panes {
-                let _ = core
-                    .submit(
-                        termada_proto::CommandId::new(),
-                        termada_proto::Command::SessionReportPr {
-                            pane,
-                            pr: updated.clone(),
-                        },
-                    )
-                    .await
-                    .await;
-            }
-        } else if record_failure {
-            failed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(url.clone());
-        }
-        in_flight
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&url);
-    });
+    matches!(head, "main" | "master")
+}
+
+fn git_stdout(top: &Path, args: &[&str]) -> Option<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(top)
+        .args(termada_review::git::NO_REPO_PROGRAMS)
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+    (out.status.success() && !text.is_empty()).then_some(text)
 }
 
 /// Both `gh` calls, or the problem in words.
@@ -283,16 +229,18 @@ fn read(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Result<Pu
         limit,
     ) {
         Ok(raw) => raw,
-        Err(why) if why == NO_PULL_REQUEST => match fallback_branch_pr(top, gh, deadline, limit) {
-            Some(num) => run(
-                top,
-                gh,
-                &["pr", "view", &num.to_string(), "--json", VIEW_FIELDS],
-                deadline,
-                limit,
-            )?,
-            None => return Err(why),
-        },
+        Err(why) if why == NO_PULL_REQUEST => {
+            match fallback_branch_pr(top, None, gh, deadline, limit) {
+                Some(num) => run(
+                    top,
+                    gh,
+                    &["pr", "view", &num.to_string(), "--json", VIEW_FIELDS],
+                    deadline,
+                    limit,
+                )?,
+                None => return Err(why),
+            }
+        }
         Err(why) => return Err(why),
     };
     let view: View = parse(&view)?;
@@ -304,25 +252,24 @@ fn read(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Result<Pu
     Ok(assemble(view, inline))
 }
 
-/// Fallback when `gh pr view` finds no tracking PR for the checked-out branch
+/// Fallback when `gh pr view` finds no tracking PR for the branch
 /// (e.g. fork/upstream setups or unpushed tracking refs): looks up the newest
-/// PR whose head branch matches `HEAD`.
-fn fallback_branch_pr(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Option<u64> {
+/// PR whose head branch matches `branch` (or `HEAD` when `None`).
+fn fallback_branch_pr(
+    top: &Path,
+    branch: Option<&str>,
+    gh: &OsStr,
+    deadline: Instant,
+    limit: Duration,
+) -> Option<u64> {
     #[derive(Deserialize)]
     struct Item {
         number: u64,
     }
-    let branch = Command::new("git")
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .current_dir(top)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .filter(|b| !b.is_empty() && b != "HEAD")?;
+    let branch = match branch {
+        Some(name) if !name.is_empty() => name.to_owned(),
+        _ => current_branch(top)?,
+    };
     let out = run(
         top,
         gh,
@@ -875,5 +822,68 @@ mod tests {
             Some("gh did not answer in 0.2 s; press r to try again")
         );
         assert_eq!(reply.pr, None);
+    }
+
+    #[test]
+    fn branch_pr_discovery_checks_feature_branches_with_remotes_and_skips_main_or_local_repos() {
+        let s = Setup::new();
+        let must_not_run = s.script("echo 'gh should not be invoked' >&2; exit 99");
+        // Local-only repository (no remote): returns Ok(None) without calling `gh`.
+        assert_eq!(
+            discover_branch_pr(s.repo.path(), None, must_not_run.as_os_str(), LIMIT).unwrap(),
+            None
+        );
+
+        // Add a remote and an origin/main ref so `main` is recognised as the default branch.
+        let git = |args: &[&str]| {
+            let ok = Command::new("git")
+                .args(args)
+                .current_dir(s.repo.path())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "Me")
+                .env("GIT_AUTHOR_EMAIL", "me@example.com")
+                .env("GIT_COMMITTER_NAME", "Me")
+                .env("GIT_COMMITTER_EMAIL", "me@example.com")
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["remote", "add", "origin", "https://github.com/acme/app.git"]);
+        git(&["commit", "--allow-empty", "-m", "init"]);
+        git(&["branch", "main"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ]);
+
+        // On a feature branch with a remote: discovers the branch's PR through `gh`.
+        let found = discover_branch_pr(s.repo.path(), None, s.gh(VIEW, "[]").as_os_str(), LIMIT)
+            .unwrap()
+            .expect("expected PR on feature branch");
+        assert_eq!(found.number, 12);
+        assert_eq!(found.state.as_deref(), Some("OPEN"));
+        assert_eq!(found.head.as_deref(), Some("work"));
+
+        // On the default branch: returns Ok(None) without calling `gh`.
+        git(&["checkout", "-q", "main"]);
+        assert_eq!(
+            discover_branch_pr(s.repo.path(), None, must_not_run.as_os_str(), LIMIT).unwrap(),
+            None
+        );
+
+        // Named non-default branch discovery still finds `work` even while `main` is checked out.
+        let named = discover_branch_pr(
+            s.repo.path(),
+            Some("work"),
+            s.gh(VIEW, "[]").as_os_str(),
+            LIMIT,
+        )
+        .unwrap()
+        .expect("expected PR for named branch while on main");
+        assert_eq!(named.number, 12);
     }
 }
