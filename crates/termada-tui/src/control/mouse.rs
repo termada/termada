@@ -83,7 +83,27 @@ fn event(view: &mut ClientView, area: Rect, m: MouseInput) -> Vec<Effect> {
     if let Some(Overlay::Bell { cursor }) = view.overlay {
         return super::bell::mouse(view, area, cursor, at, m.kind);
     }
-    if let Some(Overlay::Card { pane, cursor, more }) = view.overlay.clone() {
+    if let Some(Overlay::Card {
+        pane,
+        cursor,
+        hover,
+        more,
+        settled_prs,
+    }) = view.overlay.clone()
+    {
+        if m.kind == MouseKind::Moved {
+            let next_hover = draw::card::hover_row(view, area, at);
+            if next_hover != hover {
+                view.overlay = Some(Overlay::Card {
+                    pane,
+                    cursor,
+                    hover: next_hover,
+                    more,
+                    settled_prs,
+                });
+            }
+            return Vec::new();
+        }
         if m.kind != MouseKind::Down(MouseButton::Left) {
             return Vec::new();
         }
@@ -92,12 +112,20 @@ fn event(view: &mut ClientView, area: Rect, m: MouseInput) -> Vec<Effect> {
                 view.overlay = Some(Overlay::Card {
                     pane,
                     cursor: place,
+                    hover,
                     more,
+                    settled_prs,
                 });
                 super::card::act_on(view, pane, act)
             }
             Some(None) => {
-                view.overlay = Some(Overlay::Card { pane, cursor, more });
+                view.overlay = Some(Overlay::Card {
+                    pane,
+                    cursor,
+                    hover,
+                    more,
+                    settled_prs,
+                });
                 Vec::new()
             }
             // A click off the card, the button's included, closes it.

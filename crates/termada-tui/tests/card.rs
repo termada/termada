@@ -137,7 +137,13 @@ fn answer(view: &mut ClientView, reply: PullRequestReply) {
 /// Moves the open card's cursor onto the row that does `act`.
 fn choose(view: &mut ClientView, act: &Act) {
     let pane = pane(view);
-    let at = termada_tui::draw::card::rows(view, pane, false)
+    let (more, settled_prs) = match view.overlay {
+        Some(Overlay::Card {
+            more, settled_prs, ..
+        }) => (more, settled_prs),
+        _ => (false, false),
+    };
+    let at = termada_tui::draw::card::rows(view, pane, more, settled_prs)
         .into_iter()
         .filter_map(|r| r.act)
         .position(|a| &a == act)
@@ -248,7 +254,7 @@ fn card_draws_the_branch_pull_request_and_next_step() {
         "Commit & push",
         "Pull request",
         "#12 Raise the store limit",
-        "✗ 1 of 4 checks failing · changes requested",
+        "Open · ✗ 1 of 4 checks failing · changes",
         "Send the feedback to the agent",
         "Running",
     ] {
@@ -377,29 +383,26 @@ fn card_lists_all_session_tracked_prs_with_live_state_and_opens_them() {
 }
 
 #[test]
-fn card_hides_unverified_prs_sorts_open_first_and_caps_older_merged() {
+fn card_hides_unverified_prs_sorts_open_first_and_collapses_settled_prs() {
     use termada_proto::TrackedPr;
 
     let mut view = view_at(200);
     let session = view.focused_session().unwrap().id;
     let ghost = TrackedPr::from_url("https://github.com/owner/repo/pull/123", NOW_MS).unwrap();
-    let make = |num: u64, state: &str, title: &str| {
+    let make = |repo: &str, num: u64, state: &str, title: &str, at: i64| {
         let mut pr =
-            TrackedPr::from_url(&format!("https://github.com/acme/api/pull/{num}"), NOW_MS)
-                .unwrap();
+            TrackedPr::from_url(&format!("https://github.com/{repo}/pull/{num}"), at).unwrap();
         pr.state = Some(state.into());
         pr.title = Some(title.into());
+        pr.checks_failed = 2;
         pr
     };
     view.model.sessions.get_mut(&session).unwrap().prs = vec![
         ghost,
-        make(1, "MERGED", "First merged"),
-        make(2, "MERGED", "Second merged"),
-        make(3, "MERGED", "Third merged"),
-        make(4, "MERGED", "Fourth merged"),
-        make(5, "MERGED", "Fifth merged"),
-        make(6, "MERGED", "Sixth merged"),
-        make(7, "OPEN", "Active work"),
+        make("acme/old", 11, "MERGED", "Older high number", NOW_MS - 600),
+        make("acme/old", 10, "MERGED", "Second older", NOW_MS - 500),
+        make("acme/new", 2, "MERGED", "Newest low number", NOW_MS - 100),
+        make("acme/api", 7, "OPEN", "Active work", NOW_MS),
     ];
 
     branch(&mut view, status());
@@ -415,41 +418,206 @@ fn card_hides_unverified_prs_sorts_open_first_and_caps_older_merged() {
         "Checking placeholder leaked:\n{got}"
     );
 
-    // Open PRs appear ahead of merged PRs, and merged PRs appear newest first.
-    let pos_open = got.find("#7 Active work").expect("missing open PR #7");
-    let pos_six = got.find("#6 Sixth merged").expect("missing merged PR #6");
-    let pos_two = got.find("#2 Second merged").expect("missing merged PR #2");
+    // While an open PR is active, multiple settled PRs start collapsed behind one toggle row.
+    assert!(got.contains("#7 Active work"), "missing open PR:\n{got}");
     assert!(
-        pos_open < pos_six && pos_six < pos_two,
-        "wrong order:\n{got}"
+        got.contains("▸  3 past pull requests"),
+        "missing past PRs toggle:\n{got}"
+    );
+    assert!(
+        !got.contains("#11 Older high number"),
+        "settled PRs should start collapsed:\n{got}"
     );
 
-    // Older merged PRs beyond the recent cap collapse into one summary row.
+    // Expanding shows settled PRs newest-activity-first across repos, without stale check counts.
+    choose(&mut view, &Act::ToggleSettledPrs);
+    assert!(press(&mut view, KeyCode::Enter).is_empty());
+    let expanded = render(&view, 200, 40);
     assert!(
-        !got.contains("#1 First merged"),
-        "oldest merged PR not capped:\n{got}"
+        expanded.contains("▾  Hide past pull requests"),
+        "missing hide toggle:\n{expanded}"
     );
+    let pos_open = expanded.find("#7 Active work").expect("missing #7");
+    let pos_new = expanded.find("#2 Newest low number").expect("missing #2");
+    let pos_old = expanded.find("#11 Older high number").expect("missing #11");
     assert!(
-        got.contains("+ 1 older pull request"),
-        "missing older-PR summary:\n{got}"
+        pos_open < pos_new && pos_new < pos_old,
+        "expected newest activity first across repos:\n{expanded}"
+    );
+    // Settled PRs render compactly without red failing check noise (only the open PR has checks).
+    assert_eq!(
+        expanded.matches("failing").count(),
+        1,
+        "merged PRs should not show failing checks:\n{expanded}"
     );
 
-    // Same ordering, filtering, and cap hold at phone width (46 columns).
+    // Same ordering and collapse toggle work cleanly at phone width (46 columns).
     let narrow = render(&view, 46, 40);
-    assert!(!narrow.contains("#123"), "unverified PR leaked:\n{narrow}");
-    assert!(!narrow.contains("Checking"), "Checking leaked:\n{narrow}");
-    let narrow_open = narrow
-        .find("#7 Active work")
-        .expect("missing #7 at 46 cols");
-    let narrow_six = narrow
-        .find("#6 Sixth merged")
-        .expect("missing #6 at 46 cols");
     assert!(
-        narrow_open < narrow_six,
-        "wrong order at 46 cols:\n{narrow}"
+        narrow.contains("#7 Active work"),
+        "missing #7 at 46 cols:\n{narrow}"
     );
     assert!(
-        narrow.contains("+ 1 older pull request"),
-        "missing summary at 46 cols:\n{narrow}"
+        narrow.contains("#2 Newest"),
+        "missing #2 at 46 cols:\n{narrow}"
+    );
+    assert!(
+        narrow.contains("Hide past"),
+        "missing hide toggle at 46 cols:\n{narrow}"
+    );
+
+    // Collapsing again hides settled PRs cleanly.
+    choose(&mut view, &Act::ToggleSettledPrs);
+    assert!(press(&mut view, KeyCode::Enter).is_empty());
+    let collapsed = render(&view, 200, 40);
+    assert!(collapsed.contains("▸  3 past pull requests"), "{collapsed}");
+    assert!(!collapsed.contains("#2 Newest low number"), "{collapsed}");
+}
+
+#[test]
+fn card_shows_two_recent_merged_prs_and_collapses_older_when_none_are_open() {
+    use termada_proto::TrackedPr;
+
+    let mut view = view_at(200);
+    let session = view.focused_session().unwrap().id;
+    let make = |num: u64, title: &str, at: i64| {
+        let mut pr =
+            TrackedPr::from_url(&format!("https://github.com/acme/api/pull/{num}"), at).unwrap();
+        pr.state = Some("MERGED".into());
+        pr.title = Some(title.into());
+        pr.checks_failed = 2;
+        pr
+    };
+    view.model.sessions.get_mut(&session).unwrap().prs = vec![
+        make(1, "First merged", NOW_MS - 400),
+        make(2, "Second merged", NOW_MS - 300),
+        make(3, "Third merged", NOW_MS - 200),
+        make(4, "Fourth merged", NOW_MS - 100),
+    ];
+
+    let mut clean = status();
+    clean.branch = Some("main".into());
+    clean.upstream = Some("origin/main".into());
+    clean.changed = 0;
+    clean.on_base = true;
+    clean.past_base = 0;
+    branch(&mut view, clean);
+    answer(&mut view, PullRequestReply::default());
+    let pane = pane(&view);
+    control::toggle_card(&mut view, pane);
+    let got = render(&view, 200, 40);
+
+    // Clean branch shows one concise status line rather than repeating "Up to date".
+    assert!(
+        got.contains("✓  Clean, up to date with origin/main"),
+        "{got}"
+    );
+    assert_eq!(
+        got.matches("up to date").count() + got.matches("Up to date").count(),
+        1,
+        "{got}"
+    );
+
+    // Two newest merged PRs are shown as single lines, and the rest collapse.
+    assert!(got.contains("#4 Fourth merged"), "{got}");
+    assert!(got.contains("#3 Third merged"), "{got}");
+    assert!(!got.contains("#2 Second merged"), "{got}");
+    assert!(got.contains("▸  2 older pull requests"), "{got}");
+    assert!(
+        !got.contains("failing"),
+        "merged PRs should not show failing checks:\n{got}"
+    );
+}
+
+#[test]
+fn hovering_a_pr_row_shows_ci_details_in_side_popover_on_desktop_only() {
+    use termada_proto::{MouseInput, MouseKind, TrackedPr};
+
+    let mut view = view_at(200);
+    let session = view.focused_session().unwrap().id;
+    let mut merged =
+        TrackedPr::from_url("https://github.com/acme/web/pull/88", NOW_MS - 100).unwrap();
+    merged.title = Some("Ship login modal".into());
+    merged.state = Some("MERGED".into());
+    merged.checks_passed = 1;
+    merged.checks_pending = 1;
+    merged.checks = vec![
+        check("Lint", PrCheckState::Passed),
+        check("Test (Linux)", PrCheckState::Pending),
+    ];
+    merged.head = Some("feat/login".into());
+    view.model.sessions.get_mut(&session).unwrap().prs = vec![merged];
+    card_with(&mut view, pr());
+
+    // Initially cursor is on `Commit & push`: no side popover yet.
+    let initial = render(&view, 200, 40);
+    assert!(
+        !initial.contains("deploy"),
+        "unexpected popover:\n{initial}"
+    );
+
+    // Hover the open branch PR's checks line: side popover lists individual checks (failures first).
+    let pane = pane(&view);
+    let layout = termada_tui::draw::card::layout(&view, AREA, pane, 0, false, false);
+    let checks_line = layout
+        .lines
+        .iter()
+        .find(|l| {
+            l.row
+                .spans
+                .iter()
+                .any(|(t, _)| t.contains("checks failing"))
+        })
+        .expect("missing checks row");
+    control::mouse(
+        &mut view,
+        AREA,
+        MouseInput {
+            kind: MouseKind::Moved,
+            col: checks_line.rect.x + 1,
+            row: checks_line.rect.y,
+            mods: Default::default(),
+        },
+    );
+    let hovered = render(&view, 200, 40);
+    for want in ["✗ test", "● deploy", "✓ lint", "· docs"] {
+        assert!(hovered.contains(want), "missing {want:?} in:\n{hovered}");
+    }
+    let pos_fail = hovered.find("✗ test").unwrap();
+    let pos_pass = hovered.find("✓ lint").unwrap();
+    assert!(
+        pos_fail < pos_pass,
+        "expected failed checks first:\n{hovered}"
+    );
+
+    // Hover the merged tracked PR: side popover shows repo slug, branch, and check summary.
+    let merged_line = layout
+        .lines
+        .iter()
+        .find(|l| l.row.spans.iter().any(|(t, _)| t.contains("#88")))
+        .expect("missing #88 row");
+    control::mouse(
+        &mut view,
+        AREA,
+        MouseInput {
+            kind: MouseKind::Moved,
+            col: merged_line.rect.x + 1,
+            row: merged_line.rect.y,
+            mods: Default::default(),
+        },
+    );
+    let merged_hover = render(&view, 200, 40);
+    for want in ["acme/web", "feat/login", "● Test (Linux)", "✓ Lint"] {
+        assert!(
+            merged_hover.contains(want),
+            "missing {want:?} in:\n{merged_hover}"
+        );
+    }
+
+    // At 46-column phone width the side popover never draws over the card.
+    let narrow = render(&view, 46, 40);
+    assert!(
+        !narrow.contains("acme/web"),
+        "popover should not render on phone width:\n{narrow}"
     );
 }

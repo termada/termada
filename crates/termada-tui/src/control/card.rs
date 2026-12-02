@@ -200,7 +200,7 @@ pub fn toggle(view: &mut ClientView, pane: PaneId) {
     }
     refresh(view, pane);
     // Enter runs the next git step at once.
-    let cursor = rows(view, pane, false)
+    let cursor = rows(view, pane, false, false)
         .into_iter()
         .filter_map(|r| r.act)
         .position(|act| matches!(act, Act::Git(_)))
@@ -208,22 +208,37 @@ pub fn toggle(view: &mut ClientView, pane: PaneId) {
     view.overlay = Some(Overlay::Card {
         pane,
         cursor,
+        hover: None,
         more: false,
+        settled_prs: false,
     });
 }
 
 /// A key while the card is open.
 pub(super) fn key(view: &mut ClientView, key: &KeyInput) -> Vec<Effect> {
-    let Some(Overlay::Card { pane, cursor, more }) = view.overlay.clone() else {
+    let Some(Overlay::Card {
+        pane,
+        cursor,
+        more,
+        settled_prs,
+        ..
+    }) = view.overlay.clone()
+    else {
         return Vec::new();
     };
-    let acts: Vec<Act> = rows(view, pane, more)
+    let acts: Vec<Act> = rows(view, pane, more, settled_prs)
         .into_iter()
         .filter_map(|r| r.act)
         .collect();
     let last = acts.len().saturating_sub(1);
     let set = |view: &mut ClientView, cursor: usize| {
-        view.overlay = Some(Overlay::Card { pane, cursor, more });
+        view.overlay = Some(Overlay::Card {
+            pane,
+            cursor,
+            hover: None,
+            more,
+            settled_prs,
+        });
     };
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') => view.overlay = None,
@@ -247,11 +262,52 @@ pub fn act_on(view: &mut ClientView, pane: PaneId, act: Act) -> Vec<Effect> {
     let facts = view.facts.get(&pane).cloned().unwrap_or_default();
     match act {
         Act::More => {
-            if let Some(Overlay::Card { more, cursor, .. }) = view.overlay.clone() {
+            if let Some(Overlay::Card {
+                more,
+                cursor,
+                settled_prs,
+                ..
+            }) = view.overlay.clone()
+            {
+                let more = !more;
+                let max = rows(view, pane, more, settled_prs)
+                    .into_iter()
+                    .filter(|r| r.act.is_some())
+                    .count()
+                    .saturating_sub(1);
                 view.overlay = Some(Overlay::Card {
                     pane,
-                    cursor,
-                    more: !more,
+                    cursor: cursor.min(max),
+                    hover: None,
+                    more,
+                    settled_prs,
+                });
+            }
+            Vec::new()
+        }
+        Act::ToggleSettledPrs => {
+            if let Some(Overlay::Card {
+                more,
+                cursor,
+                settled_prs,
+                ..
+            }) = view.overlay.clone()
+            {
+                let settled_prs = !settled_prs;
+                let acts: Vec<Act> = rows(view, pane, more, settled_prs)
+                    .into_iter()
+                    .filter_map(|r| r.act)
+                    .collect();
+                let next_cursor = acts
+                    .iter()
+                    .position(|a| matches!(a, Act::ToggleSettledPrs))
+                    .unwrap_or_else(|| cursor.min(acts.len().saturating_sub(1)));
+                view.overlay = Some(Overlay::Card {
+                    pane,
+                    cursor: next_cursor,
+                    hover: None,
+                    more,
+                    settled_prs,
                 });
             }
             Vec::new()

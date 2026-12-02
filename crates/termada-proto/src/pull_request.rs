@@ -134,6 +134,9 @@ pub struct TrackedPr {
     /// Number of pending/running checks.
     #[serde(default)]
     pub checks_pending: u16,
+    /// Individual CI checks reported by GitHub, when available.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<PrCheck>,
     /// Head branch name, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
@@ -185,6 +188,7 @@ impl TrackedPr {
             checks_passed: 0,
             checks_failed: 0,
             checks_pending: 0,
+            checks: Vec::new(),
             head: None,
             updated_ms: now_ms,
         })
@@ -219,6 +223,7 @@ impl TrackedPr {
             checks_passed: passed,
             checks_failed: failed,
             checks_pending: pending,
+            checks: pr.checks.clone(),
             head: Some(pr.head.clone()),
             updated_ms: now_ms,
         }
@@ -243,6 +248,7 @@ impl TrackedPr {
             self.checks_passed = newer.checks_passed;
             self.checks_failed = newer.checks_failed;
             self.checks_pending = newer.checks_pending;
+            self.checks.clone_from(&newer.checks);
         }
         if newer.head.is_some() {
             self.head.clone_from(&newer.head);
