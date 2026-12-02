@@ -539,7 +539,12 @@ fn hovering_a_pr_row_shows_ci_details_in_side_popover_on_desktop_only() {
         TrackedPr::from_url("https://github.com/acme/web/pull/88", NOW_MS - 100).unwrap();
     merged.title = Some("Ship login modal".into());
     merged.state = Some("MERGED".into());
-    merged.checks_passed = 2;
+    merged.checks_passed = 1;
+    merged.checks_pending = 1;
+    merged.checks = vec![
+        check("Lint", PrCheckState::Passed),
+        check("Test (Linux)", PrCheckState::Pending),
+    ];
     merged.head = Some("feat/login".into());
     view.model.sessions.get_mut(&session).unwrap().prs = vec![merged];
     card_with(&mut view, pr());
@@ -602,7 +607,7 @@ fn hovering_a_pr_row_shows_ci_details_in_side_popover_on_desktop_only() {
         },
     );
     let merged_hover = render(&view, 200, 40);
-    for want in ["acme/web", "feat/login", "✓ 2 checks passed"] {
+    for want in ["acme/web", "feat/login", "● Test (Linux)", "✓ Lint"] {
         assert!(
             merged_hover.contains(want),
             "missing {want:?} in:\n{merged_hover}"

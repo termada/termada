@@ -6,7 +6,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::widgets::{Clear, Widget};
-use termada_proto::{PaneId, PrCheckState, PullRequest, TrackedPr};
+use termada_proto::{PaneId, PrCheck, PrCheckState, PullRequest, TrackedPr};
 
 use super::{Icon, Layout, PrDetail, Row, Tone, count_usize, facts};
 use crate::draw::{fill, popup, put, truncate};
@@ -165,30 +165,7 @@ fn branch_rows(view: &ClientView, pr: &PullRequest) -> Vec<Row> {
     if pr.checks.is_empty() {
         rows.push(Row::text(vec![("No CI checks".into(), Tone::Dim)]));
     } else {
-        // Order failures and running checks ahead of passing and skipped checks.
-        let mut ordered: Vec<_> = pr.checks.iter().collect();
-        ordered.sort_by_key(|c| match c.state {
-            PrCheckState::Failed => 0,
-            PrCheckState::Pending => 1,
-            PrCheckState::Passed => 2,
-            PrCheckState::Skipped => 3,
-        });
-        for check in ordered.iter().take(MAX_CHECKS_SHOWN) {
-            let (glyph, tone) = match check.state {
-                PrCheckState::Failed => ("✗ ", Tone::Bad),
-                PrCheckState::Pending => ("● ", Tone::Warn),
-                PrCheckState::Passed => ("✓ ", Tone::Good),
-                PrCheckState::Skipped => ("· ", Tone::Dim),
-            };
-            rows.push(Row::text(vec![
-                (glyph.into(), tone),
-                (check.name.clone(), Tone::Text),
-            ]));
-        }
-        let extra = ordered.len().saturating_sub(MAX_CHECKS_SHOWN);
-        if extra > 0 {
-            rows.push(Row::text(vec![(format!("+ {extra} more"), Tone::Dim)]));
-        }
+        append_checks(&mut rows, &pr.checks);
     }
     let mut meta = Vec::new();
     match pr.review.as_deref() {
@@ -216,6 +193,33 @@ fn branch_rows(view: &ClientView, pr: &PullRequest) -> Vec<Row> {
     rows
 }
 
+fn append_checks(rows: &mut Vec<Row>, checks: &[PrCheck]) {
+    // Order failures and running checks ahead of passing and skipped checks.
+    let mut ordered: Vec<_> = checks.iter().collect();
+    ordered.sort_by_key(|c| match c.state {
+        PrCheckState::Failed => 0,
+        PrCheckState::Pending => 1,
+        PrCheckState::Passed => 2,
+        PrCheckState::Skipped => 3,
+    });
+    for check in ordered.iter().take(MAX_CHECKS_SHOWN) {
+        let (glyph, tone) = match check.state {
+            PrCheckState::Failed => ("✗ ", Tone::Bad),
+            PrCheckState::Pending => ("● ", Tone::Warn),
+            PrCheckState::Passed => ("✓ ", Tone::Good),
+            PrCheckState::Skipped => ("· ", Tone::Dim),
+        };
+        rows.push(Row::text(vec![
+            (glyph.into(), tone),
+            (check.name.clone(), Tone::Text),
+        ]));
+    }
+    let extra = ordered.len().saturating_sub(MAX_CHECKS_SHOWN);
+    if extra > 0 {
+        rows.push(Row::text(vec![(format!("+ {extra} more"), Tone::Dim)]));
+    }
+}
+
 fn tracked_rows(view: &ClientView, pr: &TrackedPr) -> Vec<Row> {
     let (badge, badge_tone) = state_badge(pr.state.as_deref().unwrap_or(""), pr.draft);
     let mut header = vec![(format!("#{}", pr.number), Tone::Bold)];
@@ -237,6 +241,27 @@ fn tracked_rows(view: &ClientView, pr: &TrackedPr) -> Vec<Row> {
         divider: true,
         ..Row::default()
     });
+    if !pr.checks.is_empty() {
+        append_checks(&mut rows, &pr.checks);
+        match pr.review.as_deref() {
+            Some("APPROVED") => {
+                rows.push(Row {
+                    divider: true,
+                    ..Row::default()
+                });
+                rows.push(Row::text(vec![("Approved".into(), Tone::Good)]));
+            }
+            Some("CHANGES_REQUESTED") => {
+                rows.push(Row {
+                    divider: true,
+                    ..Row::default()
+                });
+                rows.push(Row::text(vec![("Changes requested".into(), Tone::Warn)]));
+            }
+            _ => {}
+        }
+        return rows;
+    }
     let total = usize::from(pr.checks_passed)
         + usize::from(pr.checks_failed)
         + usize::from(pr.checks_pending);
