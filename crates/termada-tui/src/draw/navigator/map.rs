@@ -45,12 +45,11 @@ pub(super) fn last_first(heights: &[u16], range: &Range<usize>, height: u16) -> 
     first.max(range.start)
 }
 
-/// Where a list starts: `scrolled` rows down when scrolled by hand,
-/// unless that hides the cursor; else where `anchor` shows.
+/// Where a list starts: `scrolled` rows down when scrolled by hand or
+/// opened onto a heading; else where `anchor` shows.
 pub(super) struct Start {
     pub(super) anchor: Option<usize>,
     pub(super) scrolled: Option<usize>,
-    pub(super) cursor: Option<usize>,
 }
 
 /// The rows of `range` from the top of a `height`-line list at `top`,
@@ -63,16 +62,9 @@ pub(super) fn region(
 ) -> (Vec<(u16, Line)>, Body) {
     let lines_of = |r: Range<usize>| -> u16 { heights[r].iter().sum() };
     let last = last_first(heights, range, height);
-    let shows = |first: usize, row: usize| row >= first && lines_of(first..row + 1) <= height;
     let first = start
         .scrolled
         .map(|s| range.start.saturating_add(s).min(last))
-        .filter(|f| {
-            start
-                .cursor
-                .filter(|c| range.contains(c))
-                .is_none_or(|c| shows(*f, c))
-        })
         .unwrap_or_else(|| scroll(heights, range, start.anchor, height));
     let body = Body {
         top,
@@ -121,7 +113,6 @@ pub(super) fn region_under_heading(
     let below = Start {
         anchor: start.anchor,
         scrolled: start.scrolled.or(Some(plain.1.first)),
-        cursor: start.cursor,
     };
     let (mut lines, body) = region(heights, range, &below, (top + 1, height - 1));
     let Some(heading) = heading_above(range.start + body.first) else {
@@ -178,7 +169,6 @@ pub fn lines(view: &ClientView, area: Rect) -> NavLayout {
     let start = |range: &Range<usize>, which: usize| Start {
         anchor: anchor(range),
         scrolled: view.nav.list_top[which],
-        cursor,
     };
     if spaces.is_empty() {
         // No workspaces to list: one list under the agents heading.
@@ -249,11 +239,10 @@ pub fn row_at(view: &ClientView, area: Rect, y: u16) -> Option<usize> {
 pub fn scroll_by(view: &ClientView, area: Rect, y: u16, by: i32) -> Option<(usize, usize)> {
     let line = y.checked_sub(area.y)?;
     let layout = lines(view, area);
-    let (which, body) = layout
-        .bodies
-        .iter()
-        .enumerate()
-        .find(|(_, b)| (b.top..b.top + b.height).contains(&line))?;
+    let (which, body) = layout.bodies.iter().enumerate().find(|(_, b)| {
+        let top = b.top.saturating_sub(u16::from(b.offset > 0));
+        (top..b.top + b.height).contains(&line)
+    })?;
     let by = isize::try_from(by).unwrap_or(0);
     Some((
         which,

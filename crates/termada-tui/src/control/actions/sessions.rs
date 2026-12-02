@@ -142,6 +142,7 @@ pub(in crate::control) fn run(view: &mut ClientView, area: Rect, action: Action)
                 view.show_sidebar(true);
             }
             view.nav.cursor = nav_draw::highlight(view, &navigator::nav_rows(view)).unwrap_or(0);
+            view.nav.list_top = [None; 2];
             view.nav.scroll = 0;
             view.overlay = Some(Overlay::Navigator);
         }
