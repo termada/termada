@@ -299,9 +299,7 @@ pub(in crate::control) fn open_scope(
     pane: PaneId,
     scope: DiffScope,
 ) -> Vec<Effect> {
-    let mut effects = open(view, pane, scope);
-    effects.extend(set_tab(view, PanelTab::Diff));
-    effects
+    open(view, pane, scope)
 }
 
 /// `Esc` with nothing else to undo: a narrow panel closes, a wide one
