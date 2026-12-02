@@ -29,7 +29,8 @@ doctor prints your folders.
    where a behaviour needs one to stay put, such as a bug fix that could
    quietly come back: one test of that behaviour, named for what it does,
    that fails before the fix. Not one per function, and no comments telling
-   the bug's story; that belongs in the pull request.
+   the bug's story; that belongs in the pull request. Prefer direct behavioral
+   assertions over full-screen golden `.txt` snapshots.
 4. Run the checks CI runs:
 
    ```sh
