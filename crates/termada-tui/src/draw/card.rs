@@ -72,6 +72,8 @@ impl Tone {
 pub enum Act {
     /// Shows or hides the other git steps.
     More,
+    /// Expands or collapses older merged/closed pull requests.
+    ToggleSettledPrs,
     /// Opens the pull request's page.
     OpenPr,
     /// Opens a tracked pull request's page by URL.
@@ -324,14 +326,19 @@ pub fn on_button(view: &ClientView, screen: Rect, at: Position) -> bool {
         .is_some_and(|b| b.contains(at))
 }
 
-/// The card's rows for `pane`, with the other git steps when `more`.
-pub fn rows(view: &ClientView, pane: PaneId, more: bool) -> Vec<Row> {
+/// The card's rows for `pane`, with the other git steps when `more` and
+/// collapsed settled pull requests when `settled_prs`.
+pub fn rows(view: &ClientView, pane: PaneId, more: bool, settled_prs: bool) -> Vec<Row> {
     let f = facts(view, pane);
+    let has_tracked_prs = view
+        .model
+        .session_in(pane)
+        .is_some_and(|s| s.prs.iter().any(|pr| pr.state.is_some()));
     let mut rows = vec![Row::default()];
     rows.extend(changes(view, &f, more));
-    if f.status().is_some_and(|s| s.has_remote) {
+    if f.status().is_some_and(|s| s.has_remote) || has_tracked_prs {
         rows.extend(divider());
-        rows.extend(pull_request(view, pane, &f));
+        rows.extend(pull_request(view, pane, &f, settled_prs));
     }
     rows.extend(divider());
     rows.extend(running(view, &f));
@@ -367,21 +374,31 @@ fn changes(view: &ClientView, f: &ChatFacts, more: bool) -> Vec<Row> {
         (format!("{}  ", Icon::Branch.get(view)), Tone::Dim),
         (branch.to_owned(), Tone::Text),
     ]));
-    rows.push(Row::text(vec![(done_words(s), Tone::Dim)]));
     let pr_open = f.pr_open();
     let gh = f.gh_ready();
     let step = next_step(s, pr_open, gh);
-    rows.push(match step {
-        Step::Run(action) => Row::item(
-            step_icon(action).get(view),
-            action.label().to_owned(),
-            Tone::Link,
-            None,
-            Act::Git(action),
-        ),
-        Step::Idle(why) => Row::text(vec![(format!("✓  {why}"), Tone::Good)]),
-        Step::Stuck(why) => Row::text(vec![(format!("!  {why}"), Tone::Warn)]),
-    });
+    match step {
+        Step::Idle(_) => {
+            rows.push(Row::text(vec![(
+                format!("✓  {}", done_words(s)),
+                Tone::Good,
+            )]));
+        }
+        Step::Run(action) => {
+            rows.push(Row::text(vec![(done_words(s), Tone::Dim)]));
+            rows.push(Row::item(
+                step_icon(action).get(view),
+                action.label().to_owned(),
+                Tone::Link,
+                None,
+                Act::Git(action),
+            ));
+        }
+        Step::Stuck(why) => {
+            rows.push(Row::text(vec![(done_words(s), Tone::Dim)]));
+            rows.push(Row::text(vec![(format!("!  {why}"), Tone::Warn)]));
+        }
+    }
     let others = other_steps(s, pr_open, gh, step);
     if !others.is_empty() {
         let words = if more {
@@ -431,14 +448,14 @@ fn opens_pr(f: &ChatFacts) -> Option<GitAction> {
         })
 }
 
-/// Maximum settled (merged or closed) session PRs shown before collapsing older
-/// ones into a single summary line. Open and draft PRs are never capped.
-const MAX_SETTLED_PRS: usize = 5;
+/// Recent settled (merged or closed) pull requests shown by default when no
+/// open pull request is active.
+const RECENT_SETTLED_PRS: usize = 2;
 
 /// The Pull request(s) section: the branch's PR plus every verified PR tracked
 /// on the session (across worktrees, switched branches, or multiple PRs), or a
 /// way to open one, or why there is none.
-fn pull_request(view: &ClientView, pane: PaneId, f: &ChatFacts) -> Vec<Row> {
+fn pull_request(view: &ClientView, pane: PaneId, f: &ChatFacts, settled_prs: bool) -> Vec<Row> {
     let create = opens_pr(f);
     let tracked = view
         .model
@@ -460,14 +477,13 @@ fn pull_request(view: &ClientView, pane: PaneId, f: &ChatFacts) -> Vec<Row> {
         }
     }
     let newest_first = |a: &&termada_proto::TrackedPr, b: &&termada_proto::TrackedPr| {
-        b.number
-            .cmp(&a.number)
-            .then_with(|| b.updated_ms.cmp(&a.updated_ms))
+        b.updated_ms
+            .cmp(&a.updated_ms)
+            .then_with(|| b.number.cmp(&a.number))
     };
     open_extra.sort_by(newest_first);
     settled_extra.sort_by(newest_first);
-    let hidden_settled = settled_extra.len().saturating_sub(MAX_SETTLED_PRS);
-    let shown_settled = &settled_extra[..settled_extra.len().min(MAX_SETTLED_PRS)];
+    let has_open = f.pr().is_some_and(|pr| pr.state == "OPEN") || !open_extra.is_empty();
     let total_prs = usize::from(f.pr().is_some()) + open_extra.len() + settled_extra.len();
     let heading = if total_prs > 1 {
         "Pull requests"
@@ -482,19 +498,44 @@ fn pull_request(view: &ClientView, pane: PaneId, f: &ChatFacts) -> Vec<Row> {
         if f.pr().is_some() {
             rows.extend(pr_rows(view, pane, f));
         }
-        for pr in open_extra.into_iter().chain(shown_settled.iter().copied()) {
+        for pr in open_extra {
             rows.extend(tracked_pr_rows(view, pr));
         }
-        if hidden_settled > 0 {
-            let noun = if hidden_settled == 1 {
-                "pull request"
+        // Never replace a single settled PR with a one-line toggle.
+        let default_shown = if settled_extra.len() <= 1 {
+            settled_extra.len()
+        } else if has_open {
+            0
+        } else {
+            RECENT_SETTLED_PRS.min(settled_extra.len())
+        };
+        let collapsible = settled_extra.len() > default_shown;
+        let visible = if settled_prs || !collapsible {
+            settled_extra.as_slice()
+        } else {
+            &settled_extra[..default_shown]
+        };
+        for pr in visible {
+            rows.extend(tracked_pr_rows(view, pr));
+        }
+        if collapsible {
+            let hidden = settled_extra.len() - default_shown;
+            let kind = if has_open { "past" } else { "older" };
+            let label = if settled_prs {
+                format!("▾  Hide {kind} pull requests")
             } else {
-                "pull requests"
+                let noun = if hidden == 1 {
+                    "pull request"
+                } else {
+                    "pull requests"
+                };
+                format!("▸  {hidden} {kind} {noun}")
             };
-            rows.push(Row::text(vec![(
-                format!("+ {hidden_settled} older {noun}"),
-                Tone::Dim,
-            )]));
+            rows.push(Row::acting(
+                vec![(label, Tone::Dim)],
+                None,
+                Act::ToggleSettledPrs,
+            ));
         }
     } else {
         match (&f.pull_request.reply, create) {
@@ -509,8 +550,9 @@ fn pull_request(view: &ClientView, pane: PaneId, f: &ChatFacts) -> Vec<Row> {
     rows
 }
 
-/// Rows for one session-tracked pull request: clickable `#N title ↗` plus its
-/// live state, check summary, and review decision.
+/// Rows for one session-tracked pull request: full live state, check summary,
+/// and review decision for open/draft PRs; a compact single line for settled
+/// (merged/closed) PRs without stale check counts.
 fn tracked_pr_rows(view: &ClientView, pr: &termada_proto::TrackedPr) -> Vec<Row> {
     let label = pr
         .title
@@ -524,6 +566,23 @@ fn tracked_pr_rows(view: &ClientView, pr: &termada_proto::TrackedPr) -> Vec<Row>
                 pr.repo.clone()
             }
         });
+    let state = pr.state.as_deref();
+    if matches!(state, Some("MERGED" | "CLOSED")) {
+        let right = if state == Some("MERGED") {
+            ("Merged ↗", Tone::Merged)
+        } else {
+            ("Closed ↗", Tone::Dim)
+        };
+        return vec![Row::acting(
+            vec![
+                (format!("{}  ", Icon::PullRequest.get(view)), Tone::Dim),
+                (format!("#{} ", pr.number), Tone::Bold),
+                (label, Tone::Text),
+            ],
+            Some(right),
+            Act::OpenUrl(pr.url.clone()),
+        )];
+    }
     let mut rows = vec![Row::acting(
         vec![
             (format!("{}  ", Icon::PullRequest.get(view)), Tone::Dim),
@@ -534,9 +593,7 @@ fn tracked_pr_rows(view: &ClientView, pr: &termada_proto::TrackedPr) -> Vec<Row>
         Act::OpenUrl(pr.url.clone()),
     )];
     let mut line = Vec::new();
-    match pr.state.as_deref() {
-        Some("MERGED") => line.push(("Merged".into(), Tone::Merged)),
-        Some("CLOSED") => line.push(("Closed".into(), Tone::Dim)),
+    match state {
         Some(_) if pr.draft => line.push(("Draft".into(), Tone::Dim)),
         Some("OPEN") => line.push(("Open".into(), Tone::Good)),
         Some(other) => line.push((other.to_owned(), Tone::Dim)),
@@ -655,6 +712,22 @@ fn pr_rows(view: &ClientView, pane: PaneId, f: &ChatFacts) -> Vec<Row> {
         }
         return rows;
     };
+    if matches!(pr.state.as_str(), "MERGED" | "CLOSED") {
+        let right = if pr.state == "MERGED" {
+            ("Merged ↗", Tone::Merged)
+        } else {
+            ("Closed ↗", Tone::Dim)
+        };
+        return vec![Row::acting(
+            vec![
+                (format!("{}  ", Icon::PullRequest.get(view)), Tone::Dim),
+                (format!("#{} ", pr.number), Tone::Bold),
+                (pr.title.clone(), Tone::Text),
+            ],
+            Some(right),
+            Act::OpenPr,
+        )];
+    }
     let mut rows = vec![Row::acting(
         vec![
             (format!("{}  ", Icon::PullRequest.get(view)), Tone::Dim),
@@ -665,11 +738,8 @@ fn pr_rows(view: &ClientView, pane: PaneId, f: &ChatFacts) -> Vec<Row> {
         Act::OpenPr,
     )];
     let mut line = Vec::new();
-    match pr.state.as_str() {
-        "MERGED" => line.push(("Merged".into(), Tone::Merged)),
-        "CLOSED" => line.push(("Closed".into(), Tone::Dim)),
-        _ if pr.draft => line.push(("Draft".into(), Tone::Dim)),
-        _ => {}
+    if pr.draft {
+        line.push(("Draft".into(), Tone::Dim));
     }
     let (words, tone) = match checks(pr) {
         Checks::Failing(n, of) => (format!("✗ {n} of {of} checks failing"), Tone::Bad),
@@ -753,9 +823,16 @@ pub struct Layout {
 /// The open card of `pane` on `screen`: under the button at its right
 /// edge, or over the panes' top right; a phone's fills the width under
 /// its header.
-pub fn layout(view: &ClientView, screen: Rect, pane: PaneId, more: bool) -> Layout {
+pub fn layout(
+    view: &ClientView,
+    screen: Rect,
+    pane: PaneId,
+    cursor: usize,
+    more: bool,
+    settled_prs: bool,
+) -> Layout {
     let r = super::regions(view, screen);
-    let rows = rows(view, pane, more);
+    let rows = rows(view, pane, more, settled_prs);
     let height = layout::cells(rows.len()) + 2;
     let outer = if view.width_class == WidthClass::Phone {
         let top = r.header.map_or(screen.y, |h| h.bottom());
@@ -785,13 +862,32 @@ pub fn layout(view: &ClientView, screen: Rect, pane: PaneId, more: bool) -> Layo
         height: outer.height.saturating_sub(2),
     };
     let mut acting = 0;
-    let lines = (inner.y..inner.bottom())
-        .zip(rows)
-        .map(|(y, row)| {
+    let indexed: Vec<(Row, Option<usize>)> = rows
+        .into_iter()
+        .map(|row| {
             let at = row.act.is_some().then(|| {
                 acting += 1;
                 acting - 1
             });
+            (row, at)
+        })
+        .collect();
+    let capacity = usize::from(inner.height);
+    let start = if capacity == 0 || indexed.len() <= capacity {
+        0
+    } else {
+        let cursor_row = indexed
+            .iter()
+            .position(|(_, at)| *at == Some(cursor))
+            .unwrap_or(0);
+        let max_start = indexed.len().saturating_sub(capacity);
+        cursor_row
+            .saturating_sub(capacity.saturating_sub(2))
+            .min(max_start)
+    };
+    let lines = (inner.y..inner.bottom())
+        .zip(indexed.into_iter().skip(start))
+        .map(|(y, (row, at))| {
             (
                 Rect {
                     y,
@@ -808,10 +904,16 @@ pub fn layout(view: &ClientView, screen: Rect, pane: PaneId, more: bool) -> Layo
 
 /// Draws the open card.
 pub fn draw(buf: &mut Buffer, screen: Rect, view: &ClientView) {
-    let Some(Overlay::Card { pane, cursor, more }) = view.overlay else {
+    let Some(Overlay::Card {
+        pane,
+        cursor,
+        more,
+        settled_prs,
+    }) = view.overlay
+    else {
         return;
     };
-    let l = layout(view, screen, pane, more);
+    let l = layout(view, screen, pane, cursor, more, settled_prs);
     let p = view.palette;
     Clear.render(l.outer, buf);
     if popup::card(buf, l.outer, &p).is_none() {
@@ -850,10 +952,16 @@ pub fn draw(buf: &mut Buffer, screen: Rect, view: &ClientView) {
 /// and its place among the acting rows, `Some(None)` inside the card off
 /// any act, `None` outside it.
 pub fn hit(view: &ClientView, screen: Rect, at: Position) -> Option<Option<(usize, Act)>> {
-    let Some(Overlay::Card { pane, more, .. }) = view.overlay else {
+    let Some(Overlay::Card {
+        pane,
+        cursor,
+        more,
+        settled_prs,
+    }) = view.overlay
+    else {
         return None;
     };
-    let l = layout(view, screen, pane, more);
+    let l = layout(view, screen, pane, cursor, more, settled_prs);
     if !l.outer.contains(at) {
         return None;
     }

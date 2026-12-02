@@ -175,6 +175,8 @@ pub enum Overlay {
         cursor: usize,
         /// True while the git button's other steps show.
         more: bool,
+        /// True while collapsed merged/closed pull requests are expanded.
+        settled_prs: bool,
     },
     /// The review panel's key list, for its tab.
     PanelKeys,
