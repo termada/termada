@@ -134,10 +134,6 @@ pub fn reports(payload: &str, env: &CodexEnv) -> Result<Vec<ReportBody>, HookErr
         "PostToolUse" => crate::hooks::files_edited(hook.cwd.as_deref(), patched(&hook))
             .into_iter()
             .chain(plan_steps(&hook))
-            .chain(crate::hooks::pr_reports_from_gh_pr(
-                hook.tool_input.as_ref(),
-                hook.tool_response.as_ref(),
-            ))
             .chain([
                 ReportBody::RequestResolved {
                     matcher: matcher(&hook),

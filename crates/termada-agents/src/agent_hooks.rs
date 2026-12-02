@@ -14,9 +14,7 @@ use std::str::FromStr;
 use serde_json::{Map, Value};
 use termada_proto::{AgentState, ReportBody, TurnPhase};
 
-use crate::hooks::{
-    Conversation, edits, files_edited, files_editing, input_paths, pr_reports_from_gh_pr,
-};
+use crate::hooks::{Conversation, edits, files_edited, files_editing, input_paths};
 use crate::plans::Caller;
 
 /// Agents whose hooks report every state change, so their reports own the
@@ -199,24 +197,10 @@ pub fn reports(
         }
         _ => None,
     };
-    let prs = if matches!(action, Some(HookAction::Edited)) {
-        let (_, input) = tool_call(&hook);
-        let call = hook.get("toolCall").and_then(Value::as_object);
-        let response = hook
-            .get("tool_response")
-            .or_else(|| hook.get("tool_output"))
-            .or_else(|| hook.get("output"))
-            .or_else(|| hook.get("result"))
-            .or_else(|| call.and_then(|c| c.get("response").or_else(|| c.get("output"))));
-        pr_reports_from_gh_pr(input, response)
-    } else {
-        Vec::new()
-    };
     turn.into_iter()
         .chain(state)
         .chain(session)
         .chain(plan)
-        .chain(prs)
         .collect()
 }
 
