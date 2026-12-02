@@ -273,12 +273,25 @@ pub(super) fn start_search(view: &mut ClientView) {
     first_agent(view);
 }
 
+/// Lets the list holding `view.nav.cursor` follow it again after a
+/// keyboard move.
+fn reveal_cursor(view: &mut ClientView, rows: &[NavRow]) {
+    let split = rows
+        .iter()
+        .position(|r| !r.is_space())
+        .unwrap_or(rows.len());
+    let list = usize::from(view.nav.cursor >= split);
+    view.nav.list_top[list] = None;
+}
+
 /// Puts the cursor on the first agent the list shows, else its top.
 fn first_agent(view: &mut ClientView) {
-    view.nav.cursor = nav_rows(view)
+    let rows = nav_rows(view);
+    view.nav.cursor = rows
         .iter()
         .position(|r| matches!(r, NavRow::Session { .. }))
         .unwrap_or(0);
+    view.nav.list_top = [None; 2];
 }
 
 /// A key while typing into the search: the list narrows as it is typed,
@@ -290,8 +303,14 @@ fn search_key(view: &mut ClientView, key: &KeyInput) {
     // The arrows step from agent to agent, past headings.
     let agent = |r: &NavRow| matches!(r, NavRow::Session { .. });
     match key.code {
-        KeyCode::Up => view.nav.cursor = step(&rows, cursor, false, agent),
-        KeyCode::Down => view.nav.cursor = step(&rows, cursor, true, agent),
+        KeyCode::Up => {
+            view.nav.cursor = step(&rows, cursor, false, agent);
+            reveal_cursor(view, &rows);
+        }
+        KeyCode::Down => {
+            view.nav.cursor = step(&rows, cursor, true, agent);
+            reveal_cursor(view, &rows);
+        }
         KeyCode::Enter => {
             let opens = matches!(
                 nav_rows(view).get(cursor),
@@ -359,13 +378,26 @@ pub(super) fn navigator_key(view: &mut ClientView, area: Rect, key: &KeyInput) -
     let cursor = view.nav.cursor.min(rows.len().saturating_sub(1));
     let row = |r: &NavRow| !heading(r);
     match key.code {
-        KeyCode::Up | KeyCode::Char('k') => view.nav.cursor = step(&rows, cursor, false, row),
-        KeyCode::Down | KeyCode::Char('j') => view.nav.cursor = step(&rows, cursor, true, row),
-        KeyCode::BackTab => view.nav.cursor = step(&rows, cursor, false, heading),
+        KeyCode::Up | KeyCode::Char('k') => {
+            view.nav.cursor = step(&rows, cursor, false, row);
+            reveal_cursor(view, &rows);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            view.nav.cursor = step(&rows, cursor, true, row);
+            reveal_cursor(view, &rows);
+        }
+        KeyCode::BackTab => {
+            view.nav.cursor = step(&rows, cursor, false, heading);
+            reveal_cursor(view, &rows);
+        }
         KeyCode::Tab if key.mods.contains(Mods::SHIFT) => {
             view.nav.cursor = step(&rows, cursor, false, heading);
+            reveal_cursor(view, &rows);
         }
-        KeyCode::Tab => view.nav.cursor = step(&rows, cursor, true, heading),
+        KeyCode::Tab => {
+            view.nav.cursor = step(&rows, cursor, true, heading);
+            reveal_cursor(view, &rows);
+        }
         KeyCode::Enter if matches!(rows.get(cursor), Some(NavRow::Archived { .. })) => {
             row_menu(view, area, cursor);
         }

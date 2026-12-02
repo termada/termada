@@ -809,6 +809,49 @@ fn the_wheel_scrolls_the_sidebar_and_an_opened_group_shows() {
 }
 
 #[test]
+fn phone_switcher_scrolls_past_the_active_row_and_shows_an_opened_section() {
+    let mut view = view_at(46);
+    view.nav.sort = Sort::Attention;
+    let area = ratatui::layout::Rect::new(0, 0, 46, 30);
+    control::dispatch(&mut view, area, Action::OpenNavigator);
+    let mouse = |kind, row: usize| termada_proto::MouseInput {
+        kind,
+        col: 4,
+        row: u16::try_from(row).unwrap(),
+        mods: termada_proto::Mods::NONE,
+    };
+    let settled_heading = |screen: &str| screen.lines().position(|l| l.starts_with(" Settled"));
+    // Before scrolling, the agents list sits at the top where the active
+    // session is highlighted and Settled is off the bottom.
+    let screen = render(&view, 46, 30);
+    assert!(settled_heading(&screen).is_none(), "{screen}");
+    // Scrolling down moves past the highlighted row until Settled appears.
+    for _ in 0..20 {
+        control::mouse(
+            &mut view,
+            area,
+            mouse(termada_proto::MouseKind::ScrollDown, 20),
+        );
+    }
+    let screen = render(&view, 46, 30);
+    let heading =
+        settled_heading(&screen).unwrap_or_else(|| panic!("no Settled heading:\n{screen}"));
+    assert!(!screen.contains("Passkeys"), "{screen}");
+    // Tapping Settled unfolds it and keeps its rows in view.
+    let tap = termada_proto::MouseKind::Down(termada_proto::MouseButton::Left);
+    control::mouse(&mut view, area, mouse(tap, heading));
+    let screen = render(&view, 46, 30);
+    assert!(screen.contains("Passkeys"), "{screen}");
+    // Keyboard navigation still brings the cursor back into view.
+    control::key(
+        &mut view,
+        area,
+        termada_proto::KeyInput::press(termada_proto::KeyCode::Down),
+    );
+    assert_eq!(view.nav.list_top[1], None);
+}
+
+#[test]
 fn message_strip_goldens() {
     let mut view = view_at(140);
     let pane = view.focused().unwrap();
