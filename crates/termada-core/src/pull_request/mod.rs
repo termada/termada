@@ -26,6 +26,11 @@ reviewDecision,statusCheckRollup,reviews,comments";
 const TRACK_FIELDS: &str = "number,title,url,state,isDraft,baseRefName,headRefName,\
 reviewDecision,statusCheckRollup";
 
+/// Fields used when verifying whether a PR URL mentioned in a turn belongs to
+/// that turn (adds author and create/merge timestamps).
+const INSPECT_FIELDS: &str = "number,title,url,state,isDraft,baseRefName,headRefName,\
+reviewDecision,statusCheckRollup,author,createdAt,mergedAt";
+
 /// What a branch with no pull request says.
 const NO_PULL_REQUEST: &str = "no pull request for this branch";
 
@@ -103,6 +108,19 @@ fn problem(top: Option<PathBuf>, why: String) -> PullRequestReply {
     }
 }
 
+/// Live PR metadata plus author and lifecycle timestamps for turn verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrInspection {
+    /// Tracked pull request record ready for persistence.
+    pub pr: TrackedPr,
+    /// GitHub login of the pull request's author, when reported.
+    pub author: Option<String>,
+    /// When the pull request was created (Unix milliseconds).
+    pub created_ms: Option<i64>,
+    /// When the pull request was merged (Unix milliseconds).
+    pub merged_ms: Option<i64>,
+}
+
 /// Refreshes one tracked pull request directly by its canonical URL, without
 /// requiring a git checkout in the current working directory.
 pub fn refresh_by_url(url: &str, gh: &OsStr, limit: Duration) -> Result<TrackedPr, String> {
@@ -117,6 +135,106 @@ pub fn refresh_by_url(url: &str, gh: &OsStr, limit: Duration) -> Result<TrackedP
     let view: View = parse(&raw)?;
     let pr = assemble(view, Vec::new());
     Ok(TrackedPr::from_pull_request(&pr, termada_proto::now_ms()))
+}
+
+/// Inspects one pull request by canonical URL, returning its tracked record
+/// along with author login and creation/merge timestamps.
+pub fn inspect_by_url(url: &str, gh: &OsStr, limit: Duration) -> Result<PrInspection, String> {
+    let dir = std::env::temp_dir();
+    let raw = run(
+        &dir,
+        gh,
+        &["pr", "view", url, "--json", INSPECT_FIELDS],
+        Instant::now() + limit,
+        limit,
+    )?;
+    let view: View = parse(&raw)?;
+    let author = view
+        .author
+        .as_ref()
+        .map(|a| a.login.clone())
+        .filter(|s| !s.is_empty());
+    let created_ms = view.created_at.as_deref().map(millis).filter(|&ms| ms > 0);
+    let merged_ms = view.merged_at.as_deref().map(millis).filter(|&ms| ms > 0);
+    let pr = assemble(view, Vec::new());
+    Ok(PrInspection {
+        pr: TrackedPr::from_pull_request(&pr, termada_proto::now_ms()),
+        author,
+        created_ms,
+        merged_ms,
+    })
+}
+
+/// Returns the GitHub login signed into `gh`, or `None` when unavailable.
+pub fn gh_login(gh: &OsStr, limit: Duration) -> Option<String> {
+    let dir = std::env::temp_dir();
+    let raw = run(
+        &dir,
+        gh,
+        &["api", "user", "--jq", ".login"],
+        Instant::now() + limit,
+        limit,
+    )
+    .ok()?;
+    let login = raw.trim().to_owned();
+    (!login.is_empty()).then_some(login)
+}
+
+/// Lists canonical GitHub pull request URLs associated with commit `sha` in
+/// the repository at `dir` via `GET /repos/{owner}/{repo}/commits/{sha}/pulls`.
+pub fn discover_commit_prs(
+    dir: &Path,
+    sha: &str,
+    gh: &OsStr,
+    limit: Duration,
+) -> Result<Vec<String>, String> {
+    #[derive(Deserialize)]
+    struct CommitPr {
+        #[serde(default)]
+        html_url: String,
+    }
+    if sha.len() < 7 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(Vec::new());
+    }
+    let Ok(top) = termada_review::git::repo_root(dir) else {
+        return Ok(Vec::new());
+    };
+    let Some(remote) = termada_review::git::remote_url(&top) else {
+        return Ok(Vec::new());
+    };
+    let endpoint = match github_owner_repo(&remote) {
+        Some((owner, repo)) => format!("repos/{owner}/{repo}/commits/{sha}/pulls"),
+        None => format!("repos/{{owner}}/{{repo}}/commits/{sha}/pulls"),
+    };
+    let raw = run(&top, gh, &["api", &endpoint], Instant::now() + limit, limit)?;
+    let items: Vec<CommitPr> = parse(&raw)?;
+    let mut out = Vec::new();
+    for item in items {
+        if let Some(pr) = TrackedPr::from_url(&item.html_url, 0)
+            && !out.contains(&pr.url)
+        {
+            out.push(pr.url);
+        }
+    }
+    Ok(out)
+}
+
+/// Extracts `(owner, repo)` from a GitHub HTTPS or SSH remote URL.
+fn github_owner_repo(remote: &str) -> Option<(&str, &str)> {
+    let trimmed = remote.trim().trim_end_matches('/');
+    let path = trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))
+        .or_else(|| trimmed.strip_prefix("git@github.com:"))
+        .or_else(|| trimmed.strip_prefix("ssh://git@github.com/"))?;
+    let mut parts = path.split('/');
+    let owner = parts.next()?;
+    let raw_repo = parts.next()?;
+    let repo = raw_repo.strip_suffix(".git").unwrap_or(raw_repo);
+    if owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    Some((owner, repo))
 }
 
 /// Discovers the pull request for the checked-out `HEAD` branch in `dir`,
@@ -349,6 +467,12 @@ struct View {
     head_ref_name: String,
     #[serde(default)]
     review_decision: Option<String>,
+    #[serde(default)]
+    author: Option<Author>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    merged_at: Option<String>,
     #[serde(default)]
     status_check_rollup: Vec<Rollup>,
     #[serde(default)]
@@ -846,5 +970,34 @@ mod tests {
             discover_branch_pr(s.repo.path(), must_not_run.as_os_str(), LIMIT).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn discover_commit_prs_queries_github_commit_pulls_for_https_and_ssh_remotes() {
+        assert_eq!(
+            github_owner_repo("https://github.com/acme/app.git"),
+            Some(("acme", "app"))
+        );
+        assert_eq!(
+            github_owner_repo("git@github.com:acme/app.git"),
+            Some(("acme", "app"))
+        );
+        let s = Setup::new();
+        let ok = Command::new("git")
+            .args(["remote", "add", "origin", "git@github.com:acme/app.git"])
+            .current_dir(s.repo.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let gh = s.script(
+            r#"if [ "$1" = "api" ] && [ "$2" = "repos/acme/app/commits/abcdef12/pulls" ]; then
+  echo '[{"html_url":"https://github.com/acme/app/pull/42"}]'
+fi"#,
+        );
+        let urls = discover_commit_prs(s.repo.path(), "abcdef12", gh.as_os_str(), LIMIT).unwrap();
+        assert_eq!(urls, vec!["https://github.com/acme/app/pull/42"]);
     }
 }

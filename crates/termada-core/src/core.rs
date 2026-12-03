@@ -673,6 +673,10 @@ impl Core {
             matches!(
                 env.event,
                 Event::TurnEnded { .. }
+                    | Event::TurnCheckpointed {
+                        edge: termada_proto::TurnEdge::End,
+                        ..
+                    }
                     | Event::PaneGit {
                         branch: Some(_),
                         ..

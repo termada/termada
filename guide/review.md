@@ -186,9 +186,9 @@ card has three sections:
   you typed.
 - **Pull requests**, for a repository with a remote or any verified PRs
   tracked on the session: shows the current branch's PR plus every verified PR
-  the session created or touched (via `gh pr create` in that pane, active
-  branch discovery, or `report_pr`), with live checks, review decision, and
-  comments. `↗` opens the PR in your browser locally — or copies the URL to
+  the session created or touched (via `gh pr create` in that pane, commits
+  produced by its turns, verified turn summaries, active branch discovery, or
+  `report_pr`), with live checks, review decision, and comments. `↗` opens the
   your clipboard over SSH/mosh (via OSC 52) instead of trying to launch a
   remote browser. `Send the feedback to the agent` queues failing checks and
   comments through the agent's comment queue. Without a PR, `+` or
