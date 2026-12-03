@@ -2,9 +2,11 @@
 //! user's own `gh`, in the repository's top folder. Runs programs and
 //! waits on them, so callers keep it off the core.
 
+mod discover;
 mod watch;
 
-pub(crate) use watch::{BG_LIMIT, PrVerify, branch_discovery_for_events, spawn_refresher};
+pub(crate) use discover::{PrVerify, branch_discovery_for_events};
+pub(crate) use watch::{BG_LIMIT, spawn_refresher};
 
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read};
