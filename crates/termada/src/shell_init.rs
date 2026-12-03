@@ -46,9 +46,10 @@ fn real(path: &Path) -> PathBuf {
 }
 
 /// The line for `shell`: when the shell starts inside a folder of `views`,
-/// it moves to the home folder and attaches that view. Detaching returns
-/// to the shell.
+/// it moves to the home folder and attaches that view, and keeps Termada's
+/// CLI shim folder ahead of `PATH` inside panes after login profile setup.
 fn line(shell: Shell, views: &str) -> String {
+    let shim_var = termada_core::SHIM_DIR_VAR;
     match shell {
         Shell::Zsh | Shell::Bash => {
             let prefix = format!("'{}/'", views.replace('\'', r"'\''"));
@@ -61,7 +62,13 @@ fn line(shell: Shell, views: &str) -> String {
                      cd ~ && termada attach --view \"$__termada_view\"\n    \
                      unset __termada_view\n    \
                      ;;\n\
-                 esac\n"
+                 esac\n\
+                 if [ -n \"${{{shim_var}:-}}\" ]; then\n  \
+                   case \"$PATH\" in\n    \
+                     \"${{{shim_var}}}\":*|\"${{{shim_var}}}\") ;;\n    \
+                     *) PATH=\"${{{shim_var}}}:$PATH\" ;;\n  \
+                   esac\n\
+                 fi\n"
             )
         }
         Shell::Fish => {
@@ -72,6 +79,9 @@ fn line(shell: Shell, views: &str) -> String {
                    set -l __termada_view (string replace -- {prefix} '' \"$PWD\")\n    \
                    set __termada_view (string split -m1 / $__termada_view)[1]\n    \
                    cd ~; and termada attach --view $__termada_view\n\
+                 end\n\
+                 if set -q {shim_var}; and test -n \"${shim_var}\"\n    \
+                   fish_add_path --prepend \"${shim_var}\"\n\
                  end\n"
             )
         }

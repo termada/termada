@@ -223,17 +223,19 @@ pub fn start(
 ) -> io::Result<(PaneHandle, u32)> {
     let socket = paths.keeper_sock(launch.pane.id);
     let cwd = usable_cwd(&launch.pane.cwd);
+    let base = base_env(launch);
     let mut env = environment(paths, launch, bin);
     env.extend(
         resume_token(paths, launch.pane.id, settings)
             .map(|t| (program_resume::TOKEN_VAR.into(), t)),
     );
+    env.extend(shim_env(paths, bin, &base, settings));
     let spec = KeeperSpec {
         pane: launch.pane.id.to_string(),
         socket: socket.clone(),
         cwd,
         argv: program(&launch.pane.argv, &settings.terminal),
-        base_env: Some(base_env(launch)),
+        base_env: Some(base),
         env,
         cols: size.cols,
         rows: size.rows,
@@ -343,6 +345,10 @@ pub fn adopt(
     Ok((handle, child))
 }
 
+/// Environment variable naming Termada's transparent CLI shim folder inside a
+/// pane, used by the shim itself and `termada shell-init`.
+pub const SHIM_DIR_VAR: &str = "TERMADA_SHIM_DIR";
+
 /// The environment the pane's program starts from: the launching client's,
 /// else the daemon's, without the variables naming the session either was
 /// started from or the token of the terminal it runs in.
@@ -354,9 +360,108 @@ fn base_env(launch: &Launch) -> Environment {
         .into_iter()
         .filter(|(name, _)| {
             let name = name.to_string_lossy();
-            !termada_agents::session_marker(&name) && name != program_resume::TOKEN_VAR
+            !termada_agents::session_marker(&name)
+                && name != program_resume::TOKEN_VAR
+                && name != SHIM_DIR_VAR
         })
         .collect()
+}
+
+/// Ensures the `gh` symlink shim exists when `[terminal] track_cli_prs` is
+/// enabled and a real `gh` binary is on `PATH`, returning `PATH` and
+/// `TERMADA_SHIM_DIR` overrides for the new pane.
+#[cfg(unix)]
+fn shim_env(
+    paths: &Paths,
+    bin: &Path,
+    base: &Environment,
+    settings: &Config,
+) -> Vec<(String, String)> {
+    let shims = paths.shims();
+    let base_path = base
+        .iter()
+        .find(|(k, _)| k == "PATH")
+        .map(|(_, v)| v.as_os_str());
+    let cleaned_entries: Vec<PathBuf> = base_path
+        .map(|p| {
+            std::env::split_paths(p)
+                .filter(|dir| dir != &shims)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !settings.terminal.track_cli_prs {
+        let _ = std::fs::remove_file(shims.join("gh"));
+        if base_path.is_some_and(|p| std::env::split_paths(p).any(|d| d == shims))
+            && let Ok(joined) = std::env::join_paths(&cleaned_entries)
+            && let Ok(text) = joined.into_string()
+        {
+            return vec![("PATH".into(), text)];
+        }
+        return Vec::new();
+    }
+    let self_real = std::fs::canonicalize(bin).ok();
+    let has_real_gh = cleaned_entries.iter().any(|dir| {
+        let candidate = dir.join("gh");
+        is_executable_file(&candidate)
+            && self_real
+                .as_ref()
+                .is_none_or(|me| std::fs::canonicalize(&candidate).ok().as_ref() != Some(me))
+    });
+    if !has_real_gh {
+        let _ = std::fs::remove_file(shims.join("gh"));
+        return Vec::new();
+    }
+    if let Err(e) = ensure_gh_symlink(&shims, bin) {
+        tracing::warn!(error = %e, dir = %shims.display(), "gh shim not prepared");
+        return Vec::new();
+    }
+    let mut entries = Vec::with_capacity(cleaned_entries.len() + 1);
+    entries.push(shims.clone());
+    entries.extend(cleaned_entries);
+    let Ok(joined) = std::env::join_paths(entries) else {
+        return Vec::new();
+    };
+    let (Ok(path_str), Some(shim_str)) = (joined.into_string(), shims.to_str()) else {
+        return Vec::new();
+    };
+    vec![
+        ("PATH".into(), path_str),
+        (SHIM_DIR_VAR.into(), shim_str.to_owned()),
+    ]
+}
+
+#[cfg(not(unix))]
+fn shim_env(
+    _paths: &Paths,
+    _bin: &Path,
+    _base: &Environment,
+    _settings: &Config,
+) -> Vec<(String, String)> {
+    Vec::new()
+}
+
+#[cfg(unix)]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+}
+
+#[cfg(unix)]
+fn ensure_gh_symlink(shims: &Path, bin: &Path) -> io::Result<()> {
+    use std::os::unix::fs::symlink;
+    std::fs::create_dir_all(shims)?;
+    let link = shims.join("gh");
+    if std::fs::read_link(&link).ok().as_deref() == Some(bin) {
+        return Ok(());
+    }
+    let tmp = shims.join(format!(".gh.{}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    symlink(bin, &tmp)?;
+    if let Err(e) = std::fs::rename(&tmp, &link) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// The pane's folder, or the home folder if it no longer exists.

@@ -26,6 +26,7 @@ mod script;
 mod session;
 mod setup;
 mod shell_init;
+mod shim;
 mod skill;
 mod storage;
 mod triage;
@@ -398,6 +399,9 @@ fn name_windows_environment() {
 }
 
 fn main() -> anyhow::Result<()> {
+    if let Some(code) = shim::maybe_run() {
+        std::process::exit(code);
+    }
     #[cfg(windows)]
     {
         name_windows_environment();

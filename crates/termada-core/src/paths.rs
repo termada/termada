@@ -173,6 +173,11 @@ impl Paths {
         self.runtime.join("keepers")
     }
 
+    /// Transparent CLI shims (`gh -> termada`) prepended to new panes' `PATH`.
+    pub fn shims(&self) -> PathBuf {
+        self.data.join("shims")
+    }
+
     /// This machine's ID: 16 random hex characters, created once in
     /// `data/machine-id` (owner-only) and the same ever after.
     pub fn machine_id(&self) -> io::Result<String> {

@@ -1,9 +1,6 @@
 //! Background pull-request verification, branch discovery, and refresh.
 //!
-//! Runs off the core task so `gh` calls never stall events or panes. Tracks a
-//! short in-memory history of recent non-default branches per pane so stacked
-//! or switched branches (such as opening PRs with `--head` or switching back
-//! to `main` before a turn finishes) are still discovered on turn end.
+//! Runs off the core task so `gh` calls never stall events or panes.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -26,60 +23,20 @@ const REFRESH_EVERY: Duration = Duration::from_secs(45);
 /// How long one background `gh pr view` call may take.
 pub(crate) const BG_LIMIT: Duration = Duration::from_secs(12);
 
-/// Maximum recent non-default `(dir, branch)` pairs remembered per pane.
-const MAX_RECENT_BRANCHES: usize = 5;
-
 /// Work queued for the background pull-request refresher.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PrVerify {
-    /// An explicit PR URL waiting for GitHub verification before persistence.
+    /// An explicit PR URL (from the `gh` shim or `report_pr`) waiting for
+    /// GitHub verification before persistence.
     Url { pane: PaneId, url: String },
-    /// Discover any pull request for the branches in `dirs` for `pane`
-    /// (skipping default branches and repositories without a remote).
-    Branch {
-        pane: PaneId,
-        dirs: Vec<PathBuf>,
-        /// Non-default `(dir, branch)` pairs observed for `pane` (remembered in
-        /// [`RecentBranches`] even after switching away).
-        observed: Vec<(PathBuf, String)>,
-        /// When true (e.g. `TurnEnded`), also check every recently observed
-        /// non-default branch for `pane`.
-        include_recent: bool,
-    },
+    /// Discover any pull request for the checked-out branch in `dirs` for
+    /// `pane` (skipping default branches and repositories without a remote).
+    Branch { pane: PaneId, dirs: Vec<PathBuf> },
 }
 
-/// Recent non-default `(dir, branch)` pairs seen per pane, most recent first.
-#[derive(Debug, Default)]
-pub(crate) struct RecentBranches {
-    by_pane: HashMap<PaneId, Vec<(PathBuf, String)>>,
-}
-
-impl RecentBranches {
-    pub(crate) fn record(&mut self, pane: PaneId, dir: PathBuf, branch: String) {
-        if dir.as_os_str().is_empty()
-            || branch.is_empty()
-            || matches!(branch.as_str(), "main" | "master" | "HEAD")
-        {
-            return;
-        }
-        let list = self.by_pane.entry(pane).or_default();
-        list.retain(|(d, b)| !(d == &dir && b == &branch));
-        list.insert(0, (dir, branch));
-        list.truncate(MAX_RECENT_BRANCHES);
-    }
-
-    pub(crate) fn for_pane(&self, pane: PaneId) -> Vec<(PathBuf, String)> {
-        self.by_pane.get(&pane).cloned().unwrap_or_default()
-    }
-
-    pub(crate) fn prune(&mut self, live: &HashSet<PaneId>) {
-        self.by_pane.retain(|pane, _| live.contains(pane));
-    }
-}
-
-/// Verifies explicitly reported PR URLs against GitHub, discovers PRs for
-/// active and recently touched non-main branches across every agent and shell,
-/// and keeps open tracked PRs up to date in the background.
+/// Verifies reported PR URLs against GitHub, discovers PRs for active
+/// non-main branches as a fallback, and keeps open tracked PRs up to date in
+/// the background.
 pub(crate) fn spawn_refresher(
     store: crate::store::Store,
     core: crate::core::CoreHandle,
@@ -92,7 +49,6 @@ pub(crate) fn spawn_refresher(
         tick.tick().await;
         let in_flight = Arc::new(Mutex::new(HashSet::<String>::new()));
         let failed = Arc::new(Mutex::new(HashSet::<String>::new()));
-        let recent = Arc::new(Mutex::new(RecentBranches::default()));
         let limit = Arc::new(Semaphore::new(4));
         loop {
             tokio::select! {
@@ -122,65 +78,13 @@ pub(crate) fn spawn_refresher(
                                 limit.clone(),
                             );
                         }
-                        PrVerify::Branch {
-                            pane,
-                            dirs,
-                            observed,
-                            include_recent,
-                        } => {
-                            let remembered = {
-                                let mut guard = recent
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                for (dir, branch) in observed {
-                                    guard.record(pane, dir, branch);
-                                }
-                                if include_recent {
-                                    guard.for_pane(pane)
-                                } else {
-                                    Vec::new()
-                                }
-                            };
-                            let tracked_heads: HashSet<String> = if remembered.is_empty() {
-                                HashSet::new()
-                            } else {
-                                store
-                                    .model()
-                                    .await
-                                    .ok()
-                                    .and_then(|m| {
-                                        m.session_in(pane).map(|s| {
-                                            s.prs
-                                                .iter()
-                                                .filter(|pr| pr.state.is_some())
-                                                .filter_map(|pr| pr.head.clone())
-                                                .collect()
-                                        })
-                                    })
-                                    .unwrap_or_default()
-                            };
+                        PrVerify::Branch { pane, dirs } => {
                             for dir in dirs {
                                 discover_branch_bg(
                                     pane,
                                     dir,
-                                    None,
                                     core.clone(),
                                     in_flight.clone(),
-                                    recent.clone(),
-                                    limit.clone(),
-                                );
-                            }
-                            for (dir, branch) in remembered {
-                                if tracked_heads.contains(&branch) {
-                                    continue;
-                                }
-                                discover_branch_bg(
-                                    pane,
-                                    dir,
-                                    Some(branch),
-                                    core.clone(),
-                                    in_flight.clone(),
-                                    recent.clone(),
                                     limit.clone(),
                                 );
                             }
@@ -189,11 +93,6 @@ pub(crate) fn spawn_refresher(
                 }
                 _ = tick.tick() => {
                     let Ok(model) = store.model().await else { continue };
-                    let live: HashSet<PaneId> = model.panes.keys().copied().collect();
-                    recent
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .prune(&live);
                     let now = termada_proto::now_ms();
                     let stale_ms = i64::try_from(REFRESH_EVERY.as_millis()).unwrap_or(45_000);
                     let mut by_url: HashMap<String, (Vec<PaneId>, bool)> = HashMap::new();
@@ -242,10 +141,8 @@ pub(crate) fn spawn_refresher(
                             discover_branch_bg(
                                 pane,
                                 dir,
-                                None,
                                 core.clone(),
                                 in_flight.clone(),
-                                recent.clone(),
                                 limit.clone(),
                             );
                         }
@@ -300,32 +197,17 @@ pub(crate) fn active_branch_candidates(model: &Model) -> Vec<(PaneId, Vec<PathBu
 }
 
 /// Branch discovery work triggered by durable events:
-/// - `TurnEnded`: always checks the turn's worktrees, the pane's folder, and
-///   any recently observed non-default branches of that pane.
-/// - `PaneGit` / `WorkspaceGit`: records non-default branches for qualifying
-///   (active or sole-in-folder) panes and checks them when no open PR is
-///   already tracked for that branch.
+/// - `TurnEnded`: checks the turn's worktrees and the pane's folder.
+/// - `PaneGit` / `WorkspaceGit`: checks qualifying (active or sole-in-folder)
+///   panes when no open PR is already tracked for that branch.
 pub(crate) fn branch_discovery_for_events(
     model: &Model,
     written: &[EventEnvelope],
 ) -> Vec<PrVerify> {
-    #[derive(Default)]
-    struct Entry {
-        dirs: Vec<PathBuf>,
-        observed: Vec<(PathBuf, String)>,
-        include_recent: bool,
-    }
-
-    let mut per_pane: HashMap<PaneId, Entry> = HashMap::new();
-    let push_dir = |entry: &mut Entry, dir: PathBuf| {
-        if !dir.as_os_str().is_empty() && !entry.dirs.contains(&dir) {
-            entry.dirs.push(dir);
-        }
-    };
-    let push_observed = |entry: &mut Entry, dir: PathBuf, branch: String| {
-        let pair = (dir, branch);
-        if !pair.0.as_os_str().is_empty() && !entry.observed.contains(&pair) {
-            entry.observed.push(pair);
+    let mut per_pane: HashMap<PaneId, Vec<PathBuf>> = HashMap::new();
+    let push_dir = |dirs: &mut Vec<PathBuf>, dir: PathBuf| {
+        if !dir.as_os_str().is_empty() && !dirs.contains(&dir) {
+            dirs.push(dir);
         }
     };
     let cwd_counts = running_cwd_counts(model);
@@ -342,12 +224,11 @@ pub(crate) fn branch_discovery_for_events(
                 let Some(pane) = model.panes.get(&session.pane) else {
                     continue;
                 };
-                let entry = per_pane.entry(pane.id).or_default();
-                entry.include_recent = true;
+                let dirs = per_pane.entry(pane.id).or_default();
                 for place in &turn.places {
-                    push_dir(entry, place.top.clone());
+                    push_dir(dirs, place.top.clone());
                 }
-                push_dir(entry, pane.cwd.clone());
+                push_dir(dirs, pane.cwd.clone());
             }
             Event::PaneGit {
                 pane: pane_id,
@@ -365,12 +246,8 @@ pub(crate) fn branch_discovery_for_events(
                 let active = session.activity == AgentState::Working
                     || open_places.contains_key(&session.id);
                 let sole = cwd_counts.get(pane.cwd.as_path()).copied().unwrap_or(0) == 1;
-                if active || sole {
-                    let entry = per_pane.entry(pane.id).or_default();
-                    push_observed(entry, pane.cwd.clone(), branch.clone());
-                    if !has_open_pr_for_branch(session, branch) {
-                        push_dir(entry, pane.cwd.clone());
-                    }
+                if (active || sole) && !has_open_pr_for_branch(session, branch) {
+                    push_dir(per_pane.entry(pane.id).or_default(), pane.cwd.clone());
                 }
             }
             Event::WorkspaceGit {
@@ -390,12 +267,8 @@ pub(crate) fn branch_discovery_for_events(
                     let active = session.activity == AgentState::Working
                         || open_places.contains_key(&session.id);
                     let sole = cwd_counts.get(pane.cwd.as_path()).copied().unwrap_or(0) == 1;
-                    if active || sole {
-                        let entry = per_pane.entry(pane.id).or_default();
-                        push_observed(entry, pane.cwd.clone(), git.branch.clone());
-                        if !has_open_pr_for_branch(session, &git.branch) {
-                            push_dir(entry, pane.cwd.clone());
-                        }
+                    if (active || sole) && !has_open_pr_for_branch(session, &git.branch) {
+                        push_dir(per_pane.entry(pane.id).or_default(), pane.cwd.clone());
                     }
                 }
             }
@@ -404,12 +277,8 @@ pub(crate) fn branch_discovery_for_events(
     }
     per_pane
         .into_iter()
-        .map(|(pane, entry)| PrVerify::Branch {
-            pane,
-            dirs: entry.dirs,
-            observed: entry.observed,
-            include_recent: entry.include_recent,
-        })
+        .filter(|(_, dirs)| !dirs.is_empty())
+        .map(|(pane, dirs)| PrVerify::Branch { pane, dirs })
         .collect()
 }
 
@@ -470,17 +339,11 @@ fn known_branch_needs_no_discovery(model: &Model, pane: &Pane, session: &Session
 fn discover_branch_bg(
     pane: PaneId,
     dir: PathBuf,
-    branch: Option<String>,
     core: crate::core::CoreHandle,
     in_flight: Arc<Mutex<HashSet<String>>>,
-    recent: Arc<Mutex<RecentBranches>>,
     limit: Arc<Semaphore>,
 ) {
-    let key = format!(
-        "branch:{pane}:{}:{}",
-        dir.display(),
-        branch.as_deref().unwrap_or("")
-    );
+    let key = format!("branch:{pane}:{}", dir.display());
     {
         let mut guard = in_flight
             .lock()
@@ -492,43 +355,19 @@ fn discover_branch_bg(
     tokio::spawn(async move {
         let _permit = limit.acquire_owned().await.ok();
         let query_dir = dir.clone();
-        let query_branch = branch.clone();
-        let outcome = tokio::task::spawn_blocking(move || {
-            let head = if query_branch.is_none() {
-                termada_review::git::repo_root(&query_dir)
-                    .ok()
-                    .and_then(|top| {
-                        let head = super::current_branch(&top)?;
-                        (!super::is_default_branch(&top, &head)).then_some((top, head))
-                    })
-            } else {
-                None
-            };
-            let pr = discover_branch_pr(
-                &query_dir,
-                query_branch.as_deref(),
-                OsStr::new("gh"),
-                BG_LIMIT,
-            )
-            .ok()
-            .flatten();
-            (head, pr)
+        let found = tokio::task::spawn_blocking(move || {
+            discover_branch_pr(&query_dir, OsStr::new("gh"), BG_LIMIT)
+                .ok()
+                .flatten()
         })
         .await
-        .ok();
-        if let Some((head, found)) = outcome {
-            if let Some((top, head_branch)) = head {
-                recent
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .record(pane, top, head_branch);
-            }
-            if let Some(pr) = found {
-                let _ = core
-                    .submit(CommandId::new(), Command::SessionReportPr { pane, pr })
-                    .await
-                    .await;
-            }
+        .ok()
+        .flatten();
+        if let Some(pr) = found {
+            let _ = core
+                .submit(CommandId::new(), Command::SessionReportPr { pane, pr })
+                .await
+                .await;
         }
         in_flight
             .lock()
@@ -596,36 +435,6 @@ mod tests {
         Layout, Tab, TabId, Turn, TurnId, TurnOutcome, TurnPlace, Workspace, WorkspaceGit,
         WorkspaceId,
     };
-
-    #[test]
-    fn recent_branches_keeps_newest_non_default_branches_per_pane() {
-        let mut recent = RecentBranches::default();
-        let pane = PaneId::new();
-        let repo = PathBuf::from("/home/me/app");
-
-        recent.record(pane, repo.clone(), "main".into());
-        recent.record(pane, repo.clone(), "master".into());
-        assert!(recent.for_pane(pane).is_empty());
-
-        for i in 1..=6 {
-            recent.record(pane, repo.clone(), format!("feat/b{i}"));
-        }
-        // Capped at 5 newest, most recent first.
-        let got = recent.for_pane(pane);
-        assert_eq!(got.len(), MAX_RECENT_BRANCHES);
-        assert_eq!(got[0].1, "feat/b6");
-        assert_eq!(got[4].1, "feat/b2");
-
-        // Re-visiting an older branch moves it to the front without duplicates.
-        recent.record(pane, repo, "feat/b2".into());
-        let got = recent.for_pane(pane);
-        assert_eq!(got.len(), MAX_RECENT_BRANCHES);
-        assert_eq!(got[0].1, "feat/b2");
-
-        // Closed panes are pruned.
-        recent.prune(&HashSet::new());
-        assert!(recent.for_pane(pane).is_empty());
-    }
 
     #[test]
     fn branch_discovery_targets_active_or_sole_panes_without_polluting_idle_neighbours() {
@@ -779,8 +588,6 @@ mod tests {
             vec![PrVerify::Branch {
                 pane: idle_pane,
                 dirs: vec![extra_repo, shared_dir],
-                observed: Vec::new(),
-                include_recent: true,
             }]
         );
     }

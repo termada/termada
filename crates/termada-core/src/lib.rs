@@ -103,6 +103,7 @@ use crate::store::{Store, StoreError};
 use termada_support::local;
 
 pub use jobs::make_worktree;
+pub use panes::SHIM_DIR_VAR;
 pub use paths::{Paths, PathsError};
 pub(crate) use termada_proto::now_ms;
 

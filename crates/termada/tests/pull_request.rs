@@ -103,3 +103,76 @@ fn a_slow_query_does_not_hold_up_the_next() {
         "the model waited {waited:?} behind gh"
     );
 }
+
+#[test]
+fn gh_pr_create_shim_attaches_pr_only_to_the_pane_that_created_it() {
+    let bin = tempfile::tempdir().unwrap();
+    let gh = bin.path().join("gh");
+    let script = r#"#!/bin/sh
+if [ "$1" = "pr" ] && [ "$2" = "create" ]; then
+  echo "https://github.com/acme/other/pull/77"
+  exit 0
+fi
+if [ "$1" = "pr" ] && [ "$2" = "view" ] && [ "$3" = "https://github.com/acme/other/pull/77" ]; then
+  cat <<'JSON'
+{"number":77,"title":"Fix billing","url":"https://github.com/acme/other/pull/77","state":"OPEN","isDraft":false,"baseRefName":"main","headRefName":"fix/billing","reviewDecision":"","statusCheckRollup":[]}
+JSON
+  exit 0
+fi
+if [ "$1" = "pr" ] && [ "$2" = "view" ] && [ "$3" = "99" ]; then
+  echo "https://github.com/acme/other/pull/99"
+  exit 0
+fi
+exit 1
+"#;
+    std::fs::write(&gh, script).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Two panes sharing the exact same non-git folder: `pane_a` creates a PR
+    // in another repo via `gh pr create --fill`, while `pane_b` only views PR #99.
+    let shared = tempfile::tempdir().unwrap();
+    let d = Daemon::start_with_path(bin.path());
+    let mut c = Client::ready(&d.sock());
+    let pane_a = open(
+        &mut c,
+        shared.path(),
+        &["/bin/sh", "-c", "gh pr create --fill; exec sleep 10"],
+    );
+    let pane_b = open(
+        &mut c,
+        shared.path(),
+        &["/bin/sh", "-c", "gh pr view 99; exec sleep 10"],
+    );
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    let mut found = None;
+    while std::time::Instant::now() < deadline {
+        if let Ok(QueryReply::Model { model, .. }) = c.query(Query::Model)
+            && let Some(sa) = model.session_in(pane_a)
+            && let Some(pr) = sa
+                .prs
+                .iter()
+                .find(|p| p.url == "https://github.com/acme/other/pull/77" && p.state.is_some())
+        {
+            found = Some((
+                pr.clone(),
+                model
+                    .session_in(pane_b)
+                    .map(|sb| sb.prs.clone())
+                    .unwrap_or_default(),
+            ));
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    let (pr, sibling_prs) = found.expect("pane_a should track PR #77 via the gh shim");
+    assert_eq!(pr.number, 77);
+    assert_eq!(pr.title.as_deref(), Some("Fix billing"));
+    assert_eq!(pr.state.as_deref(), Some("OPEN"));
+    assert_eq!(pr.head.as_deref(), Some("fix/billing"));
+    assert!(
+        sibling_prs.is_empty(),
+        "pane_b should never inherit pane_a's PR or attach a viewed PR: {sibling_prs:?}"
+    );
+}

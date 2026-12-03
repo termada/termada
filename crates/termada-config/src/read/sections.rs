@@ -11,6 +11,7 @@ impl Reader<'_> {
         let p = "terminal";
         self.unknown(t, p, &[]);
         set(&mut term.kitty_graphics, self.bool(t, p, "kitty_graphics")?);
+        set(&mut term.track_cli_prs, self.bool(t, p, "track_cli_prs")?);
         set(&mut term.default_shell, self.string(t, p, "default_shell")?);
         set(
             &mut term.shell_mode,

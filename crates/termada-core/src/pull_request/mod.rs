@@ -119,24 +119,19 @@ pub fn refresh_by_url(url: &str, gh: &OsStr, limit: Duration) -> Result<TrackedP
     Ok(TrackedPr::from_pull_request(&pr, termada_proto::now_ms()))
 }
 
-/// Discovers the pull request for `branch` (or the checked-out `HEAD` branch
-/// when `None`) in `dir`, skipping non-git folders, detached `HEAD`, default
-/// branches, and repositories with no git remote.
+/// Discovers the pull request for the checked-out `HEAD` branch in `dir`,
+/// skipping non-git folders, detached `HEAD`, default branches, and
+/// repositories with no git remote.
 pub fn discover_branch_pr(
     dir: &Path,
-    branch: Option<&str>,
     gh: &OsStr,
     limit: Duration,
 ) -> Result<Option<TrackedPr>, String> {
     let Ok(top) = termada_review::git::repo_root(dir) else {
         return Ok(None);
     };
-    let head = match branch {
-        Some(name) if !name.is_empty() => name.to_owned(),
-        _ => match current_branch(&top) {
-            Some(name) => name,
-            None => return Ok(None),
-        },
+    let Some(head) = current_branch(&top) else {
+        return Ok(None);
     };
     if is_default_branch(&top, &head) {
         return Ok(None);
@@ -145,36 +140,24 @@ pub fn discover_branch_pr(
         return Ok(None);
     }
     let deadline = Instant::now() + limit;
-    let raw = match branch {
-        Some(name) => run(
-            &top,
-            gh,
-            &["pr", "view", name, "--json", TRACK_FIELDS],
-            deadline,
-            limit,
-        ),
-        None => run(
-            &top,
-            gh,
-            &["pr", "view", "--json", TRACK_FIELDS],
-            deadline,
-            limit,
-        ),
-    };
-    let raw = match raw {
+    let raw = match run(
+        &top,
+        gh,
+        &["pr", "view", "--json", TRACK_FIELDS],
+        deadline,
+        limit,
+    ) {
         Ok(raw) => raw,
-        Err(why) if why == NO_PULL_REQUEST => {
-            match fallback_branch_pr(&top, Some(&head), gh, deadline, limit) {
-                Some(num) => run(
-                    &top,
-                    gh,
-                    &["pr", "view", &num.to_string(), "--json", TRACK_FIELDS],
-                    deadline,
-                    limit,
-                )?,
-                None => return Ok(None),
-            }
-        }
+        Err(why) if why == NO_PULL_REQUEST => match fallback_branch_pr(&top, gh, deadline, limit) {
+            Some(num) => run(
+                &top,
+                gh,
+                &["pr", "view", &num.to_string(), "--json", TRACK_FIELDS],
+                deadline,
+                limit,
+            )?,
+            None => return Ok(None),
+        },
         Err(why) => return Err(why),
     };
     let view: View = parse(&raw)?;
@@ -229,18 +212,16 @@ fn read(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Result<Pu
         limit,
     ) {
         Ok(raw) => raw,
-        Err(why) if why == NO_PULL_REQUEST => {
-            match fallback_branch_pr(top, None, gh, deadline, limit) {
-                Some(num) => run(
-                    top,
-                    gh,
-                    &["pr", "view", &num.to_string(), "--json", VIEW_FIELDS],
-                    deadline,
-                    limit,
-                )?,
-                None => return Err(why),
-            }
-        }
+        Err(why) if why == NO_PULL_REQUEST => match fallback_branch_pr(top, gh, deadline, limit) {
+            Some(num) => run(
+                top,
+                gh,
+                &["pr", "view", &num.to_string(), "--json", VIEW_FIELDS],
+                deadline,
+                limit,
+            )?,
+            None => return Err(why),
+        },
         Err(why) => return Err(why),
     };
     let view: View = parse(&view)?;
@@ -254,22 +235,13 @@ fn read(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Result<Pu
 
 /// Fallback when `gh pr view` finds no tracking PR for the branch
 /// (e.g. fork/upstream setups or unpushed tracking refs): looks up the newest
-/// PR whose head branch matches `branch` (or `HEAD` when `None`).
-fn fallback_branch_pr(
-    top: &Path,
-    branch: Option<&str>,
-    gh: &OsStr,
-    deadline: Instant,
-    limit: Duration,
-) -> Option<u64> {
+/// PR whose head branch matches `HEAD`.
+fn fallback_branch_pr(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Option<u64> {
     #[derive(Deserialize)]
     struct Item {
         number: u64,
     }
-    let branch = match branch {
-        Some(name) if !name.is_empty() => name.to_owned(),
-        _ => current_branch(top)?,
-    };
+    let branch = current_branch(top)?;
     let out = run(
         top,
         gh,
@@ -830,7 +802,7 @@ mod tests {
         let must_not_run = s.script("echo 'gh should not be invoked' >&2; exit 99");
         // Local-only repository (no remote): returns Ok(None) without calling `gh`.
         assert_eq!(
-            discover_branch_pr(s.repo.path(), None, must_not_run.as_os_str(), LIMIT).unwrap(),
+            discover_branch_pr(s.repo.path(), must_not_run.as_os_str(), LIMIT).unwrap(),
             None
         );
 
@@ -861,7 +833,7 @@ mod tests {
         ]);
 
         // On a feature branch with a remote: discovers the branch's PR through `gh`.
-        let found = discover_branch_pr(s.repo.path(), None, s.gh(VIEW, "[]").as_os_str(), LIMIT)
+        let found = discover_branch_pr(s.repo.path(), s.gh(VIEW, "[]").as_os_str(), LIMIT)
             .unwrap()
             .expect("expected PR on feature branch");
         assert_eq!(found.number, 12);
@@ -871,19 +843,8 @@ mod tests {
         // On the default branch: returns Ok(None) without calling `gh`.
         git(&["checkout", "-q", "main"]);
         assert_eq!(
-            discover_branch_pr(s.repo.path(), None, must_not_run.as_os_str(), LIMIT).unwrap(),
+            discover_branch_pr(s.repo.path(), must_not_run.as_os_str(), LIMIT).unwrap(),
             None
         );
-
-        // Named non-default branch discovery still finds `work` even while `main` is checked out.
-        let named = discover_branch_pr(
-            s.repo.path(),
-            Some("work"),
-            s.gh(VIEW, "[]").as_os_str(),
-            LIMIT,
-        )
-        .unwrap()
-        .expect("expected PR for named branch while on main");
-        assert_eq!(named.number, 12);
     }
 }

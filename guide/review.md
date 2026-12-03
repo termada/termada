@@ -186,14 +186,14 @@ card has three sections:
   you typed.
 - **Pull requests**, for a repository with a remote or any verified PRs
   tracked on the session: shows the current branch's PR plus every verified PR
-  the session created or touched (Open/Draft first, then the 5 newest
-  Merged/Closed PRs with a summary count for older ones), with live checks,
-  review decision, and comments. `↗` opens the PR in your browser locally — or
-  copies the URL to your clipboard over SSH/mosh (via OSC 52) instead of
-  trying to launch a remote browser. `Send the feedback to the agent` queues
-  failing checks and comments through the agent's comment queue. Without a PR,
-  `+` or `Create a pull request` opens one, or says why it cannot (`gh` not
-  signed in or not installed).
+  the session created or touched (via `gh pr create` in that pane, active
+  branch discovery, or `report_pr`), with live checks, review decision, and
+  comments. `↗` opens the PR in your browser locally — or copies the URL to
+  your clipboard over SSH/mosh (via OSC 52) instead of trying to launch a
+  remote browser. `Send the feedback to the agent` queues failing checks and
+  comments through the agent's comment queue. Without a PR, `+` or
+  `Create a pull request` opens one, or says why it cannot (`gh` not signed in
+  or not installed).
 - **Running**: the commands running beside the agent, a page's port on
   its right to open it, and `View all` for the panel's Processes tab.
 

@@ -672,6 +672,9 @@ pub struct TerminalConfig {
     /// protocol: new panes read them, and windows draw them where the
     /// terminal can.
     pub kitty_graphics: bool,
+    /// Record pull requests created with `gh pr create` inside panes on the
+    /// session that created them, via a transparent `gh` shim on `PATH`.
+    pub track_cli_prs: bool,
 }
 
 impl Default for TerminalConfig {
@@ -681,6 +684,7 @@ impl Default for TerminalConfig {
             shell_mode: ShellMode::default(),
             new_cwd: NewCwd::default(),
             kitty_graphics: true,
+            track_cli_prs: true,
         }
     }
 }
