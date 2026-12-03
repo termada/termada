@@ -769,6 +769,15 @@ pub static SETTINGS: &[Setting] = &[
     )
     .applies(NewPanes),
     setting(
+        "terminal.track_cli_prs",
+        Terminal,
+        "Track CLI pull requests",
+        "Attach pull requests created with `gh pr create` inside a pane directly to that session via a transparent `gh` shim on PATH.",
+        Toggle,
+        |c| on(c.terminal.track_cli_prs),
+    )
+    .applies(NewPanes),
+    setting(
         "advanced.scrollback_limit_bytes",
         Terminal,
         "Scrollback bytes",

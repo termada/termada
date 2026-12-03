@@ -2,9 +2,11 @@
 //! user's own `gh`, in the repository's top folder. Runs programs and
 //! waits on them, so callers keep it off the core.
 
+mod discover;
 mod watch;
 
-pub(crate) use watch::{BG_LIMIT, PrVerify, branch_discovery_for_events, spawn_refresher};
+pub(crate) use discover::{PrVerify, branch_discovery_for_events};
+pub(crate) use watch::{BG_LIMIT, spawn_refresher};
 
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read};
@@ -25,6 +27,11 @@ reviewDecision,statusCheckRollup,reviews,comments";
 /// Lighter fields used when refreshing tracked PRs by URL (no comment bodies).
 const TRACK_FIELDS: &str = "number,title,url,state,isDraft,baseRefName,headRefName,\
 reviewDecision,statusCheckRollup";
+
+/// Fields used when verifying whether a PR URL mentioned in a turn belongs to
+/// that turn (adds author and create/merge timestamps).
+const INSPECT_FIELDS: &str = "number,title,url,state,isDraft,baseRefName,headRefName,\
+reviewDecision,statusCheckRollup,author,createdAt,mergedAt";
 
 /// What a branch with no pull request says.
 const NO_PULL_REQUEST: &str = "no pull request for this branch";
@@ -103,6 +110,19 @@ fn problem(top: Option<PathBuf>, why: String) -> PullRequestReply {
     }
 }
 
+/// Live PR metadata plus author and lifecycle timestamps for turn verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrInspection {
+    /// Tracked pull request record ready for persistence.
+    pub pr: TrackedPr,
+    /// GitHub login of the pull request's author, when reported.
+    pub author: Option<String>,
+    /// When the pull request was created (Unix milliseconds).
+    pub created_ms: Option<i64>,
+    /// When the pull request was merged (Unix milliseconds).
+    pub merged_ms: Option<i64>,
+}
+
 /// Refreshes one tracked pull request directly by its canonical URL, without
 /// requiring a git checkout in the current working directory.
 pub fn refresh_by_url(url: &str, gh: &OsStr, limit: Duration) -> Result<TrackedPr, String> {
@@ -119,24 +139,119 @@ pub fn refresh_by_url(url: &str, gh: &OsStr, limit: Duration) -> Result<TrackedP
     Ok(TrackedPr::from_pull_request(&pr, termada_proto::now_ms()))
 }
 
-/// Discovers the pull request for `branch` (or the checked-out `HEAD` branch
-/// when `None`) in `dir`, skipping non-git folders, detached `HEAD`, default
-/// branches, and repositories with no git remote.
+/// Inspects one pull request by canonical URL, returning its tracked record
+/// along with author login and creation/merge timestamps.
+pub fn inspect_by_url(url: &str, gh: &OsStr, limit: Duration) -> Result<PrInspection, String> {
+    let dir = std::env::temp_dir();
+    let raw = run(
+        &dir,
+        gh,
+        &["pr", "view", url, "--json", INSPECT_FIELDS],
+        Instant::now() + limit,
+        limit,
+    )?;
+    let view: View = parse(&raw)?;
+    let author = view
+        .author
+        .as_ref()
+        .map(|a| a.login.clone())
+        .filter(|s| !s.is_empty());
+    let created_ms = view.created_at.as_deref().map(millis).filter(|&ms| ms > 0);
+    let merged_ms = view.merged_at.as_deref().map(millis).filter(|&ms| ms > 0);
+    let pr = assemble(view, Vec::new());
+    Ok(PrInspection {
+        pr: TrackedPr::from_pull_request(&pr, termada_proto::now_ms()),
+        author,
+        created_ms,
+        merged_ms,
+    })
+}
+
+/// Returns the GitHub login signed into `gh`, or `None` when unavailable.
+pub fn gh_login(gh: &OsStr, limit: Duration) -> Option<String> {
+    let dir = std::env::temp_dir();
+    let raw = run(
+        &dir,
+        gh,
+        &["api", "user", "--jq", ".login"],
+        Instant::now() + limit,
+        limit,
+    )
+    .ok()?;
+    let login = raw.trim().to_owned();
+    (!login.is_empty()).then_some(login)
+}
+
+/// Lists canonical GitHub pull request URLs associated with commit `sha` in
+/// the repository at `dir` via `GET /repos/{owner}/{repo}/commits/{sha}/pulls`.
+pub fn discover_commit_prs(
+    dir: &Path,
+    sha: &str,
+    gh: &OsStr,
+    limit: Duration,
+) -> Result<Vec<String>, String> {
+    #[derive(Deserialize)]
+    struct CommitPr {
+        #[serde(default)]
+        html_url: String,
+    }
+    if sha.len() < 7 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(Vec::new());
+    }
+    let Ok(top) = termada_review::git::repo_root(dir) else {
+        return Ok(Vec::new());
+    };
+    let Some(remote) = termada_review::git::remote_url(&top) else {
+        return Ok(Vec::new());
+    };
+    let endpoint = match github_owner_repo(&remote) {
+        Some((owner, repo)) => format!("repos/{owner}/{repo}/commits/{sha}/pulls"),
+        None => format!("repos/{{owner}}/{{repo}}/commits/{sha}/pulls"),
+    };
+    let raw = run(&top, gh, &["api", &endpoint], Instant::now() + limit, limit)?;
+    let items: Vec<CommitPr> = parse(&raw)?;
+    let mut out = Vec::new();
+    for item in items {
+        if let Some(pr) = TrackedPr::from_url(&item.html_url, 0)
+            && !out.contains(&pr.url)
+        {
+            out.push(pr.url);
+        }
+    }
+    Ok(out)
+}
+
+/// Extracts `(owner, repo)` from a GitHub HTTPS or SSH remote URL.
+fn github_owner_repo(remote: &str) -> Option<(&str, &str)> {
+    let trimmed = remote.trim().trim_end_matches('/');
+    let path = trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))
+        .or_else(|| trimmed.strip_prefix("git@github.com:"))
+        .or_else(|| trimmed.strip_prefix("ssh://git@github.com/"))?;
+    let mut parts = path.split('/');
+    let owner = parts.next()?;
+    let raw_repo = parts.next()?;
+    let repo = raw_repo.strip_suffix(".git").unwrap_or(raw_repo);
+    if owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    Some((owner, repo))
+}
+
+/// Discovers the pull request for the checked-out `HEAD` branch in `dir`,
+/// skipping non-git folders, detached `HEAD`, default branches, and
+/// repositories with no git remote.
 pub fn discover_branch_pr(
     dir: &Path,
-    branch: Option<&str>,
     gh: &OsStr,
     limit: Duration,
 ) -> Result<Option<TrackedPr>, String> {
     let Ok(top) = termada_review::git::repo_root(dir) else {
         return Ok(None);
     };
-    let head = match branch {
-        Some(name) if !name.is_empty() => name.to_owned(),
-        _ => match current_branch(&top) {
-            Some(name) => name,
-            None => return Ok(None),
-        },
+    let Some(head) = current_branch(&top) else {
+        return Ok(None);
     };
     if is_default_branch(&top, &head) {
         return Ok(None);
@@ -145,36 +260,24 @@ pub fn discover_branch_pr(
         return Ok(None);
     }
     let deadline = Instant::now() + limit;
-    let raw = match branch {
-        Some(name) => run(
-            &top,
-            gh,
-            &["pr", "view", name, "--json", TRACK_FIELDS],
-            deadline,
-            limit,
-        ),
-        None => run(
-            &top,
-            gh,
-            &["pr", "view", "--json", TRACK_FIELDS],
-            deadline,
-            limit,
-        ),
-    };
-    let raw = match raw {
+    let raw = match run(
+        &top,
+        gh,
+        &["pr", "view", "--json", TRACK_FIELDS],
+        deadline,
+        limit,
+    ) {
         Ok(raw) => raw,
-        Err(why) if why == NO_PULL_REQUEST => {
-            match fallback_branch_pr(&top, Some(&head), gh, deadline, limit) {
-                Some(num) => run(
-                    &top,
-                    gh,
-                    &["pr", "view", &num.to_string(), "--json", TRACK_FIELDS],
-                    deadline,
-                    limit,
-                )?,
-                None => return Ok(None),
-            }
-        }
+        Err(why) if why == NO_PULL_REQUEST => match fallback_branch_pr(&top, gh, deadline, limit) {
+            Some(num) => run(
+                &top,
+                gh,
+                &["pr", "view", &num.to_string(), "--json", TRACK_FIELDS],
+                deadline,
+                limit,
+            )?,
+            None => return Ok(None),
+        },
         Err(why) => return Err(why),
     };
     let view: View = parse(&raw)?;
@@ -229,18 +332,16 @@ fn read(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Result<Pu
         limit,
     ) {
         Ok(raw) => raw,
-        Err(why) if why == NO_PULL_REQUEST => {
-            match fallback_branch_pr(top, None, gh, deadline, limit) {
-                Some(num) => run(
-                    top,
-                    gh,
-                    &["pr", "view", &num.to_string(), "--json", VIEW_FIELDS],
-                    deadline,
-                    limit,
-                )?,
-                None => return Err(why),
-            }
-        }
+        Err(why) if why == NO_PULL_REQUEST => match fallback_branch_pr(top, gh, deadline, limit) {
+            Some(num) => run(
+                top,
+                gh,
+                &["pr", "view", &num.to_string(), "--json", VIEW_FIELDS],
+                deadline,
+                limit,
+            )?,
+            None => return Err(why),
+        },
         Err(why) => return Err(why),
     };
     let view: View = parse(&view)?;
@@ -254,22 +355,13 @@ fn read(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Result<Pu
 
 /// Fallback when `gh pr view` finds no tracking PR for the branch
 /// (e.g. fork/upstream setups or unpushed tracking refs): looks up the newest
-/// PR whose head branch matches `branch` (or `HEAD` when `None`).
-fn fallback_branch_pr(
-    top: &Path,
-    branch: Option<&str>,
-    gh: &OsStr,
-    deadline: Instant,
-    limit: Duration,
-) -> Option<u64> {
+/// PR whose head branch matches `HEAD`.
+fn fallback_branch_pr(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Option<u64> {
     #[derive(Deserialize)]
     struct Item {
         number: u64,
     }
-    let branch = match branch {
-        Some(name) if !name.is_empty() => name.to_owned(),
-        _ => current_branch(top)?,
-    };
+    let branch = current_branch(top)?;
     let out = run(
         top,
         gh,
@@ -377,6 +469,12 @@ struct View {
     head_ref_name: String,
     #[serde(default)]
     review_decision: Option<String>,
+    #[serde(default)]
+    author: Option<Author>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    merged_at: Option<String>,
     #[serde(default)]
     status_check_rollup: Vec<Rollup>,
     #[serde(default)]
@@ -830,7 +928,7 @@ mod tests {
         let must_not_run = s.script("echo 'gh should not be invoked' >&2; exit 99");
         // Local-only repository (no remote): returns Ok(None) without calling `gh`.
         assert_eq!(
-            discover_branch_pr(s.repo.path(), None, must_not_run.as_os_str(), LIMIT).unwrap(),
+            discover_branch_pr(s.repo.path(), must_not_run.as_os_str(), LIMIT).unwrap(),
             None
         );
 
@@ -861,7 +959,7 @@ mod tests {
         ]);
 
         // On a feature branch with a remote: discovers the branch's PR through `gh`.
-        let found = discover_branch_pr(s.repo.path(), None, s.gh(VIEW, "[]").as_os_str(), LIMIT)
+        let found = discover_branch_pr(s.repo.path(), s.gh(VIEW, "[]").as_os_str(), LIMIT)
             .unwrap()
             .expect("expected PR on feature branch");
         assert_eq!(found.number, 12);
@@ -871,19 +969,37 @@ mod tests {
         // On the default branch: returns Ok(None) without calling `gh`.
         git(&["checkout", "-q", "main"]);
         assert_eq!(
-            discover_branch_pr(s.repo.path(), None, must_not_run.as_os_str(), LIMIT).unwrap(),
+            discover_branch_pr(s.repo.path(), must_not_run.as_os_str(), LIMIT).unwrap(),
             None
         );
+    }
 
-        // Named non-default branch discovery still finds `work` even while `main` is checked out.
-        let named = discover_branch_pr(
-            s.repo.path(),
-            Some("work"),
-            s.gh(VIEW, "[]").as_os_str(),
-            LIMIT,
-        )
-        .unwrap()
-        .expect("expected PR for named branch while on main");
-        assert_eq!(named.number, 12);
+    #[test]
+    fn discover_commit_prs_queries_github_commit_pulls_for_https_and_ssh_remotes() {
+        assert_eq!(
+            github_owner_repo("https://github.com/acme/app.git"),
+            Some(("acme", "app"))
+        );
+        assert_eq!(
+            github_owner_repo("git@github.com:acme/app.git"),
+            Some(("acme", "app"))
+        );
+        let s = Setup::new();
+        let ok = Command::new("git")
+            .args(["remote", "add", "origin", "git@github.com:acme/app.git"])
+            .current_dir(s.repo.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let gh = s.script(
+            r#"if [ "$1" = "api" ] && [ "$2" = "repos/acme/app/commits/abcdef12/pulls" ]; then
+  echo '[{"html_url":"https://github.com/acme/app/pull/42"}]'
+fi"#,
+        );
+        let urls = discover_commit_prs(s.repo.path(), "abcdef12", gh.as_os_str(), LIMIT).unwrap();
+        assert_eq!(urls, vec!["https://github.com/acme/app/pull/42"]);
     }
 }

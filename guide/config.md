@@ -115,6 +115,13 @@ machine come over ssh or Termada Link like its screens.
 `[terminal] kitty_graphics = false` turns them off: new panes stop reading
 them and windows stop asking.
 
+When `gh` is installed, new panes prepend `<data>/shims` to `PATH` with a
+transparent `gh` symlink to `termada` so pull requests created via
+`gh pr create` inside a pane attach directly to that session — across every
+agent, worktree, and sibling repository — while all other `gh` commands pass
+directly to real `gh` via `exec`. `[terminal] track_cli_prs = false` turns this
+off so new panes leave `PATH` untouched.
+
 The window also passes those colours to every machine it shows, so a
 program in a pane that asks for the background colour (OSC 11) or for light
 or dark (`CSI ? 996 n`) is answered with the terminal's, and one that turned

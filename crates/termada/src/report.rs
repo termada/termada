@@ -559,6 +559,29 @@ pub fn wait_for_answer(sock: &Path, report: &PaneReport) -> Option<Answer> {
     }
 }
 
+/// True when this process runs inside a Termada pane with a socket to report to.
+#[cfg(unix)]
+pub(crate) fn has_pane_target() -> bool {
+    target().is_some()
+}
+
+/// Reports a pull request URL created inside the current Termada pane.
+/// Best-effort within [`BUDGET`]; never blocks or fails the caller.
+#[cfg(unix)]
+pub(crate) fn report_pr(url: String) {
+    let Some((sock, pane)) = target() else {
+        return;
+    };
+    let report = PaneReport {
+        pane,
+        source: "termada:gh".to_owned(),
+        seq: clock(),
+        body: ReportBody::Pr { url },
+        unplaced: None,
+    };
+    let _ = send(&sock, &report, Instant::now() + BUDGET);
+}
+
 /// The pane this runs in, from the environment the daemon gave it.
 fn target() -> Option<(PathBuf, PaneId)> {
     if std::env::var("TERMADA_ENV").ok()? != "1" {

@@ -103,6 +103,7 @@ use crate::store::{Store, StoreError};
 use termada_support::local;
 
 pub use jobs::make_worktree;
+pub use panes::SHIM_DIR_VAR;
 pub use paths::{Paths, PathsError};
 pub(crate) use termada_proto::now_ms;
 
@@ -240,7 +241,8 @@ pub async fn run_daemon(
     tokio::spawn(link::run(hub.link.clone(), hub.clone()));
     tokio::spawn(clipboard::run(hub.clipboard.clone()));
     git_watch::spawn(store.clone(), hub.core.clone());
-    pull_request::spawn_refresher(store.clone(), hub.core.clone(), pr_verify_rx);
+    let (recovery_tx, recovery_rx) = tokio::sync::oneshot::channel();
+    pull_request::spawn_refresher(store.clone(), hub.core.clone(), pr_verify_rx, recovery_rx);
     tokio::spawn(reports::serve(reports, facts.clone()));
     catalog.spawn();
     releases.spawn();
@@ -257,7 +259,12 @@ pub async fn run_daemon(
         store.clone(),
     ));
     if let Some(found) = found {
-        tokio::spawn(recovery::recover(found, runtime, facts));
+        tokio::spawn(async move {
+            recovery::recover(found, runtime, facts).await;
+            let _ = recovery_tx.send(());
+        });
+    } else {
+        let _ = recovery_tx.send(());
     }
     let stop = stop_asked().map_err(io_err("cannot watch for a request to stop"))?;
     tokio::pin!(stop);
