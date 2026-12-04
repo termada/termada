@@ -491,6 +491,93 @@ fn pr_feedback_overlay_renders_at_phone_width_without_reverse_video() {
 }
 
 #[test]
+fn pr_feedback_overlay_cleans_html_and_scrolls_long_comments_with_mouse_and_keys() {
+    use ratatui::layout::{Position, Rect};
+    use termada_proto::{Mods, MouseInput, MouseKind};
+
+    let mut view = view_at(160);
+    let mut pr = pr();
+    let long_body = format!(
+        "<!-- bot-marker -->\n<details>\n<summary><a href=\"https://example.com/issue/9\">Summary heading</a></summary>\n<p>\n{}\nFinal actionable paragraph.\n</p>\n</details>",
+        (1..=45)
+            .map(|n| format!("Line {n} of review explanation."))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    );
+    pr.checks.clear();
+    pr.comments = vec![
+        PrComment {
+            author: "review-bot".into(),
+            body: long_body,
+            path: None,
+            line: None,
+            hunk: Vec::new(),
+            at_ms: NOW_MS - HOUR_MS,
+            url: Some("https://example.com/pull/12#c1".into()),
+            resolved: false,
+            outdated: false,
+        },
+        PrComment {
+            author: "alice".into(),
+            body: "Second comment.".into(),
+            path: Some("src/store.rs".into()),
+            line: Some(12),
+            hunk: vec!["+    250".into()],
+            at_ms: NOW_MS - HOUR_MS,
+            url: Some("https://example.com/pull/12#r1".into()),
+            resolved: false,
+            outdated: false,
+        },
+    ];
+    card_with(&mut view, pr);
+    choose(&mut view, &Act::ReviewFeedback);
+    press(&mut view, KeyCode::Enter);
+
+    let area = Rect::new(0, 0, 160, 40);
+    let top = render(&view, 160, 40);
+    assert!(top.contains("Summary heading"), "{top}");
+    assert!(!top.contains("<!-- bot-marker -->"), "{top}");
+    assert!(!top.contains("Final actionable paragraph."), "{top}");
+
+    // Mouse wheel over the detail pane scrolls the comment without moving list cursor.
+    let detail_pos = Position::new(80, 24);
+    for _ in 0..35 {
+        control::mouse(
+            &mut view,
+            area,
+            MouseInput {
+                kind: MouseKind::ScrollDown,
+                col: detail_pos.x,
+                row: detail_pos.y,
+                mods: Mods::NONE,
+            },
+        );
+    }
+    let bottom = render(&view, 160, 40);
+    assert!(
+        bottom.contains("Final actionable paragraph."),
+        "scrolling down over the detail pane should reach the bottom\n{bottom}"
+    );
+    // Still on row 0 (`review-bot`), not shifted to row 1 (`alice`).
+    assert!(bottom.contains("@review-bot · comment"), "{bottom}");
+
+    // `g` jumps back to top and `G` jumps straight to bottom.
+    press(&mut view, KeyCode::Char('g'));
+    let back_top = render(&view, 160, 40);
+    assert!(back_top.contains("Summary heading"), "{back_top}");
+    assert!(
+        !back_top.contains("Final actionable paragraph."),
+        "{back_top}"
+    );
+    press(&mut view, KeyCode::Char('G'));
+    let back_bottom = render(&view, 160, 40);
+    assert!(
+        back_bottom.contains("Final actionable paragraph."),
+        "{back_bottom}"
+    );
+}
+
+#[test]
 fn card_says_why_there_is_no_pull_request() {
     let mut view = view_at(200);
     branch(&mut view, status());

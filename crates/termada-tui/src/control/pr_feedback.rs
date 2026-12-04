@@ -6,12 +6,12 @@ use std::path::PathBuf;
 
 use ratatui::layout::{Position, Rect};
 use termada_proto::{
-    Command, DiffScope, DiffSide, KeyCode, KeyInput, LineRange, MouseButton, MouseKind, PaneId,
-    PrCheckState, PullRequest,
+    Command, DiffScope, DiffSide, KeyCode, KeyInput, LineRange, Mods, MouseButton, MouseKind,
+    PaneId, PrCheckState, PullRequest,
 };
 
 use super::{After, Effect};
-use crate::draw::pr_feedback::{self, Hit};
+use crate::draw::pr_feedback::{self, Hit, ScrollTarget};
 use crate::view::{ClientView, FeedbackItem, FeedbackKind, Overlay, PrFeedbackState};
 
 /// Opens the PR feedback triage overlay for `pane`'s branch pull request.
@@ -87,33 +87,72 @@ fn build_items(pr: &PullRequest) -> Vec<FeedbackItem> {
 /// Handles a key press while the PR feedback overlay is open.
 pub(super) fn key(
     view: &mut ClientView,
+    area: Rect,
     mut state: PrFeedbackState,
     key: &KeyInput,
 ) -> Vec<Effect> {
     let visible = state.visible_indices();
     let last = visible.len().saturating_sub(1);
+    let ctrl = key.mods.contains(Mods::CTRL);
     match key.code {
         KeyCode::Esc => {
             view.overlay = None;
             return Vec::new();
         }
-        KeyCode::Down | KeyCode::Char('j') => {
+        KeyCode::Down | KeyCode::Char('j') if !ctrl => {
             if state.cursor < last {
                 state.cursor += 1;
                 state.detail_scroll = 0;
             }
         }
-        KeyCode::Up | KeyCode::Char('k') => {
+        KeyCode::Up | KeyCode::Char('k') if !ctrl => {
             if state.cursor > 0 {
                 state.cursor -= 1;
                 state.detail_scroll = 0;
             }
         }
-        KeyCode::PageDown | KeyCode::Char('J') => {
-            state.detail_scroll = state.detail_scroll.saturating_add(4);
+        KeyCode::PageDown => {
+            let (max_scroll, page) = pr_feedback::detail_scroll_bounds(view, area, &state);
+            state.detail_scroll = state
+                .detail_scroll
+                .min(max_scroll)
+                .saturating_add(page)
+                .min(max_scroll);
         }
-        KeyCode::PageUp | KeyCode::Char('K') => {
-            state.detail_scroll = state.detail_scroll.saturating_sub(4);
+        KeyCode::PageUp => {
+            let (max_scroll, page) = pr_feedback::detail_scroll_bounds(view, area, &state);
+            state.detail_scroll = state.detail_scroll.min(max_scroll).saturating_sub(page);
+        }
+        KeyCode::Char('d') if ctrl => {
+            let (max_scroll, page) = pr_feedback::detail_scroll_bounds(view, area, &state);
+            state.detail_scroll = state
+                .detail_scroll
+                .min(max_scroll)
+                .saturating_add(page)
+                .min(max_scroll);
+        }
+        KeyCode::Char('u') if ctrl => {
+            let (max_scroll, page) = pr_feedback::detail_scroll_bounds(view, area, &state);
+            state.detail_scroll = state.detail_scroll.min(max_scroll).saturating_sub(page);
+        }
+        KeyCode::Char('J') => {
+            let (max_scroll, _) = pr_feedback::detail_scroll_bounds(view, area, &state);
+            state.detail_scroll = state
+                .detail_scroll
+                .min(max_scroll)
+                .saturating_add(3)
+                .min(max_scroll);
+        }
+        KeyCode::Char('K') => {
+            let (max_scroll, _) = pr_feedback::detail_scroll_bounds(view, area, &state);
+            state.detail_scroll = state.detail_scroll.min(max_scroll).saturating_sub(3);
+        }
+        KeyCode::Char('g') if !ctrl => {
+            state.detail_scroll = 0;
+        }
+        KeyCode::Char('G') => {
+            let (max_scroll, _) = pr_feedback::detail_scroll_bounds(view, area, &state);
+            state.detail_scroll = max_scroll;
         }
         KeyCode::Char(' ' | 'x') => {
             let cursor = state.cursor;
@@ -154,17 +193,37 @@ pub(super) fn mouse(
     let last = visible.len().saturating_sub(1);
     match kind {
         MouseKind::ScrollUp => {
-            if state.cursor > 0 {
-                state.cursor -= 1;
-                state.detail_scroll = 0;
+            match pr_feedback::scroll_target(view, area, &state, at) {
+                ScrollTarget::List => {
+                    if state.cursor > 0 {
+                        state.cursor -= 1;
+                        state.detail_scroll = 0;
+                    }
+                }
+                ScrollTarget::Detail => {
+                    let (max_scroll, _) = pr_feedback::detail_scroll_bounds(view, area, &state);
+                    state.detail_scroll = state.detail_scroll.min(max_scroll).saturating_sub(3);
+                }
             }
             view.overlay = Some(Overlay::PrFeedback(Box::new(state)));
             Vec::new()
         }
         MouseKind::ScrollDown => {
-            if state.cursor < last {
-                state.cursor += 1;
-                state.detail_scroll = 0;
+            match pr_feedback::scroll_target(view, area, &state, at) {
+                ScrollTarget::List => {
+                    if state.cursor < last {
+                        state.cursor += 1;
+                        state.detail_scroll = 0;
+                    }
+                }
+                ScrollTarget::Detail => {
+                    let (max_scroll, _) = pr_feedback::detail_scroll_bounds(view, area, &state);
+                    state.detail_scroll = state
+                        .detail_scroll
+                        .min(max_scroll)
+                        .saturating_add(3)
+                        .min(max_scroll);
+                }
             }
             view.overlay = Some(Overlay::PrFeedback(Box::new(state)));
             Vec::new()
@@ -174,7 +233,10 @@ pub(super) fn mouse(
                 view.overlay = None;
                 Vec::new()
             }
-            Hit::Inside => Vec::new(),
+            Hit::Inside => {
+                view.overlay = Some(Overlay::PrFeedback(Box::new(state)));
+                Vec::new()
+            }
             Hit::Checkbox(i) => {
                 if state.cursor != i {
                     state.cursor = i;
@@ -207,7 +269,10 @@ pub(super) fn mouse(
                 Vec::new()
             }
         },
-        _ => Vec::new(),
+        _ => {
+            view.overlay = Some(Overlay::PrFeedback(Box::new(state)));
+            Vec::new()
+        }
     }
 }
 

@@ -1,24 +1,24 @@
 //! Pull request feedback triage overlay: inspect failing checks and review
 //! comments, toggle which items to include, and send or queue them in Diff.
 
-use std::path::Path;
+mod format;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Clear, Widget};
 
-use super::{fill, popup, put, truncate, wrap};
+use super::{fill, popup, put, truncate};
 use crate::layout::{self, WidthClass};
-use crate::navigator::age;
 use crate::theme::Palette;
 use crate::view::{ClientView, FeedbackItem, FeedbackKind, PrFeedbackState};
+use format::{detail_heading, detail_lines, format_loc, single_line};
 
 /// Desktop modal widest size.
-const MAX_WIDTH: u16 = 96;
+const MAX_WIDTH: u16 = 118;
 
 /// Desktop modal tallest size.
-const MAX_HEIGHT: u16 = 30;
+const MAX_HEIGHT: u16 = 44;
 
 /// What a mouse click inside the PR feedback overlay hits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +39,15 @@ pub enum Hit {
     Open,
     /// Clicked the show/hide resolved toggle.
     ToggleAll,
+}
+
+/// Which region of the overlay a mouse scroll targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollTarget {
+    /// Scroll the item list cursor.
+    List,
+    /// Scroll the selected item's detail preview.
+    Detail,
 }
 
 /// One laid-out visible row in the list pane.
@@ -105,9 +114,11 @@ pub fn layout(view: &ClientView, screen: Rect, state: &PrFeedbackState) -> Layou
             .saturating_sub(6)
             .clamp(40, MAX_WIDTH)
             .min(screen.width);
-        let desired_h = layout::cells(visible.len()).clamp(3, 12) + 15;
-        let max_h = screen.height.saturating_sub(4).min(MAX_HEIGHT);
-        let height = desired_h.min(max_h).max(14).min(screen.height);
+        let height = screen
+            .height
+            .saturating_sub(4)
+            .clamp(16, MAX_HEIGHT)
+            .min(screen.height);
         Rect {
             x: screen.x + (screen.width.saturating_sub(width)) / 2,
             y: screen.y + (screen.height.saturating_sub(height)) / 2,
@@ -151,9 +162,9 @@ pub fn layout(view: &ClientView, screen: Rect, state: &PrFeedbackState) -> Layou
     let list_h = if rem <= 4 {
         rem / 2
     } else {
-        let half = (rem / 2).max(3);
-        let desired = layout::cells(visible.len()).clamp(3, half);
-        desired.min(rem.saturating_sub(3))
+        let max_list = (rem / 3).clamp(3, 10);
+        let desired = layout::cells(visible.len()).clamp(2, max_list);
+        desired.min(rem.saturating_sub(4))
     };
     let detail_h = rem.saturating_sub(list_h);
 
@@ -226,6 +237,50 @@ pub fn layout(view: &ClientView, screen: Rect, state: &PrFeedbackState) -> Layou
         rows,
         buttons,
         has_agent,
+    }
+}
+
+/// Returns `(max_scroll, page_step)` for the currently selected item's detail
+/// pane on `screen`, so keyboard and mouse scrolling stay clamped to real bounds.
+pub fn detail_scroll_bounds(
+    view: &ClientView,
+    screen: Rect,
+    state: &PrFeedbackState,
+) -> (usize, usize) {
+    let l = layout(view, screen, state);
+    let height = usize::from(l.detail.height);
+    let Some(item) = state.current() else {
+        return (0, 4);
+    };
+    let lines = detail_lines(
+        item,
+        view.now_ms,
+        usize::from(l.detail.width),
+        &view.palette,
+    );
+    let max_scroll = lines.len().saturating_sub(height);
+    let page = (height / 2).max(4);
+    (max_scroll, page)
+}
+
+/// Decides whether a mouse scroll at `at` scrolls the list or the detail pane.
+pub fn scroll_target(
+    view: &ClientView,
+    screen: Rect,
+    state: &PrFeedbackState,
+    at: Position,
+) -> ScrollTarget {
+    let l = layout(view, screen, state);
+    let list_band = Rect {
+        x: l.outer.x,
+        y: l.list.y,
+        width: l.outer.width,
+        height: l.list.height,
+    };
+    if list_band.contains(at) && state.visible_indices().len() > 1 {
+        ScrollTarget::List
+    } else {
+        ScrollTarget::Detail
     }
 }
 
@@ -411,14 +466,10 @@ pub fn draw(buf: &mut Buffer, screen: Rect, view: &ClientView, state: &PrFeedbac
     // Detail preview pane.
     if let Some(item) = state.current() {
         let lines = detail_lines(item, view.now_ms, usize::from(l.detail.width), &p);
-        let max_scroll = lines.len().saturating_sub(usize::from(l.detail.height));
+        let visible_h = usize::from(l.detail.height);
+        let max_scroll = lines.len().saturating_sub(visible_h);
         let scroll = state.detail_scroll.min(max_scroll);
-        for (dy, (line_text, style)) in lines
-            .iter()
-            .skip(scroll)
-            .take(usize::from(l.detail.height))
-            .enumerate()
-        {
+        for (dy, (line_text, style)) in lines.iter().skip(scroll).take(visible_h).enumerate() {
             let row = Rect {
                 y: l.detail.y.saturating_add(layout::cells(dy)),
                 height: 1,
@@ -432,15 +483,17 @@ pub fn draw(buf: &mut Buffer, screen: Rect, view: &ClientView, state: &PrFeedbac
                 *style,
             );
         }
-        if max_scroll > 0 {
-            let scroll_hint = if scroll < max_scroll {
-                " ↓ PgDn "
+        if max_scroll > 0 && visible_h > 0 {
+            let from = scroll + 1;
+            let to = (scroll + visible_h).min(lines.len());
+            let scroll_hint = if l.narrow {
+                format!(" {from}-{to}/{} ", lines.len())
             } else {
-                " ↑ PgUp "
+                format!(" {from}–{to} / {} · PgUp/PgDn ", lines.len())
             };
-            let w = layout::cols(scroll_hint);
+            let w = layout::cols(&scroll_hint);
             if l.sep2.width > w + 4 {
-                put(buf, l.sep2, l.sep2.width - w - 1, scroll_hint, dim);
+                put(buf, l.sep2, l.sep2.width - w - 1, &scroll_hint, dim);
             }
         }
     }
@@ -454,12 +507,12 @@ pub fn draw(buf: &mut Buffer, screen: Rect, view: &ClientView, state: &PrFeedbac
         if l.narrow {
             "Space ✓ · s send · q queue · a all · Esc"
         } else {
-            "↑↓ move · Space toggle · A all · Enter/s send · q queue · o open · a resolved · Esc"
+            "↑↓ move · Space toggle · A all · J/K scroll · Enter/s send · q queue · o open · a resolved · Esc"
         }
     } else if l.narrow {
         "↑↓ move · o open · a all · Esc close"
     } else {
-        "↑↓ move · o open in browser · a resolved · Esc close"
+        "↑↓ move · J/K scroll · o open in browser · a resolved · Esc close"
     };
     put(
         buf,
@@ -645,109 +698,4 @@ fn draw_buttons(buf: &mut Buffer, l: &Layout, state: &PrFeedbackState, p: &Palet
             );
         }
     }
-}
-
-fn detail_heading(item: &FeedbackItem, narrow: bool) -> String {
-    match &item.kind {
-        FeedbackKind::Check { name } => format!("Check: {name}"),
-        FeedbackKind::Inline {
-            author, path, line, ..
-        } => format!("@{author} · {}", format_loc(path, *line, narrow)),
-        FeedbackKind::Conversation { author } => format!("@{author} · comment"),
-    }
-}
-
-fn detail_lines(
-    item: &FeedbackItem,
-    now_ms: i64,
-    width: usize,
-    p: &Palette,
-) -> Vec<(String, Style)> {
-    let width = width.max(8);
-    let bg = Style::new().bg(p.panel_bg);
-    let text = bg.fg(p.text);
-    let dim = bg.fg(p.overlay0);
-    let mut out: Vec<(String, Style)> = Vec::new();
-
-    // Optional metadata line.
-    let mut meta = Vec::new();
-    if item.at_ms > 0 {
-        meta.push(age(now_ms, item.at_ms));
-    }
-    if let FeedbackKind::Inline {
-        resolved, outdated, ..
-    } = item.kind
-    {
-        if resolved {
-            meta.push("resolved".to_owned());
-        }
-        if outdated {
-            meta.push("outdated".to_owned());
-        }
-    }
-    if !meta.is_empty() {
-        out.push((meta.join(" · "), dim));
-    }
-
-    // Wrapped comment body, preserving paragraph breaks.
-    for para in item.body.trim().lines() {
-        if para.trim().is_empty() {
-            if out.last().is_some_and(|(l, _)| !l.is_empty()) {
-                out.push((String::new(), text));
-            }
-            continue;
-        }
-        for wrapped in wrap(para, width) {
-            out.push((wrapped, text));
-        }
-    }
-
-    // Inline diff hunk preview.
-    if let FeedbackKind::Inline { hunk, .. } = &item.kind
-        && !hunk.is_empty()
-    {
-        if !out.is_empty() {
-            out.push((String::new(), dim));
-        }
-        for line in hunk {
-            let style = if line.starts_with('+') {
-                bg.fg(p.green)
-            } else if line.starts_with('-') {
-                bg.fg(p.red)
-            } else if line.starts_with("@@") {
-                dim
-            } else {
-                bg.fg(p.subtext0)
-            };
-            out.push((line.clone(), style));
-        }
-    }
-
-    if let FeedbackKind::Check { .. } = item.kind
-        && let Some(url) = &item.url
-    {
-        out.push((String::new(), dim));
-        out.push((url.clone(), bg.fg(p.blue)));
-    }
-
-    out
-}
-
-fn format_loc(path: &Path, line: Option<u32>, narrow: bool) -> String {
-    let display = if narrow {
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| path.to_string_lossy().into_owned())
-    } else {
-        path.to_string_lossy().into_owned()
-    };
-    match line {
-        Some(n) => format!("{display}:{n}"),
-        None => display,
-    }
-}
-
-fn single_line(body: &str) -> String {
-    body.split_whitespace().collect::<Vec<_>>().join(" ")
 }
