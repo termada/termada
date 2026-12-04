@@ -205,6 +205,8 @@ pub enum QueryFor {
     Processes { pane: PaneId },
     /// The chat card's pull request of this pane.
     PullRequest { pane: PaneId },
+    /// Full pull request details fetched by URL for an open tracked PR.
+    TrackedPullRequest { pane: PaneId, url: String },
     /// Open the review base picker.
     Branches { pane: PaneId },
     /// Open the link under a ctrl+click.
@@ -232,6 +234,7 @@ impl QueryFor {
                 | Self::Branch { .. }
                 | Self::Processes { .. }
                 | Self::PullRequest { .. }
+                | Self::TrackedPullRequest { .. }
                 | Self::Branches { .. }
         )
     }
@@ -569,7 +572,8 @@ pub fn on_query(
         (
             purpose @ (QueryFor::Branch { .. }
             | QueryFor::Processes { .. }
-            | QueryFor::PullRequest { .. }),
+            | QueryFor::PullRequest { .. }
+            | QueryFor::TrackedPullRequest { .. }),
             result,
         ) => {
             card::on_reply(view, purpose, result);

@@ -283,7 +283,7 @@ fn enter_on_the_pull_request_opens_it() {
 fn review_feedback_opens_overlay_and_sends_checked_items() {
     let mut view = view_at(200);
     card_with(&mut view, pr());
-    choose(&mut view, &Act::ReviewFeedback);
+    choose(&mut view, &Act::ReviewFeedback(None));
     // Opening Review feedback does not send immediately.
     assert!(press(&mut view, KeyCode::Enter).is_empty());
     assert!(matches!(view.overlay, Some(Overlay::PrFeedback(_))));
@@ -339,7 +339,7 @@ fn pr_feedback_overlay_filters_resolved_toggles_and_sends_subset() {
     let card_screen = render(&view, 200, 40);
     assert!(card_screen.contains("Review feedback (3)"), "{card_screen}");
 
-    choose(&mut view, &Act::ReviewFeedback);
+    choose(&mut view, &Act::ReviewFeedback(None));
     press(&mut view, KeyCode::Enter);
     let desktop = render(&view, 200, 40);
     assert!(desktop.contains("3/3 selected"), "{desktop}");
@@ -383,7 +383,7 @@ fn pr_feedback_overlay_filters_resolved_toggles_and_sends_subset() {
 fn pr_feedback_overlay_queues_in_diff_opens_url_and_cancels_cleanly() {
     let mut view = view_at(200);
     card_with(&mut view, pr());
-    choose(&mut view, &Act::ReviewFeedback);
+    choose(&mut view, &Act::ReviewFeedback(None));
     press(&mut view, KeyCode::Enter);
 
     // Move to the inline comment (index 2) and open its URL without closing.
@@ -403,7 +403,7 @@ fn pr_feedback_overlay_queues_in_diff_opens_url_and_cancels_cleanly() {
     // Reopen and queue in Diff (`q`): emits CommentAdd without CommentSend and opens Diff on Branch.
     let p = pane(&view);
     control::toggle_card(&mut view, p);
-    choose(&mut view, &Act::ReviewFeedback);
+    choose(&mut view, &Act::ReviewFeedback(None));
     press(&mut view, KeyCode::Enter);
     press(&mut view, KeyCode::Char(' ')); // uncheck failing check
     press(&mut view, KeyCode::Down);
@@ -435,7 +435,7 @@ fn pr_feedback_on_shell_pane_allows_reading_without_sending() {
     let session = view.focused_session().unwrap().id;
     view.model.sessions.get_mut(&session).unwrap().agent = None;
     card_with(&mut view, pr());
-    choose(&mut view, &Act::ReviewFeedback);
+    choose(&mut view, &Act::ReviewFeedback(None));
     press(&mut view, KeyCode::Enter);
     let got = render(&view, 200, 40);
     assert!(got.contains("no agent in this pane"), "{got}");
@@ -455,7 +455,7 @@ fn pr_feedback_overlay_renders_at_phone_width_without_reverse_video() {
 
     let mut view = view_at(46);
     card_with(&mut view, pr());
-    choose(&mut view, &Act::ReviewFeedback);
+    choose(&mut view, &Act::ReviewFeedback(None));
     press(&mut view, KeyCode::Enter);
     // Highlight the inline comment so its body and diff hunk are shown.
     press(&mut view, KeyCode::Down);
@@ -530,7 +530,7 @@ fn pr_feedback_overlay_cleans_html_and_scrolls_long_comments_with_mouse_and_keys
         },
     ];
     card_with(&mut view, pr);
-    choose(&mut view, &Act::ReviewFeedback);
+    choose(&mut view, &Act::ReviewFeedback(None));
     press(&mut view, KeyCode::Enter);
 
     let area = Rect::new(0, 0, 160, 40);
@@ -574,6 +574,126 @@ fn pr_feedback_overlay_cleans_html_and_scrolls_long_comments_with_mouse_and_keys
     assert!(
         back_bottom.contains("Final actionable paragraph."),
         "{back_bottom}"
+    );
+}
+
+#[test]
+fn open_tracked_pr_fetches_feedback_by_url_and_unchecks_automated_summaries() {
+    let mut view = view_at(200);
+    let p = pane(&view);
+    let tracked_url = "https://github.com/acme/repo/pull/88".to_owned();
+    let mut tracked = termada_proto::TrackedPr::from_url(&tracked_url, NOW_MS).unwrap();
+    tracked.title = Some("Worktree fix".into());
+    tracked.state = Some("OPEN".into());
+    tracked.checks_passed = 2;
+    let session = view.focused_session().unwrap().id;
+    view.model
+        .sessions
+        .get_mut(&session)
+        .unwrap()
+        .prs
+        .push(tracked);
+
+    // Opening the card triggers a by-URL fetch for the open tracked PR.
+    control::toggle_card(&mut view, p);
+    let asked = control::card_tick(&mut view);
+    assert!(
+        asked.contains(&Effect::Query(
+            Query::PullRequestByUrl {
+                pane: p,
+                url: tracked_url.clone(),
+            },
+            QueryFor::TrackedPullRequest {
+                pane: p,
+                url: tracked_url.clone(),
+            },
+        )),
+        "{asked:?}"
+    );
+
+    let wt_top = PathBuf::from("/home/me/repo-wt");
+    let full = PullRequest {
+        number: 88,
+        title: "Worktree fix".into(),
+        url: tracked_url.clone(),
+        state: "OPEN".into(),
+        draft: false,
+        base: "main".into(),
+        head: "fix/wt".into(),
+        review: None,
+        checks: Vec::new(),
+        comments: vec![
+            PrComment {
+                author: "summary-bot".into(),
+                body: "<!-- auto-summary -->\n<details><summary>Walkthrough</summary></details>"
+                    .into(),
+                path: None,
+                line: None,
+                hunk: Vec::new(),
+                at_ms: NOW_MS - HOUR_MS,
+                url: Some("https://github.com/acme/repo/pull/88#c1".into()),
+                resolved: false,
+                outdated: false,
+            },
+            PrComment {
+                author: "reviewer".into(),
+                body: "Handle empty input here.".into(),
+                path: Some("src/check.rs".into()),
+                line: Some(26),
+                hunk: vec!["+    check(v)".into()],
+                at_ms: NOW_MS - HOUR_MS,
+                url: Some("https://github.com/acme/repo/pull/88#r1".into()),
+                resolved: false,
+                outdated: false,
+            },
+        ],
+        comments_capped: false,
+    };
+    control::on_query(
+        &mut view,
+        QueryFor::TrackedPullRequest {
+            pane: p,
+            url: tracked_url.clone(),
+        },
+        Ok(QueryReply::PullRequest(PullRequestReply {
+            top: Some(wt_top.clone()),
+            pr: Some(full),
+            problem: None,
+            missing: None,
+        })),
+    );
+
+    let card_screen = render(&view, 200, 40);
+    assert!(card_screen.contains("#88 Worktree fix"), "{card_screen}");
+    assert!(card_screen.contains("Review feedback (2)"), "{card_screen}");
+
+    choose(&mut view, &Act::ReviewFeedback(Some(tracked_url)));
+    press(&mut view, KeyCode::Enter);
+    let overlay = render(&view, 200, 40);
+    // Inline comment starts checked, automated `<!--` summary starts unchecked.
+    assert!(overlay.contains("1/2 selected"), "{overlay}");
+    assert!(overlay.contains("Handle empty input here."), "{overlay}");
+    assert!(overlay.contains("Walkthrough"), "{overlay}");
+
+    let sent = press(&mut view, KeyCode::Enter);
+    assert!(
+        sent.iter().any(|e| matches!(
+            e,
+            Effect::Command(
+                Command::CommentAdd { top, path, text, .. },
+                _
+            ) if *top == wt_top
+                && path == std::path::Path::new("src/check.rs")
+                && text == "reviewer: Handle empty input here."
+        )),
+        "{sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|e| matches!(
+            e,
+            Effect::Command(Command::CommentAdd { text, .. }, _) if text.contains("summary-bot")
+        )),
+        "automated summary should remain unchecked by default: {sent:?}"
     );
 }
 

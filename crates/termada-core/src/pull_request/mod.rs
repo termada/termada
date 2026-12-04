@@ -79,6 +79,31 @@ pub fn pull_request(dir: &Path, gh: &OsStr, limit: Duration) -> PullRequestReply
     }
 }
 
+/// The pull request at `url`, through `gh`, giving up after `limit` in all.
+/// Uses `top` as the associated repository/worktree for Diff and comment actions.
+pub fn pull_request_by_url(
+    url: &str,
+    top: Option<PathBuf>,
+    gh: &OsStr,
+    limit: Duration,
+) -> PullRequestReply {
+    let dir = top
+        .as_deref()
+        .filter(|p| p.is_dir())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
+    let deadline = Instant::now() + limit;
+    match read_url(&dir, url, gh, deadline, limit) {
+        Ok(pr) => PullRequestReply {
+            top,
+            pr: Some(pr),
+            problem: None,
+            missing: None,
+        },
+        Err(why) => problem(top, why),
+    }
+}
+
 /// True when the pull request of the branch checked out at `dir` merged,
 /// through `gh`, giving up after `limit`, and the checkout holds nothing
 /// past the commit it merged at: work that went on after the merge keeps
@@ -298,7 +323,7 @@ pub fn discover_branch_pr(
     )))
 }
 
-pub(super) fn current_branch(top: &Path) -> Option<String> {
+pub(crate) fn current_branch(top: &Path) -> Option<String> {
     git_stdout(top, &["symbolic-ref", "--short", "-q", "HEAD"])
 }
 
@@ -332,7 +357,7 @@ fn git_stdout(top: &Path, args: &[&str]) -> Option<String> {
     (out.status.success() && !text.is_empty()).then_some(text)
 }
 
-/// Both `gh` calls, or the problem in words.
+/// Both `gh` calls for a branch checkout, or the problem in words.
 fn read(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Result<PullRequest, String> {
     let view = match run(
         top,
@@ -355,6 +380,38 @@ fn read(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Result<Pu
         Err(why) => return Err(why),
     };
     let view: View = parse(&view)?;
+    let threads = read_threads(top, &view, gh, deadline, limit)?;
+    Ok(assemble(view, threads))
+}
+
+/// Both `gh` calls for a specific pull request URL, or the problem in words.
+fn read_url(
+    dir: &Path,
+    url: &str,
+    gh: &OsStr,
+    deadline: Instant,
+    limit: Duration,
+) -> Result<PullRequest, String> {
+    let raw = run(
+        dir,
+        gh,
+        &["pr", "view", url, "--json", VIEW_FIELDS],
+        deadline,
+        limit,
+    )?;
+    let view: View = parse(&raw)?;
+    let threads = read_threads(dir, &view, gh, deadline, limit)?;
+    Ok(assemble(view, threads))
+}
+
+/// Fetches inline review threads (with resolved/outdated state) for `view`.
+fn read_threads(
+    dir: &Path,
+    view: &View,
+    gh: &OsStr,
+    deadline: Instant,
+    limit: Duration,
+) -> Result<ThreadConnection, String> {
     let (owner_flag, owner_arg, name_flag, name_arg) = match pr_owner_repo(&view.url) {
         Some((owner, repo)) => ("-f", format!("owner={owner}"), "-f", format!("name={repo}")),
         None => (
@@ -367,7 +424,7 @@ fn read(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Result<Pu
     let number_arg = format!("number={}", view.number);
     let query_arg = format!("query={REVIEW_THREADS_QUERY}");
     let threads_raw = run(
-        top,
+        dir,
         gh,
         &[
             "api",
@@ -384,13 +441,12 @@ fn read(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Result<Pu
         deadline,
         limit,
     )?;
-    let threads = parse::<GraphqlThreads>(&threads_raw)?
+    Ok(parse::<GraphqlThreads>(&threads_raw)?
         .data
         .and_then(|d| d.repository)
         .and_then(|r| r.pull_request)
         .map(|pr| pr.review_threads)
-        .unwrap_or_default();
-    Ok(assemble(view, threads))
+        .unwrap_or_default())
 }
 
 /// Extracts `(owner, repo)` from a pull request URL like

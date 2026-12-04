@@ -2,6 +2,8 @@
 //! a button at the top right and a card under it, and the next git step.
 //! Pure: drawing and the keys read these.
 
+use std::collections::HashMap;
+
 use termada_proto::{
     BranchReply, BranchStatus, PrCheckState, PrMissing, ProcessesReply, PullRequest,
     PullRequestReply,
@@ -42,6 +44,9 @@ pub struct ChatFacts {
     pub branch: Fetched<BranchReply>,
     /// Its branch's pull request.
     pub pull_request: Fetched<PullRequestReply>,
+    /// Full pull-request details fetched by URL for open tracked PRs outside
+    /// the pane's current checkout (e.g. worktrees or sibling repos).
+    pub tracked_prs: HashMap<String, Fetched<PullRequestReply>>,
     /// The commands running in it.
     pub processes: Fetched<ProcessesReply>,
 }
@@ -55,6 +60,11 @@ impl ChatFacts {
     /// The branch's pull request, when it has one.
     pub fn pr(&self) -> Option<&PullRequest> {
         self.pull_request.reply.as_ref()?.pr.as_ref()
+    }
+
+    /// Full pull request details for one tracked PR URL, when loaded.
+    pub fn tracked_pr(&self, url: &str) -> Option<&PullRequest> {
+        self.tracked_prs.get(url)?.reply.as_ref()?.pr.as_ref()
     }
 
     /// False when `gh` cannot open a pull request: it is signed out or

@@ -279,6 +279,8 @@ pub enum Query {
     Branch { pane: PaneId },
     /// The pull request of the branch the pane is on, through `gh`.
     PullRequest { pane: PaneId },
+    /// One pull request looked up by its canonical URL, through `gh`.
+    PullRequestByUrl { pane: PaneId, url: String },
     /// Archived sessions, newest first.
     Archived,
     /// What freeing local transcripts would remove: the dry run.

@@ -14,21 +14,26 @@ use super::{After, Effect};
 use crate::draw::pr_feedback::{self, Hit, ScrollTarget};
 use crate::view::{ClientView, FeedbackItem, FeedbackKind, Overlay, PrFeedbackState};
 
-/// Opens the PR feedback triage overlay for `pane`'s branch pull request.
-pub(super) fn open(view: &mut ClientView, pane: PaneId) {
+/// Opens the PR feedback triage overlay for `pane`'s branch pull request
+/// (`url = None`) or one open tracked pull request (`url = Some(...)`).
+pub(super) fn open(view: &mut ClientView, pane: PaneId, url: Option<&str>) {
     let Some(facts) = view.facts.get(&pane) else {
         view.overlay = None;
         return;
     };
-    let Some(pr) = facts.pr() else {
+    let reply = match url {
+        Some(url) => facts.tracked_prs.get(url).and_then(|f| f.reply.as_ref()),
+        None => facts.pull_request.reply.as_ref(),
+    };
+    let Some(reply) = reply else {
         view.overlay = None;
         return;
     };
-    let top = facts
-        .pull_request
-        .reply
-        .as_ref()
-        .and_then(|r| r.top.clone());
+    let Some(pr) = &reply.pr else {
+        view.overlay = None;
+        return;
+    };
+    let top = reply.top.clone();
     let items = build_items(pr);
     let show_all = !items.is_empty() && items.iter().all(FeedbackItem::is_settled);
     view.overlay = Some(Overlay::PrFeedback(Box::new(PrFeedbackState {
@@ -42,6 +47,12 @@ pub(super) fn open(view: &mut ClientView, pane: PaneId) {
         show_all,
         detail_scroll: 0,
     })));
+}
+
+/// True when a top-level PR comment starts with an HTML comment marker
+/// (`<!-- ... -->`), which automated linkbacks and walkthrough summaries use.
+fn is_automated_summary(body: &str) -> bool {
+    body.trim_start().starts_with("<!--")
 }
 
 /// Builds the triage item list from a pull request's failing checks and comments.
@@ -60,25 +71,31 @@ fn build_items(pr: &PullRequest) -> Vec<FeedbackItem> {
             checked: true,
         });
     let comments = pr.comments.iter().map(|c| {
-        let kind = match &c.path {
-            Some(path) => FeedbackKind::Inline {
-                author: c.author.clone(),
-                path: path.clone(),
-                line: c.line,
-                hunk: c.hunk.clone(),
-                resolved: c.resolved,
-                outdated: c.outdated,
-            },
-            None => FeedbackKind::Conversation {
-                author: c.author.clone(),
-            },
+        let (kind, checked) = match &c.path {
+            Some(path) => (
+                FeedbackKind::Inline {
+                    author: c.author.clone(),
+                    path: path.clone(),
+                    line: c.line,
+                    hunk: c.hunk.clone(),
+                    resolved: c.resolved,
+                    outdated: c.outdated,
+                },
+                c.is_open(),
+            ),
+            None => (
+                FeedbackKind::Conversation {
+                    author: c.author.clone(),
+                },
+                !is_automated_summary(&c.body),
+            ),
         };
         FeedbackItem {
             kind,
             body: c.body.clone(),
             at_ms: c.at_ms,
             url: c.url.clone(),
-            checked: c.is_open(),
+            checked,
         }
     });
     checks.chain(comments).collect()

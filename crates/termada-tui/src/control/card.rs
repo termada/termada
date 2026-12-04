@@ -101,6 +101,50 @@ pub fn card_tick(view: &mut ClientView) -> Vec<Effect> {
                 QueryFor::PullRequest { pane },
             ));
         }
+        // Fetch full comments and threads for open tracked PRs (worktrees /
+        // sibling repos) while this pane's card is open, skipping the branch
+        // PR already fetched by `Query::PullRequest`.
+        let card_open =
+            matches!(view.overlay, Some(Overlay::Card { pane: open, .. }) if open == pane);
+        if card_open {
+            let branch_url = f.pr().map(|pr| {
+                termada_proto::TrackedPr::from_url(&pr.url, 0)
+                    .map_or_else(|| pr.url.clone(), |t| t.url)
+            });
+            let open_urls: Vec<(String, bool)> = view
+                .model
+                .session_in(pane)
+                .map(|s| {
+                    s.prs
+                        .iter()
+                        .filter(|pr| pr.state.as_deref() == Some("OPEN"))
+                        .filter(|pr| branch_url.as_deref() != Some(pr.url.as_str()))
+                        .map(|pr| (pr.url.clone(), pr.checks_pending > 0))
+                        .collect()
+                })
+                .unwrap_or_default();
+            f.tracked_prs
+                .retain(|url, _| open_urls.iter().any(|(u, _)| u == url));
+            for (url, pending) in open_urls {
+                let entry = f.tracked_prs.entry(url.clone()).or_default();
+                let every = if pending {
+                    PR_ACTIVE_EVERY_MS
+                } else {
+                    PR_EVERY_MS
+                };
+                if entry.due(now, every) {
+                    out.push(ask(
+                        entry,
+                        now,
+                        Query::PullRequestByUrl {
+                            pane,
+                            url: url.clone(),
+                        },
+                        QueryFor::TrackedPullRequest { pane, url },
+                    ));
+                }
+            }
+        }
     }
     let model = &view.model;
     view.facts.retain(|pane, _| model.panes.contains_key(pane));
@@ -122,6 +166,10 @@ pub fn card_lost(view: &mut ClientView, panes: &[PaneId]) {
             *loading = false;
             *asked_ms = 0;
         }
+        for entry in f.tracked_prs.values_mut() {
+            entry.loading = false;
+            entry.asked_ms = 0;
+        }
     }
 }
 
@@ -134,6 +182,9 @@ fn refresh(view: &mut ClientView, pane: PaneId) {
             &mut f.pull_request.asked_ms,
         ] {
             *asked = 0;
+        }
+        for entry in f.tracked_prs.values_mut() {
+            entry.asked_ms = 0;
         }
     }
 }
@@ -188,6 +239,19 @@ pub(super) fn on_reply(
             let f = view.facts.entry(pane).or_default();
             f.pull_request.loading = false;
             f.pull_request.reply = match result {
+                Ok(QueryReply::PullRequest(reply)) => Some(reply),
+                Ok(_) => return,
+                Err(e) => Some(termada_proto::PullRequestReply {
+                    problem: error(e),
+                    ..Default::default()
+                }),
+            };
+        }
+        QueryFor::TrackedPullRequest { pane, url } => {
+            let f = view.facts.entry(pane).or_default();
+            let entry = f.tracked_prs.entry(url).or_default();
+            entry.loading = false;
+            entry.reply = match result {
                 Ok(QueryReply::PullRequest(reply)) => Some(reply),
                 Ok(_) => return,
                 Err(e) => Some(termada_proto::PullRequestReply {
@@ -331,8 +395,8 @@ pub fn act_on(view: &mut ClientView, pane: PaneId, act: Act) -> Vec<Effect> {
             view.overlay = None;
             vec![Effect::Open(url)]
         }
-        Act::ReviewFeedback => {
-            super::pr_feedback::open(view, pane);
+        Act::ReviewFeedback(url) => {
+            super::pr_feedback::open(view, pane, url.as_deref());
             Vec::new()
         }
         Act::SignIn => {
