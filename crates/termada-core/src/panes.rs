@@ -229,12 +229,18 @@ pub fn start(
         resume_token(paths, launch.pane.id, settings)
             .map(|t| (program_resume::TOKEN_VAR.into(), t)),
     );
-    env.extend(shim_env(paths, bin, &base, settings));
+    let shim = shim_env(paths, bin, &base, settings);
+    let has_shim = shim.iter().any(|(k, _)| k == SHIM_DIR_VAR);
+    env.extend(shim);
+    let mut argv = program(&launch.pane.argv, &settings.terminal);
+    if launch.pane.argv.is_empty() && has_shim {
+        crate::shell_integration::wrap(paths, &mut argv, &base, &mut env);
+    }
     let spec = KeeperSpec {
         pane: launch.pane.id.to_string(),
         socket: socket.clone(),
         cwd,
-        argv: program(&launch.pane.argv, &settings.terminal),
+        argv,
         base_env: Some(base),
         env,
         cols: size.cols,
@@ -363,6 +369,7 @@ fn base_env(launch: &Launch) -> Environment {
             !termada_agents::session_marker(&name)
                 && name != program_resume::TOKEN_VAR
                 && name != SHIM_DIR_VAR
+                && !crate::shell_integration::INTERNAL_VARS.contains(&name.as_ref())
         })
         .collect()
 }

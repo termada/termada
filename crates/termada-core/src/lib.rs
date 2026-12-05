@@ -43,6 +43,7 @@ mod review;
 mod saving;
 pub mod scope;
 mod screen_sync;
+mod shell_integration;
 mod split;
 pub mod status;
 pub mod store;

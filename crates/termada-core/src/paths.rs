@@ -178,6 +178,12 @@ impl Paths {
         self.data.join("shims")
     }
 
+    /// Launch-time shell bootstrap files (`zsh`, `bash`, `fish`) that keep
+    /// Termada's CLI shims ahead of `PATH` without modifying user dotfiles.
+    pub fn shell_integration(&self) -> PathBuf {
+        self.data.join("shell")
+    }
+
     /// This machine's ID: 16 random hex characters, created once in
     /// `data/machine-id` (owner-only) and the same ever after.
     pub fn machine_id(&self) -> io::Result<String> {
