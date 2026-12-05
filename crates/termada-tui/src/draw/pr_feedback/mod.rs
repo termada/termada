@@ -256,6 +256,7 @@ pub fn detail_scroll_bounds(
         item,
         view.now_ms,
         usize::from(l.detail.width),
+        state.expand_details,
         &view.palette,
     );
     let max_scroll = lines.len().saturating_sub(height);
@@ -302,8 +303,15 @@ fn all_toggle_label(state: &PrFeedbackState) -> Option<String> {
     if settled == 0 {
         return None;
     }
+    let automated = state.has_automated_hidden();
     Some(if state.show_all {
-        "[ Hide resolved ]".to_owned()
+        if automated {
+            "[ Hide extra ]".to_owned()
+        } else {
+            "[ Hide resolved ]".to_owned()
+        }
+    } else if automated {
+        format!("[ +{settled} hidden ]")
     } else {
         format!("[ +{settled} resolved ]")
     })
@@ -465,23 +473,30 @@ pub fn draw(buf: &mut Buffer, screen: Rect, view: &ClientView, state: &PrFeedbac
 
     // Detail preview pane.
     if let Some(item) = state.current() {
-        let lines = detail_lines(item, view.now_ms, usize::from(l.detail.width), &p);
+        let lines = detail_lines(
+            item,
+            view.now_ms,
+            usize::from(l.detail.width),
+            state.expand_details,
+            &p,
+        );
         let visible_h = usize::from(l.detail.height);
         let max_scroll = lines.len().saturating_sub(visible_h);
         let scroll = state.detail_scroll.min(max_scroll);
-        for (dy, (line_text, style)) in lines.iter().skip(scroll).take(visible_h).enumerate() {
+        for (dy, spans) in lines.iter().skip(scroll).take(visible_h).enumerate() {
             let row = Rect {
                 y: l.detail.y.saturating_add(layout::cells(dy)),
                 height: 1,
                 ..l.detail
             };
-            put(
-                buf,
-                row,
-                0,
-                &truncate(line_text, usize::from(row.width)),
-                *style,
-            );
+            let mut x = 0u16;
+            for (seg, style) in spans {
+                let room = usize::from(row.width.saturating_sub(x));
+                if room == 0 {
+                    break;
+                }
+                x = put(buf, row, x, &truncate(seg, room), *style);
+            }
         }
         if max_scroll > 0 && visible_h > 0 {
             let from = scroll + 1;
@@ -507,12 +522,12 @@ pub fn draw(buf: &mut Buffer, screen: Rect, view: &ClientView, state: &PrFeedbac
         if l.narrow {
             "Space ✓ · s send · q queue · a all · Esc"
         } else {
-            "↑↓ move · Space toggle · A all · J/K scroll · Enter/s send · q queue · o open · a resolved · Esc"
+            "↑↓ move · Space toggle · A all · e details · Enter/s send · q queue · o open · a hidden · Esc"
         }
     } else if l.narrow {
         "↑↓ move · o open · a all · Esc close"
     } else {
-        "↑↓ move · J/K scroll · o open in browser · a resolved · Esc close"
+        "↑↓ move · e details · o open in browser · a hidden · Esc close"
     };
     put(
         buf,
@@ -619,14 +634,22 @@ fn draw_list_row(
                 }
             }
         }
-        FeedbackKind::Conversation { author } => {
-            x = put(
-                buf,
-                rect,
-                x,
-                &truncate(author, room(x)),
-                base.fg(p.text).add_modifier(Modifier::BOLD),
-            );
+        FeedbackKind::Conversation { author, automated } => {
+            let author_style = if *automated {
+                base.fg(p.overlay0)
+            } else {
+                base.fg(p.text).add_modifier(Modifier::BOLD)
+            };
+            x = put(buf, rect, x, &truncate(author, room(x)), author_style);
+            if *automated && room(x) > 5 {
+                x = put(
+                    buf,
+                    rect,
+                    x,
+                    &truncate(" [bot]", room(x)),
+                    base.fg(p.overlay0),
+                );
+            }
             x = put(buf, rect, x, " · ", base.fg(p.overlay0));
             let snippet = single_line(&item.body);
             put(

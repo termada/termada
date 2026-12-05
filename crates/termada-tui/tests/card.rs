@@ -71,6 +71,7 @@ fn pr() -> PullRequest {
                 url: None,
                 resolved: false,
                 outdated: false,
+                automated: false,
             },
             PrComment {
                 author: "alice".into(),
@@ -86,6 +87,7 @@ fn pr() -> PullRequest {
                 url: Some("https://example.com/pull/12#r1".into()),
                 resolved: false,
                 outdated: false,
+                automated: false,
             },
         ],
         comments_capped: false,
@@ -333,6 +335,7 @@ fn pr_feedback_overlay_filters_resolved_toggles_and_sends_subset() {
         url: Some("https://example.com/pull/12#r2".into()),
         resolved: true,
         outdated: false,
+        automated: false,
     });
     card_with(&mut view, pr);
     // Resolved comments do not inflate the card's feedback count.
@@ -498,7 +501,7 @@ fn pr_feedback_overlay_cleans_html_and_scrolls_long_comments_with_mouse_and_keys
     let mut view = view_at(160);
     let mut pr = pr();
     let long_body = format!(
-        "<!-- bot-marker -->\n<details>\n<summary><a href=\"https://example.com/issue/9\">Summary heading</a></summary>\n<p>\n{}\nFinal actionable paragraph.\n</p>\n</details>",
+        "<!-- bot-marker -->\n**Minor** · Check `Vec<String>`\n\n{}\n\n<details>\n<summary><a href=\"https://example.com/issue/9\">Prompt to fix issue</a></summary>\n<p>Hidden details instructions.</p>\n</details>\n\nFinal actionable paragraph.",
         (1..=45)
             .map(|n| format!("Line {n} of review explanation."))
             .collect::<Vec<_>>()
@@ -507,7 +510,7 @@ fn pr_feedback_overlay_cleans_html_and_scrolls_long_comments_with_mouse_and_keys
     pr.checks.clear();
     pr.comments = vec![
         PrComment {
-            author: "review-bot".into(),
+            author: "reviewer".into(),
             body: long_body,
             path: None,
             line: None,
@@ -516,6 +519,7 @@ fn pr_feedback_overlay_cleans_html_and_scrolls_long_comments_with_mouse_and_keys
             url: Some("https://example.com/pull/12#c1".into()),
             resolved: false,
             outdated: false,
+            automated: false,
         },
         PrComment {
             author: "alice".into(),
@@ -527,6 +531,7 @@ fn pr_feedback_overlay_cleans_html_and_scrolls_long_comments_with_mouse_and_keys
             url: Some("https://example.com/pull/12#r1".into()),
             resolved: false,
             outdated: false,
+            automated: false,
         },
     ];
     card_with(&mut view, pr);
@@ -535,13 +540,14 @@ fn pr_feedback_overlay_cleans_html_and_scrolls_long_comments_with_mouse_and_keys
 
     let area = Rect::new(0, 0, 160, 40);
     let top = render(&view, 160, 40);
-    assert!(top.contains("Summary heading"), "{top}");
+    assert!(top.contains("Minor"), "{top}");
+    assert!(top.contains("Vec<String>"), "{top}");
     assert!(!top.contains("<!-- bot-marker -->"), "{top}");
     assert!(!top.contains("Final actionable paragraph."), "{top}");
 
     // Mouse wheel over the detail pane scrolls the comment without moving list cursor.
     let detail_pos = Position::new(80, 24);
-    for _ in 0..35 {
+    for _ in 0..40 {
         control::mouse(
             &mut view,
             area,
@@ -558,13 +564,30 @@ fn pr_feedback_overlay_cleans_html_and_scrolls_long_comments_with_mouse_and_keys
         bottom.contains("Final actionable paragraph."),
         "scrolling down over the detail pane should reach the bottom\n{bottom}"
     );
-    // Still on row 0 (`review-bot`), not shifted to row 1 (`alice`).
-    assert!(bottom.contains("@review-bot · comment"), "{bottom}");
+    assert!(
+        bottom.contains("▸ Prompt to fix issue"),
+        "details block should stay collapsed by default\n{bottom}"
+    );
+    assert!(
+        !bottom.contains("Hidden details instructions."),
+        "collapsed details body should stay hidden\n{bottom}"
+    );
+    // `e` expands details; `G` jumps to the bottom cleanly.
+    press(&mut view, KeyCode::Char('e'));
+    press(&mut view, KeyCode::Char('G'));
+    let expanded = render(&view, 160, 40);
+    assert!(expanded.contains("▾ Prompt to fix issue"), "{expanded}");
+    assert!(
+        expanded.contains("Hidden details instructions."),
+        "{expanded}"
+    );
+    // Still on row 0 (`reviewer`), not shifted to row 1 (`alice`).
+    assert!(expanded.contains("@reviewer · comment"), "{expanded}");
 
     // `g` jumps back to top and `G` jumps straight to bottom.
     press(&mut view, KeyCode::Char('g'));
     let back_top = render(&view, 160, 40);
-    assert!(back_top.contains("Summary heading"), "{back_top}");
+    assert!(back_top.contains("Minor"), "{back_top}");
     assert!(
         !back_top.contains("Final actionable paragraph."),
         "{back_top}"
@@ -578,7 +601,7 @@ fn pr_feedback_overlay_cleans_html_and_scrolls_long_comments_with_mouse_and_keys
 }
 
 #[test]
-fn open_tracked_pr_fetches_feedback_by_url_and_unchecks_automated_summaries() {
+fn open_tracked_pr_fetches_feedback_by_url_and_hides_automated_summaries_by_default() {
     let mut view = view_at(200);
     let p = pane(&view);
     let tracked_url = "https://github.com/acme/repo/pull/88".to_owned();
@@ -634,6 +657,7 @@ fn open_tracked_pr_fetches_feedback_by_url_and_unchecks_automated_summaries() {
                 url: Some("https://github.com/acme/repo/pull/88#c1".into()),
                 resolved: false,
                 outdated: false,
+                automated: true,
             },
             PrComment {
                 author: "reviewer".into(),
@@ -645,6 +669,7 @@ fn open_tracked_pr_fetches_feedback_by_url_and_unchecks_automated_summaries() {
                 url: Some("https://github.com/acme/repo/pull/88#r1".into()),
                 resolved: false,
                 outdated: false,
+                automated: false,
             },
         ],
         comments_capped: false,
@@ -665,15 +690,23 @@ fn open_tracked_pr_fetches_feedback_by_url_and_unchecks_automated_summaries() {
 
     let card_screen = render(&view, 200, 40);
     assert!(card_screen.contains("#88 Worktree fix"), "{card_screen}");
-    assert!(card_screen.contains("Review feedback (2)"), "{card_screen}");
+    // Card badge counts only actionable comments (excludes automated bot summaries).
+    assert!(card_screen.contains("Review feedback (1)"), "{card_screen}");
 
     choose(&mut view, &Act::ReviewFeedback(Some(tracked_url)));
     press(&mut view, KeyCode::Enter);
     let overlay = render(&view, 200, 40);
-    // Inline comment starts checked, automated `<!--` summary starts unchecked.
-    assert!(overlay.contains("1/2 selected"), "{overlay}");
+    assert!(overlay.contains("1/1 selected"), "{overlay}");
+    assert!(overlay.contains("[ +1 hidden ]"), "{overlay}");
     assert!(overlay.contains("Handle empty input here."), "{overlay}");
-    assert!(overlay.contains("Walkthrough"), "{overlay}");
+    assert!(!overlay.contains("Walkthrough"), "{overlay}");
+
+    // Pressing `a` reveals hidden bot summaries (still unchecked).
+    press(&mut view, KeyCode::Char('a'));
+    let revealed = render(&view, 200, 40);
+    assert!(revealed.contains("1/2 selected"), "{revealed}");
+    assert!(revealed.contains("[bot]"), "{revealed}");
+    assert!(revealed.contains("Walkthrough"), "{revealed}");
 
     let sent = press(&mut view, KeyCode::Enter);
     assert!(

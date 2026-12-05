@@ -105,12 +105,18 @@ pub struct PrComment {
     /// True when the inline comment's diff hunk is outdated on GitHub.
     #[serde(default)]
     pub outdated: bool,
+    /// True for automated bot timeline notices or summary comments (e.g.
+    /// linkbacks, walkthroughs) that are not inline review threads or
+    /// change-request reviews.
+    #[serde(default)]
+    pub automated: bool,
 }
 
 impl PrComment {
-    /// True while the comment is still open (neither resolved nor outdated).
+    /// True while the comment is actionable and open (neither resolved,
+    /// outdated, nor an automated bot summary).
     pub fn is_open(&self) -> bool {
-        !self.resolved && !self.outdated
+        !self.resolved && !self.outdated && !self.automated
     }
 }
 

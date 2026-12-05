@@ -192,12 +192,14 @@ card has three sections:
   summary count for older ones), with live checks, review decision, and
   comments. `↗` opens the PR in your browser locally — or copies the URL to
   your clipboard over SSH/mosh (via OSC 52) instead of trying to launch a
-  remote browser. `Review feedback (N) ›` opens a triage overlay listing
-  failing checks and open review comments (with `a` to show resolved or
-  outdated threads) where you can read each comment and its diff hunk, toggle
-  checkboxes with `space`, open a comment in your browser with `o`, send only
-  the checked items (`enter`/`s`), or queue them in the Diff panel (`q`) to
-  edit before sending. Without a PR, `+` or `Create a pull request` opens one,
+  remote browser. `Review feedback (N) ›` (shown for both the branch's PR and
+  open tracked PRs from worktrees or sibling repositories) opens a triage
+  overlay listing failing checks and actionable open review comments — hiding
+  resolved/outdated threads and automated bot timeline summaries behind `a` —
+  where you can read each comment with its diff hunk on top, expand `<details>`
+  sections with `e`, toggle checkboxes with `space`, open a comment in your
+  browser with `o`, send only the checked items (`enter`/`s`), or queue them in
+  the Diff panel (`q`) to edit before sending. Without a PR, `+` or `Create a pull request` opens one,
   or says why it cannot (`gh` not signed in or not installed).
 - **Running**: the commands running beside the agent, a page's port on
   its right to open it, and `View all` for the panel's Processes tab.

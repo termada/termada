@@ -45,15 +45,18 @@ const NO_GH: &str = "gh is not installed: install the GitHub CLI to see pull req
 /// Inline review threads read: the newest, one page of the GraphQL API.
 const INLINE_PAGE: usize = 100;
 
-/// GraphQL query for a pull request's inline review threads, including
-/// resolved and outdated status.
+/// GraphQL query for a pull request's inline review threads (including
+/// resolved and outdated status) plus author types on timeline comments and
+/// reviews so bot summaries can be separated from code review feedback.
 const REVIEW_THREADS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { \
 repository(owner: $owner, name: $name) { \
 pullRequest(number: $number) { \
 reviewThreads(last: 100) { \
 pageInfo { hasPreviousPage } \
 nodes { isResolved isOutdated path line originalLine \
-comments(last: 20) { nodes { author { login } body diffHunk createdAt url } } } } } } }";
+comments(last: 20) { nodes { author { login } body diffHunk createdAt url } } } } \
+comments(last: 100) { nodes { author { __typename login } } } \
+reviews(last: 100) { nodes { author { __typename login } } } } } }";
 
 /// Lines of an inline comment's diff kept to show with it.
 const HUNK_LINES: usize = 3;
@@ -170,7 +173,7 @@ pub fn refresh_by_url(url: &str, gh: &OsStr, limit: Duration) -> Result<TrackedP
         limit,
     )?;
     let view: View = parse(&raw)?;
-    let pr = assemble(view, ThreadConnection::default());
+    let pr = assemble(view, GraphqlPr::default());
     Ok(TrackedPr::from_pull_request(&pr, termada_proto::now_ms()))
 }
 
@@ -193,7 +196,7 @@ pub fn inspect_by_url(url: &str, gh: &OsStr, limit: Duration) -> Result<PrInspec
         .filter(|s| !s.is_empty());
     let created_ms = view.created_at.as_deref().map(millis).filter(|&ms| ms > 0);
     let merged_ms = view.merged_at.as_deref().map(millis).filter(|&ms| ms > 0);
-    let pr = assemble(view, ThreadConnection::default());
+    let pr = assemble(view, GraphqlPr::default());
     Ok(PrInspection {
         pr: TrackedPr::from_pull_request(&pr, termada_proto::now_ms()),
         author,
@@ -316,7 +319,7 @@ pub fn discover_branch_pr(
         Err(why) => return Err(why),
     };
     let view: View = parse(&raw)?;
-    let pr = assemble(view, ThreadConnection::default());
+    let pr = assemble(view, GraphqlPr::default());
     Ok(Some(TrackedPr::from_pull_request(
         &pr,
         termada_proto::now_ms(),
@@ -380,8 +383,8 @@ fn read(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Result<Pu
         Err(why) => return Err(why),
     };
     let view: View = parse(&view)?;
-    let threads = read_threads(top, &view, gh, deadline, limit)?;
-    Ok(assemble(view, threads))
+    let gql = read_graphql(top, &view, gh, deadline, limit)?;
+    Ok(assemble(view, gql))
 }
 
 /// Both `gh` calls for a specific pull request URL, or the problem in words.
@@ -400,18 +403,19 @@ fn read_url(
         limit,
     )?;
     let view: View = parse(&raw)?;
-    let threads = read_threads(dir, &view, gh, deadline, limit)?;
-    Ok(assemble(view, threads))
+    let gql = read_graphql(dir, &view, gh, deadline, limit)?;
+    Ok(assemble(view, gql))
 }
 
-/// Fetches inline review threads (with resolved/outdated state) for `view`.
-fn read_threads(
+/// Fetches inline review threads (with resolved/outdated state) and timeline
+/// author types (`Bot` vs `User`) for `view`.
+fn read_graphql(
     dir: &Path,
     view: &View,
     gh: &OsStr,
     deadline: Instant,
     limit: Duration,
-) -> Result<ThreadConnection, String> {
+) -> Result<GraphqlPr, String> {
     let (owner_flag, owner_arg, name_flag, name_arg) = match pr_owner_repo(&view.url) {
         Some((owner, repo)) => ("-f", format!("owner={owner}"), "-f", format!("name={repo}")),
         None => (
@@ -445,7 +449,6 @@ fn read_threads(
         .data
         .and_then(|d| d.repository)
         .and_then(|r| r.pull_request)
-        .map(|pr| pr.review_threads)
         .unwrap_or_default())
 }
 
@@ -632,6 +635,8 @@ struct Review {
     #[serde(default)]
     author: Option<Author>,
     #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
     body: String,
     #[serde(default)]
     submitted_at: Option<String>,
@@ -651,7 +656,7 @@ struct Talk {
     url: Option<String>,
 }
 
-/// GraphQL envelope for `reviewThreads`.
+/// GraphQL envelope for `reviewThreads` and timeline author types.
 #[derive(Deserialize, Default)]
 struct GraphqlThreads {
     #[serde(default)]
@@ -674,6 +679,30 @@ struct GraphqlRepo {
 struct GraphqlPr {
     #[serde(rename = "reviewThreads", default)]
     review_threads: ThreadConnection,
+    #[serde(default)]
+    comments: AuthorConnection,
+    #[serde(default)]
+    reviews: AuthorConnection,
+}
+
+#[derive(Deserialize, Default)]
+struct AuthorConnection {
+    #[serde(default)]
+    nodes: Vec<Option<AuthorNode>>,
+}
+
+#[derive(Deserialize)]
+struct AuthorNode {
+    #[serde(default)]
+    author: Option<TypedAuthor>,
+}
+
+#[derive(Deserialize)]
+struct TypedAuthor {
+    #[serde(rename = "__typename", default)]
+    typename: String,
+    #[serde(default)]
+    login: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -730,22 +759,42 @@ struct ThreadComment {
 }
 
 /// The reply's pull request from the two answers.
-fn assemble(view: View, threads: ThreadConnection) -> PullRequest {
+fn assemble(view: View, gql: GraphqlPr) -> PullRequest {
+    let threads = gql.review_threads;
+    let bot_logins: std::collections::HashSet<String> = gql
+        .comments
+        .nodes
+        .into_iter()
+        .chain(gql.reviews.nodes)
+        .flatten()
+        .filter_map(|node| node.author)
+        .filter(|a| a.typename == "Bot" && !a.login.is_empty())
+        .map(|a| a.login.to_ascii_lowercase())
+        .collect();
+    let is_bot_summary = |author: &str, body: &str| {
+        bot_logins.contains(&author.to_ascii_lowercase()) || body.trim_start().starts_with("<!--")
+    };
     let comments_capped = threads.page_info.has_previous_page || threads.nodes.len() >= INLINE_PAGE;
     let reviews = view
         .reviews
         .into_iter()
         .filter(|r| !r.body.trim().is_empty())
-        .map(|r| PrComment {
-            author: login(r.author),
-            body: r.body,
-            path: None,
-            line: None,
-            hunk: Vec::new(),
-            at_ms: r.submitted_at.as_deref().map_or(0, millis),
-            url: None,
-            resolved: false,
-            outdated: false,
+        .map(|r| {
+            let author = login(r.author);
+            let automated =
+                r.state.as_deref() != Some("CHANGES_REQUESTED") && is_bot_summary(&author, &r.body);
+            PrComment {
+                author,
+                body: r.body,
+                path: None,
+                line: None,
+                hunk: Vec::new(),
+                at_ms: r.submitted_at.as_deref().map_or(0, millis),
+                url: None,
+                resolved: false,
+                outdated: false,
+                automated,
+            }
         });
     let inline = threads.nodes.into_iter().flatten().flat_map(|thread| {
         let path = thread.path;
@@ -768,22 +817,28 @@ fn assemble(view: View, threads: ThreadConnection) -> PullRequest {
                 url: c.url.filter(|u| !u.is_empty()),
                 resolved,
                 outdated,
+                automated: false,
             })
     });
     let talk = view
         .comments
         .into_iter()
         .filter(|c| !c.body.trim().is_empty())
-        .map(|c| PrComment {
-            author: login(c.author),
-            body: c.body,
-            path: None,
-            line: None,
-            hunk: Vec::new(),
-            at_ms: c.created_at.as_deref().map_or(0, millis),
-            url: c.url.filter(|u| !u.is_empty()),
-            resolved: false,
-            outdated: false,
+        .map(|c| {
+            let author = login(c.author);
+            let automated = is_bot_summary(&author, &c.body);
+            PrComment {
+                author,
+                body: c.body,
+                path: None,
+                line: None,
+                hunk: Vec::new(),
+                at_ms: c.created_at.as_deref().map_or(0, millis),
+                url: c.url.filter(|u| !u.is_empty()),
+                resolved: false,
+                outdated: false,
+                automated,
+            }
         });
     let mut comments: Vec<PrComment> = reviews.chain(talk).chain(inline).collect();
     comments.sort_by_key(|c| c.at_ms);
@@ -1242,5 +1297,73 @@ fi"#,
         );
         let urls = discover_commit_prs(s.repo.path(), "abcdef12", gh.as_os_str(), LIMIT).unwrap();
         assert_eq!(urls, vec!["https://github.com/acme/app/pull/42"]);
+    }
+
+    #[test]
+    fn bot_timeline_comments_mark_automated_while_bot_inline_threads_stay_open() {
+        let s = Setup::new();
+        let view = r#"{
+            "number": 12,
+            "title": "Fix check",
+            "url": "https://github.com/acme/app/pull/12",
+            "state": "OPEN",
+            "isDraft": false,
+            "baseRefName": "main",
+            "headRefName": "fix/check",
+            "reviewDecision": "",
+            "statusCheckRollup": [],
+            "reviews": [
+                {"author": {"login": "review-bot"}, "state": "COMMENTED", "body": "Summary table", "submittedAt": "2026-01-01T00:00:01Z"},
+                {"author": {"login": "teammate"}, "state": "CHANGES_REQUESTED", "body": "Split this helper", "submittedAt": "2026-01-01T00:00:02Z"}
+            ],
+            "comments": [
+                {"author": {"login": "issue-bot"}, "body": "Linked ticket", "createdAt": "2026-01-01T00:00:00Z", "url": "https://github.com/acme/app/pull/12#c1"}
+            ]
+        }"#;
+        let graphql = r#"{
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "reviewThreads": {
+                            "pageInfo": {"hasPreviousPage": false},
+                            "nodes": [{
+                                "isResolved": false,
+                                "isOutdated": false,
+                                "path": "src/check.rs",
+                                "line": 26,
+                                "originalLine": 26,
+                                "comments": {"nodes": [{
+                                    "author": {"login": "review-bot"},
+                                    "body": "Guard empty input.",
+                                    "diffHunk": "+check(x)",
+                                    "createdAt": "2026-01-01T00:00:03Z",
+                                    "url": "https://github.com/acme/app/pull/12#r1"
+                                }]}
+                            }]
+                        },
+                        "comments": {"nodes": [{"author": {"__typename": "Bot", "login": "issue-bot"}}]},
+                        "reviews": {"nodes": [
+                            {"author": {"__typename": "Bot", "login": "review-bot"}},
+                            {"author": {"__typename": "User", "login": "teammate"}}
+                        ]}
+                    }
+                }
+            }
+        }"#;
+        let pr = pr(s.run(&s.gh(view, graphql), LIMIT));
+        let open: Vec<&str> = pr
+            .comments
+            .iter()
+            .filter(|c| c.is_open())
+            .map(|c| c.body.as_str())
+            .collect();
+        assert_eq!(open, vec!["Split this helper", "Guard empty input."]);
+        let automated: Vec<&str> = pr
+            .comments
+            .iter()
+            .filter(|c| c.automated)
+            .map(|c| c.body.as_str())
+            .collect();
+        assert_eq!(automated, vec!["Linked ticket", "Summary table"]);
     }
 }

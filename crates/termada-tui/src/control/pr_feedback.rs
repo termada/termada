@@ -45,14 +45,9 @@ pub(super) fn open(view: &mut ClientView, pane: PaneId, url: Option<&str>) {
         items,
         cursor: 0,
         show_all,
+        expand_details: false,
         detail_scroll: 0,
     })));
-}
-
-/// True when a top-level PR comment starts with an HTML comment marker
-/// (`<!-- ... -->`), which automated linkbacks and walkthrough summaries use.
-fn is_automated_summary(body: &str) -> bool {
-    body.trim_start().starts_with("<!--")
 }
 
 /// Builds the triage item list from a pull request's failing checks and comments.
@@ -71,31 +66,26 @@ fn build_items(pr: &PullRequest) -> Vec<FeedbackItem> {
             checked: true,
         });
     let comments = pr.comments.iter().map(|c| {
-        let (kind, checked) = match &c.path {
-            Some(path) => (
-                FeedbackKind::Inline {
-                    author: c.author.clone(),
-                    path: path.clone(),
-                    line: c.line,
-                    hunk: c.hunk.clone(),
-                    resolved: c.resolved,
-                    outdated: c.outdated,
-                },
-                c.is_open(),
-            ),
-            None => (
-                FeedbackKind::Conversation {
-                    author: c.author.clone(),
-                },
-                !is_automated_summary(&c.body),
-            ),
+        let kind = match &c.path {
+            Some(path) => FeedbackKind::Inline {
+                author: c.author.clone(),
+                path: path.clone(),
+                line: c.line,
+                hunk: c.hunk.clone(),
+                resolved: c.resolved,
+                outdated: c.outdated,
+            },
+            None => FeedbackKind::Conversation {
+                author: c.author.clone(),
+                automated: c.automated,
+            },
         };
         FeedbackItem {
             kind,
             body: c.body.clone(),
             at_ms: c.at_ms,
             url: c.url.clone(),
-            checked,
+            checked: c.is_open(),
         }
     });
     checks.chain(comments).collect()
@@ -120,49 +110,31 @@ pub(super) fn key(
             if state.cursor < last {
                 state.cursor += 1;
                 state.detail_scroll = 0;
+                state.expand_details = false;
             }
         }
         KeyCode::Up | KeyCode::Char('k') if !ctrl => {
             if state.cursor > 0 {
                 state.cursor -= 1;
                 state.detail_scroll = 0;
+                state.expand_details = false;
             }
         }
-        KeyCode::PageDown => {
+        KeyCode::PageDown | KeyCode::Char('d') if key.code == KeyCode::PageDown || ctrl => {
             let (max_scroll, page) = pr_feedback::detail_scroll_bounds(view, area, &state);
-            state.detail_scroll = state
-                .detail_scroll
-                .min(max_scroll)
-                .saturating_add(page)
-                .min(max_scroll);
+            scroll_detail(&mut state, isize::try_from(page).unwrap_or(4), max_scroll);
         }
-        KeyCode::PageUp => {
+        KeyCode::PageUp | KeyCode::Char('u') if key.code == KeyCode::PageUp || ctrl => {
             let (max_scroll, page) = pr_feedback::detail_scroll_bounds(view, area, &state);
-            state.detail_scroll = state.detail_scroll.min(max_scroll).saturating_sub(page);
-        }
-        KeyCode::Char('d') if ctrl => {
-            let (max_scroll, page) = pr_feedback::detail_scroll_bounds(view, area, &state);
-            state.detail_scroll = state
-                .detail_scroll
-                .min(max_scroll)
-                .saturating_add(page)
-                .min(max_scroll);
-        }
-        KeyCode::Char('u') if ctrl => {
-            let (max_scroll, page) = pr_feedback::detail_scroll_bounds(view, area, &state);
-            state.detail_scroll = state.detail_scroll.min(max_scroll).saturating_sub(page);
+            scroll_detail(&mut state, -isize::try_from(page).unwrap_or(4), max_scroll);
         }
         KeyCode::Char('J') => {
             let (max_scroll, _) = pr_feedback::detail_scroll_bounds(view, area, &state);
-            state.detail_scroll = state
-                .detail_scroll
-                .min(max_scroll)
-                .saturating_add(3)
-                .min(max_scroll);
+            scroll_detail(&mut state, 3, max_scroll);
         }
         KeyCode::Char('K') => {
             let (max_scroll, _) = pr_feedback::detail_scroll_bounds(view, area, &state);
-            state.detail_scroll = state.detail_scroll.min(max_scroll).saturating_sub(3);
+            scroll_detail(&mut state, -3, max_scroll);
         }
         KeyCode::Char('g') if !ctrl => {
             state.detail_scroll = 0;
@@ -180,6 +152,11 @@ pub(super) fn key(
         }
         KeyCode::Char('a') => {
             toggle_show_all(&mut state);
+        }
+        KeyCode::Char('e') if !ctrl => {
+            state.expand_details = !state.expand_details;
+            let (max_scroll, _) = pr_feedback::detail_scroll_bounds(view, area, &state);
+            state.detail_scroll = state.detail_scroll.min(max_scroll);
         }
         KeyCode::Char('o') => {
             let effect = open_current_url(&state);
@@ -215,11 +192,12 @@ pub(super) fn mouse(
                     if state.cursor > 0 {
                         state.cursor -= 1;
                         state.detail_scroll = 0;
+                        state.expand_details = false;
                     }
                 }
                 ScrollTarget::Detail => {
                     let (max_scroll, _) = pr_feedback::detail_scroll_bounds(view, area, &state);
-                    state.detail_scroll = state.detail_scroll.min(max_scroll).saturating_sub(3);
+                    scroll_detail(&mut state, -3, max_scroll);
                 }
             }
             view.overlay = Some(Overlay::PrFeedback(Box::new(state)));
@@ -231,15 +209,12 @@ pub(super) fn mouse(
                     if state.cursor < last {
                         state.cursor += 1;
                         state.detail_scroll = 0;
+                        state.expand_details = false;
                     }
                 }
                 ScrollTarget::Detail => {
                     let (max_scroll, _) = pr_feedback::detail_scroll_bounds(view, area, &state);
-                    state.detail_scroll = state
-                        .detail_scroll
-                        .min(max_scroll)
-                        .saturating_add(3)
-                        .min(max_scroll);
+                    scroll_detail(&mut state, 3, max_scroll);
                 }
             }
             view.overlay = Some(Overlay::PrFeedback(Box::new(state)));
@@ -258,6 +233,7 @@ pub(super) fn mouse(
                 if state.cursor != i {
                     state.cursor = i;
                     state.detail_scroll = 0;
+                    state.expand_details = false;
                 }
                 toggle_at(&mut state, i);
                 view.overlay = Some(Overlay::PrFeedback(Box::new(state)));
@@ -269,6 +245,7 @@ pub(super) fn mouse(
                 } else {
                     state.cursor = i;
                     state.detail_scroll = 0;
+                    state.expand_details = false;
                 }
                 view.overlay = Some(Overlay::PrFeedback(Box::new(state)));
                 Vec::new()
@@ -314,6 +291,15 @@ fn toggle_all_visible(state: &mut PrFeedbackState) {
     }
 }
 
+fn scroll_detail(state: &mut PrFeedbackState, delta: isize, max_scroll: usize) {
+    let cur = state.detail_scroll.min(max_scroll);
+    state.detail_scroll = if delta >= 0 {
+        cur.saturating_add(delta.unsigned_abs()).min(max_scroll)
+    } else {
+        cur.saturating_sub(delta.unsigned_abs())
+    };
+}
+
 fn toggle_show_all(state: &mut PrFeedbackState) {
     let current = state.visible_indices().get(state.cursor).copied();
     state.show_all = !state.show_all;
@@ -322,6 +308,7 @@ fn toggle_show_all(state: &mut PrFeedbackState) {
         .and_then(|idx| visible.iter().position(|&i| i == idx))
         .unwrap_or_else(|| state.cursor.min(visible.len().saturating_sub(1)));
     state.detail_scroll = 0;
+    state.expand_details = false;
 }
 
 fn open_current_url(state: &PrFeedbackState) -> Option<Effect> {
@@ -422,7 +409,7 @@ fn to_comment(item: &FeedbackItem) -> (PathBuf, Option<LineRange>, Vec<String>, 
                 format!("{author}: {}", item.body.trim()),
             )
         }
-        FeedbackKind::Conversation { author } => (
+        FeedbackKind::Conversation { author, .. } => (
             PathBuf::new(),
             None,
             Vec::new(),

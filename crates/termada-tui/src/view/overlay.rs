@@ -290,8 +290,10 @@ pub struct PrFeedbackState {
     pub items: Vec<FeedbackItem>,
     /// Highlighted row index within the currently visible items.
     pub cursor: usize,
-    /// When true, include resolved and outdated review comments.
+    /// When true, include resolved, outdated, and automated bot summary comments.
     pub show_all: bool,
+    /// When true, expand collapsed `<details>` blocks in the current comment preview.
+    pub expand_details: bool,
     /// Vertical scroll offset in lines for the detail pane.
     pub detail_scroll: usize,
 }
@@ -322,9 +324,23 @@ impl PrFeedbackState {
             .count()
     }
 
-    /// Number of hidden resolved or outdated comments when `show_all` is false.
+    /// Number of hidden resolved, outdated, or automated bot comments when
+    /// `show_all` is false.
     pub fn settled_count(&self) -> usize {
         self.items.iter().filter(|item| item.is_settled()).count()
+    }
+
+    /// True when any hidden item is an automated bot summary comment.
+    pub fn has_automated_hidden(&self) -> bool {
+        self.items.iter().any(|item| {
+            matches!(
+                item.kind,
+                FeedbackKind::Conversation {
+                    automated: true,
+                    ..
+                }
+            )
+        })
     }
 }
 
@@ -343,7 +359,7 @@ pub enum FeedbackKind {
         outdated: bool,
     },
     /// A PR review body or general conversation comment.
-    Conversation { author: String },
+    Conversation { author: String, automated: bool },
 }
 
 /// One failing check or review comment shown in the PR feedback overlay.
@@ -362,12 +378,17 @@ pub struct FeedbackItem {
 }
 
 impl FeedbackItem {
-    /// True when the item is a resolved or outdated inline review comment.
+    /// True when the item is hidden by default (resolved/outdated thread or
+    /// automated bot timeline summary).
     pub fn is_settled(&self) -> bool {
         matches!(
             self.kind,
             FeedbackKind::Inline { resolved: true, .. }
                 | FeedbackKind::Inline { outdated: true, .. }
+                | FeedbackKind::Conversation {
+                    automated: true,
+                    ..
+                }
         )
     }
 }
