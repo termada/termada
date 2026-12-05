@@ -79,8 +79,9 @@ pub enum Act {
     OpenPr,
     /// Opens a tracked pull request's page by URL.
     OpenUrl(String),
-    /// Sends the pull request's failing checks and comments to the agent.
-    SendFeedback,
+    /// Opens the triage overlay for a pull request's failing checks and
+    /// comments (`None` for the branch-local PR, `Some(url)` for a tracked PR).
+    ReviewFeedback(Option<String>),
     /// Signs `gh` in, in a pane.
     SignIn,
     /// Runs a git step.

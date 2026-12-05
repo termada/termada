@@ -166,20 +166,30 @@ pub(super) async fn answer(hub: &Hub, query: Query) -> Result<QueryReply, Comman
                 ))
             })
             .await?;
-            if let Some(pr) = &reply.pr {
-                let tracked =
-                    termada_proto::TrackedPr::from_pull_request(pr, termada_proto::now_ms());
-                let core = hub.core.clone();
-                tokio::spawn(async move {
-                    let _ = core
-                        .submit(
-                            termada_proto::CommandId::new(),
-                            termada_proto::Command::SessionReportPr { pane, pr: tracked },
-                        )
-                        .await
-                        .await;
-                });
-            }
+            report_loaded_pr(hub, pane, &reply);
+            Ok(QueryReply::PullRequest(reply))
+        }
+        Query::PullRequestByUrl { pane, url } => {
+            let model = read_model(hub).await?;
+            let reply = blocking(move || {
+                let fallback_top = crate::review::looked_at(&model, pane, None)
+                    .ok()
+                    .map(|(dir, _)| dir);
+                let mut reply = crate::pull_request::pull_request_by_url(
+                    &url,
+                    fallback_top,
+                    OsStr::new("gh"),
+                    GH_LIMIT,
+                );
+                if let Some(pr) = &reply.pr
+                    && let Some(matched) = worktree_for_branch(&model, pane, &pr.head)
+                {
+                    reply.top = Some(matched);
+                }
+                Ok(reply)
+            })
+            .await?;
+            report_loaded_pr(hub, pane, &reply);
             Ok(QueryReply::PullRequest(reply))
         }
         Query::Archived => {
@@ -255,4 +265,61 @@ pub(super) async fn answer(hub: &Hub, query: Query) -> Result<QueryReply, Comman
             )))
         }
     }
+}
+
+/// Persists a freshly fetched PR onto `pane`'s session so tracked metadata
+/// stays up to date across cards and restarts.
+fn report_loaded_pr(hub: &Hub, pane: PaneId, reply: &termada_proto::PullRequestReply) {
+    let Some(pr) = &reply.pr else {
+        return;
+    };
+    let tracked = termada_proto::TrackedPr::from_pull_request(pr, termada_proto::now_ms());
+    let core = hub.core.clone();
+    tokio::spawn(async move {
+        let _ = core
+            .submit(
+                termada_proto::CommandId::new(),
+                termada_proto::Command::SessionReportPr { pane, pr: tracked },
+            )
+            .await
+            .await;
+    });
+}
+
+/// Finds a local worktree touched by `pane`'s session (or `pane.cwd`) whose
+/// checked-out branch matches `head`, so Diff/comment actions target the
+/// matching checkout when a PR lives outside `pane.cwd`.
+fn worktree_for_branch(
+    model: &termada_proto::Model,
+    pane: PaneId,
+    head: &str,
+) -> Option<std::path::PathBuf> {
+    if head.is_empty() {
+        return None;
+    }
+    let session = model.session_in(pane)?;
+    let mut turns: Vec<&termada_proto::Turn> = model
+        .turns
+        .values()
+        .filter(|t| t.session == session.id)
+        .collect();
+    turns.sort_unstable_by_key(|t| std::cmp::Reverse(t.number));
+    let mut seen = std::collections::HashSet::new();
+    let mut candidates = Vec::new();
+    for turn in turns {
+        for place in &turn.places {
+            if !place.top.as_os_str().is_empty() && seen.insert(place.top.clone()) {
+                candidates.push(place.top.clone());
+            }
+        }
+    }
+    if let Some(p) = model.panes.get(&pane)
+        && !p.cwd.as_os_str().is_empty()
+        && seen.insert(p.cwd.clone())
+    {
+        candidates.push(p.cwd.clone());
+    }
+    candidates.into_iter().find(|dir| {
+        dir.is_dir() && crate::pull_request::current_branch(dir).as_deref() == Some(head)
+    })
 }

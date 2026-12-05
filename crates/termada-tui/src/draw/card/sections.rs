@@ -166,10 +166,10 @@ pub(super) fn pull_request(
     }];
     if f.pr().is_some() || !open_extra.is_empty() || !settled_extra.is_empty() {
         if f.pr().is_some() {
-            rows.extend(pr_rows(view, pane, f));
+            rows.extend(pr_rows(view, f));
         }
         for pr in open_extra {
-            rows.extend(tracked_pr_rows(view, pr));
+            rows.extend(tracked_pr_rows(view, pr, f.tracked_pr(&pr.url)));
         }
         // Never replace a single settled PR with a one-line toggle.
         let default_shown = if settled_extra.len() <= 1 {
@@ -186,7 +186,7 @@ pub(super) fn pull_request(
             &settled_extra[..default_shown]
         };
         for pr in visible {
-            rows.extend(tracked_pr_rows(view, pr));
+            rows.extend(tracked_pr_rows(view, pr, None));
         }
         if collapsible {
             let hidden = settled_extra.len() - default_shown;
@@ -214,7 +214,7 @@ pub(super) fn pull_request(
                 None,
                 Act::Git(action),
             )),
-            _ => rows.extend(pr_rows(view, pane, f)),
+            _ => rows.extend(pr_rows(view, f)),
         }
     }
     rows
@@ -249,9 +249,13 @@ fn settled_pr_row(
 }
 
 /// Rows for one session-tracked pull request: full live state, check summary,
-/// and review decision for open/draft PRs; a compact single line for settled
-/// (merged/closed) PRs.
-fn tracked_pr_rows(view: &ClientView, pr: &termada_proto::TrackedPr) -> Vec<Row> {
+/// review decision, and feedback triage row (when loaded) for open/draft PRs;
+/// a compact single line for settled (merged/closed) PRs.
+fn tracked_pr_rows(
+    view: &ClientView,
+    pr: &termada_proto::TrackedPr,
+    loaded: Option<&termada_proto::PullRequest>,
+) -> Vec<Row> {
     let label = pr
         .title
         .as_deref()
@@ -325,6 +329,12 @@ fn tracked_pr_rows(view: &ClientView, pr: &termada_proto::TrackedPr) -> Vec<Row>
         Some("CHANGES_REQUESTED") => line.push(("changes requested".into(), Tone::Warn)),
         _ => {}
     }
+    let open_comments = loaded.map_or(0, |full| {
+        full.comments.iter().filter(|c| c.is_open()).count()
+    });
+    if open_comments > 0 {
+        line.push((count_usize(open_comments, "comment"), Tone::Dim));
+    }
     if !line.is_empty() {
         let mut spans = Vec::new();
         for (i, piece) in line.into_iter().enumerate() {
@@ -335,12 +345,45 @@ fn tracked_pr_rows(view: &ClientView, pr: &termada_proto::TrackedPr) -> Vec<Row>
         }
         rows.push(Row::text(spans).with_detail(detail));
     }
+    if let Some(full) = loaded
+        && let Some(row) = feedback_row(view, full, Some(pr.url.clone()))
+    {
+        rows.push(row);
+    }
     rows
 }
 
+/// Shared `Review feedback (N) ›` row when an open PR has failing checks or
+/// open review comments.
+fn feedback_row(
+    view: &ClientView,
+    pr: &termada_proto::PullRequest,
+    url: Option<String>,
+) -> Option<Row> {
+    if pr.state != "OPEN" {
+        return None;
+    }
+    let failing = pr
+        .checks
+        .iter()
+        .filter(|c| c.state == termada_proto::PrCheckState::Failed)
+        .count();
+    let open_comments = pr.comments.iter().filter(|c| c.is_open()).count();
+    let feedback_count = failing + open_comments;
+    (feedback_count > 0).then(|| {
+        Row::item(
+            Icon::Message.get(view),
+            format!("Review feedback ({feedback_count})"),
+            Tone::Link,
+            Some(("›", Tone::Dim)),
+            Act::ReviewFeedback(url),
+        )
+    })
+}
+
 /// The branch pull request's rows: its number and title, how its checks and
-/// reviews stand, and sending its feedback; or why there is none.
-fn pr_rows(view: &ClientView, pane: PaneId, f: &ChatFacts) -> Vec<Row> {
+/// reviews stand, and reviewing its feedback; or why there is none.
+fn pr_rows(view: &ClientView, f: &ChatFacts) -> Vec<Row> {
     let Some(reply) = &f.pull_request.reply else {
         return vec![Row::text(vec![(
             "Looking for a pull request…".into(),
@@ -405,8 +448,9 @@ fn pr_rows(view: &ClientView, pane: PaneId, f: &ChatFacts) -> Vec<Row> {
         Some("CHANGES_REQUESTED") => line.push(("changes requested".into(), Tone::Warn)),
         _ => {}
     }
-    if !pr.comments.is_empty() {
-        line.push((count_usize(pr.comments.len(), "comment"), Tone::Dim));
+    let open_comments = pr.comments.iter().filter(|c| c.is_open()).count();
+    if open_comments > 0 {
+        line.push((count_usize(open_comments, "comment"), Tone::Dim));
     }
     if !line.is_empty() {
         let mut spans = Vec::new();
@@ -418,19 +462,8 @@ fn pr_rows(view: &ClientView, pane: PaneId, f: &ChatFacts) -> Vec<Row> {
         }
         rows.push(Row::text(spans).with_detail(PrDetail::Branch));
     }
-    let failing = matches!(checks(pr), Checks::Failing(..));
-    let agent = view
-        .model
-        .session_in(pane)
-        .is_some_and(|s| s.agent.is_some());
-    if agent && pr.state == "OPEN" && (failing || !pr.comments.is_empty()) {
-        rows.push(Row::item(
-            Icon::Message.get(view),
-            "Send the feedback to the agent".into(),
-            Tone::Link,
-            None,
-            Act::SendFeedback,
-        ));
+    if let Some(row) = feedback_row(view, pr, None) {
+        rows.push(row);
     }
     rows
 }

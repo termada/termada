@@ -1,12 +1,8 @@
 //! The chat card: asking for the followed chats' branch, pull request and
-//! commands, the card's keys, and what its rows do, sending a pull
-//! request's feedback to the agent among them.
-
-use std::path::PathBuf;
+//! commands, the card's keys, and what its rows do.
 
 use termada_proto::{
-    Command, CommandError, DiffScope, DiffSide, KeyCode, KeyInput, LineRange, PaneId, PaneStatus,
-    PrCheckState, PullRequest, Query, QueryReply,
+    CommandError, KeyCode, KeyInput, PaneId, PaneStatus, PrCheckState, Query, QueryReply,
 };
 
 use super::panel::REFRESH_MS;
@@ -105,6 +101,50 @@ pub fn card_tick(view: &mut ClientView) -> Vec<Effect> {
                 QueryFor::PullRequest { pane },
             ));
         }
+        // Fetch full comments and threads for open tracked PRs (worktrees /
+        // sibling repos) while this pane's card is open, skipping the branch
+        // PR already fetched by `Query::PullRequest`.
+        let card_open =
+            matches!(view.overlay, Some(Overlay::Card { pane: open, .. }) if open == pane);
+        if card_open {
+            let branch_url = f.pr().map(|pr| {
+                termada_proto::TrackedPr::from_url(&pr.url, 0)
+                    .map_or_else(|| pr.url.clone(), |t| t.url)
+            });
+            let open_urls: Vec<(String, bool)> = view
+                .model
+                .session_in(pane)
+                .map(|s| {
+                    s.prs
+                        .iter()
+                        .filter(|pr| pr.state.as_deref() == Some("OPEN"))
+                        .filter(|pr| branch_url.as_deref() != Some(pr.url.as_str()))
+                        .map(|pr| (pr.url.clone(), pr.checks_pending > 0))
+                        .collect()
+                })
+                .unwrap_or_default();
+            f.tracked_prs
+                .retain(|url, _| open_urls.iter().any(|(u, _)| u == url));
+            for (url, pending) in open_urls {
+                let entry = f.tracked_prs.entry(url.clone()).or_default();
+                let every = if pending {
+                    PR_ACTIVE_EVERY_MS
+                } else {
+                    PR_EVERY_MS
+                };
+                if entry.due(now, every) {
+                    out.push(ask(
+                        entry,
+                        now,
+                        Query::PullRequestByUrl {
+                            pane,
+                            url: url.clone(),
+                        },
+                        QueryFor::TrackedPullRequest { pane, url },
+                    ));
+                }
+            }
+        }
     }
     let model = &view.model;
     view.facts.retain(|pane, _| model.panes.contains_key(pane));
@@ -126,6 +166,10 @@ pub fn card_lost(view: &mut ClientView, panes: &[PaneId]) {
             *loading = false;
             *asked_ms = 0;
         }
+        for entry in f.tracked_prs.values_mut() {
+            entry.loading = false;
+            entry.asked_ms = 0;
+        }
     }
 }
 
@@ -138,6 +182,9 @@ fn refresh(view: &mut ClientView, pane: PaneId) {
             &mut f.pull_request.asked_ms,
         ] {
             *asked = 0;
+        }
+        for entry in f.tracked_prs.values_mut() {
+            entry.asked_ms = 0;
         }
     }
 }
@@ -192,6 +239,19 @@ pub(super) fn on_reply(
             let f = view.facts.entry(pane).or_default();
             f.pull_request.loading = false;
             f.pull_request.reply = match result {
+                Ok(QueryReply::PullRequest(reply)) => Some(reply),
+                Ok(_) => return,
+                Err(e) => Some(termada_proto::PullRequestReply {
+                    problem: error(e),
+                    ..Default::default()
+                }),
+            };
+        }
+        QueryFor::TrackedPullRequest { pane, url } => {
+            let f = view.facts.entry(pane).or_default();
+            let entry = f.tracked_prs.entry(url).or_default();
+            entry.loading = false;
+            entry.reply = match result {
                 Ok(QueryReply::PullRequest(reply)) => Some(reply),
                 Ok(_) => return,
                 Err(e) => Some(termada_proto::PullRequestReply {
@@ -335,17 +395,9 @@ pub fn act_on(view: &mut ClientView, pane: PaneId, act: Act) -> Vec<Effect> {
             view.overlay = None;
             vec![Effect::Open(url)]
         }
-        Act::SendFeedback => {
-            view.overlay = None;
-            let Some(pr) = facts.pr() else {
-                return Vec::new();
-            };
-            let top = facts
-                .pull_request
-                .reply
-                .as_ref()
-                .and_then(|r| r.top.clone());
-            send(view, pane, top, feedback(pr))
+        Act::ReviewFeedback(url) => {
+            super::pr_feedback::open(view, pane, url.as_deref());
+            Vec::new()
         }
         Act::SignIn => {
             view.overlay = None;
@@ -436,79 +488,4 @@ pub fn run_git(
         .unwrap_or_default();
     let argv = super::git::argv(action, message.unwrap_or(""), &folder);
     custom::temporary_split(pane, argv, After::Reveal)
-}
-
-/// A pull request's failing checks and comments, as comments for the
-/// agent.
-fn feedback(pr: &PullRequest) -> Vec<Item> {
-    let checks = pr
-        .checks
-        .iter()
-        .filter(|c| c.state == PrCheckState::Failed)
-        .map(|check| Item {
-            path: PathBuf::new(),
-            lines: None,
-            excerpt: Vec::new(),
-            text: match &check.url {
-                Some(url) => format!("The check {} failed: {url}", check.name),
-                None => format!("The check {} failed.", check.name),
-            },
-        });
-    let comments = pr.comments.iter().map(|c| Item {
-        path: c.path.clone().unwrap_or_default(),
-        lines: c.path.as_ref().and(c.line).map(|line| LineRange {
-            side: DiffSide::New,
-            start: line,
-            end: line,
-        }),
-        excerpt: c.hunk.clone(),
-        text: format!("{}: {}", c.author, c.body.trim()),
-    });
-    checks.chain(comments).collect()
-}
-
-/// One piece of feedback as a comment for the agent.
-struct Item {
-    path: PathBuf,
-    lines: Option<LineRange>,
-    excerpt: Vec<String>,
-    text: String,
-}
-
-/// Queues `items` on `pane`'s agent session and sends them.
-fn send(
-    view: &mut ClientView,
-    pane: PaneId,
-    top: Option<PathBuf>,
-    items: Vec<Item>,
-) -> Vec<Effect> {
-    // A plain shell's session would hold the feedback with no one to read it.
-    let agent = view.model.session_in(pane).filter(|s| s.agent.is_some());
-    let Some(session) = agent.map(|s| s.id) else {
-        view.message = Some("no agent session in this pane".into());
-        return Vec::new();
-    };
-    let Some(top) = top else {
-        view.message = Some("the pane is not in a git repository".into());
-        return Vec::new();
-    };
-    if items.is_empty() {
-        view.message = Some("no failing checks or comments to send".into());
-        return Vec::new();
-    }
-    view.tell(format!("sent {} to the agent's queue", items.len()));
-    items
-        .into_iter()
-        .map(|i| Command::CommentAdd {
-            session,
-            scope: DiffScope::Branch,
-            top: top.clone(),
-            path: i.path,
-            lines: i.lines,
-            excerpt: i.excerpt,
-            text: i.text,
-        })
-        .chain([Command::CommentSend { session }])
-        .map(|c| Effect::Command(c, After::Nothing))
-        .collect()
 }

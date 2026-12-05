@@ -268,6 +268,129 @@ pub enum Overlay {
     /// The focused machine's plugins, one plugin, or the plugins on
     /// GitHub.
     Plugins(Box<PluginsPage>),
+    /// Reviewing and selecting a pull request's failing checks and comments
+    /// before sending or queuing them for the agent.
+    PrFeedback(Box<PrFeedbackState>),
+}
+
+/// State for the pull request feedback triage overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrFeedbackState {
+    /// The pane whose branch pull request is being reviewed.
+    pub pane: PaneId,
+    /// Pull request number.
+    pub pr_number: u64,
+    /// Pull request title.
+    pub pr_title: String,
+    /// Pull request web URL, used as fallback when an item has no direct URL.
+    pub pr_url: String,
+    /// Repository top folder, needed when queuing comments on the branch diff.
+    pub top: Option<PathBuf>,
+    /// Snapshot of failing checks and comments, in display order.
+    pub items: Vec<FeedbackItem>,
+    /// Highlighted row index within the currently visible items.
+    pub cursor: usize,
+    /// When true, include resolved, outdated, and automated bot summary comments.
+    pub show_all: bool,
+    /// When true, expand collapsed `<details>` blocks in the current comment preview.
+    pub expand_details: bool,
+    /// Vertical scroll offset in lines for the detail pane.
+    pub detail_scroll: usize,
+}
+
+impl PrFeedbackState {
+    /// Indices into `self.items` that are currently visible.
+    pub fn visible_indices(&self) -> Vec<usize> {
+        self.items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| self.show_all || !item.is_settled())
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// The currently highlighted item, if any.
+    pub fn current(&self) -> Option<&FeedbackItem> {
+        let visible = self.visible_indices();
+        let idx = *visible.get(self.cursor.min(visible.len().saturating_sub(1)))?;
+        self.items.get(idx)
+    }
+
+    /// Number of checked items among currently visible items.
+    pub fn checked_visible_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|item| item.checked && (self.show_all || !item.is_settled()))
+            .count()
+    }
+
+    /// Number of hidden resolved, outdated, or automated bot comments when
+    /// `show_all` is false.
+    pub fn settled_count(&self) -> usize {
+        self.items.iter().filter(|item| item.is_settled()).count()
+    }
+
+    /// True when any hidden item is an automated bot summary comment.
+    pub fn has_automated_hidden(&self) -> bool {
+        self.items.iter().any(|item| {
+            matches!(
+                item.kind,
+                FeedbackKind::Conversation {
+                    automated: true,
+                    ..
+                }
+            )
+        })
+    }
+}
+
+/// What kind of item is listed in [`PrFeedbackState`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeedbackKind {
+    /// A failing CI check.
+    Check { name: String },
+    /// An inline review comment on a file and optional line.
+    Inline {
+        author: String,
+        path: PathBuf,
+        line: Option<u32>,
+        hunk: Vec<String>,
+        resolved: bool,
+        outdated: bool,
+    },
+    /// A PR review body or general conversation comment.
+    Conversation { author: String, automated: bool },
+}
+
+/// One failing check or review comment shown in the PR feedback overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedbackItem {
+    /// Whether this item is a check, inline comment, or general comment.
+    pub kind: FeedbackKind,
+    /// Full body text (or failure summary for a check).
+    pub body: String,
+    /// When written (Unix milliseconds), or 0 for checks.
+    pub at_ms: i64,
+    /// Direct web URL for opening in the browser.
+    pub url: Option<String>,
+    /// True when selected for Send or Queue.
+    pub checked: bool,
+}
+
+impl FeedbackItem {
+    /// True when the item is hidden by default (resolved/outdated thread or
+    /// automated bot timeline summary).
+    pub fn is_settled(&self) -> bool {
+        matches!(
+            self.kind,
+            FeedbackKind::Inline { resolved: true, .. }
+                | FeedbackKind::Inline { outdated: true, .. }
+                | FeedbackKind::Conversation {
+                    automated: true,
+                    ..
+                }
+        )
+    }
 }
 
 /// The Settings page.

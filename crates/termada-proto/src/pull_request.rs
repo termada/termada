@@ -82,14 +82,14 @@ pub enum PrCheckState {
     Skipped,
 }
 
-/// A review body or an inline review comment.
+/// A review body, conversation comment, or inline review comment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrComment {
     /// Who wrote it.
     pub author: String,
     /// What it says.
     pub body: String,
-    /// The file it is on; `None` for a review body.
+    /// The file it is on; `None` for a review body or conversation comment.
     pub path: Option<PathBuf>,
     /// The line it is on, in the file's new version.
     pub line: Option<u32>,
@@ -99,6 +99,25 @@ pub struct PrComment {
     pub at_ms: i64,
     /// Its page.
     pub url: Option<String>,
+    /// True when the review thread has been marked resolved on GitHub.
+    #[serde(default)]
+    pub resolved: bool,
+    /// True when the inline comment's diff hunk is outdated on GitHub.
+    #[serde(default)]
+    pub outdated: bool,
+    /// True for automated bot timeline notices or summary comments (e.g.
+    /// linkbacks, walkthroughs) that are not inline review threads or
+    /// change-request reviews.
+    #[serde(default)]
+    pub automated: bool,
+}
+
+impl PrComment {
+    /// True while the comment is actionable and open (neither resolved,
+    /// outdated, nor an automated bot summary).
+    pub fn is_open(&self) -> bool {
+        !self.resolved && !self.outdated && !self.automated
+    }
 }
 
 /// A pull request tracked on a session, persisted across restarts so every PR

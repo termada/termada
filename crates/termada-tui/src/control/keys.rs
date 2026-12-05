@@ -104,6 +104,7 @@ pub(super) fn overlay_key(
         Overlay::Comment { target, text } => return panel::comment_key(view, target, text, key),
         Overlay::NewChat(nc) => return new_chat::key(view, *nc, key),
         Overlay::Plugins(page) => return plugins::key(view, *page, key),
+        Overlay::PrFeedback(state) => return pr_feedback::key(view, area, *state, key),
         Overlay::RecoveryKey { key: text, then } => {
             return archive::recovery_key_key(view, text, then, key);
         }

@@ -25,6 +25,7 @@ pub mod panes;
 pub mod phone;
 pub mod plugins;
 pub(crate) mod popup;
+pub mod pr_feedback;
 pub(crate) mod processes;
 pub mod prompt;
 pub(crate) mod reflow;
@@ -402,6 +403,7 @@ pub fn frame(f: &mut Frame<'_>, view: &ClientView) -> Option<Position> {
         Some(Overlay::Found(found)) => search::draw(buf, area, view, found),
         Some(Overlay::NewChat(nc)) => new_chat::draw(buf, area, view, nc),
         Some(Overlay::Plugins(page)) => plugins::draw(buf, area, view, page),
+        Some(Overlay::PrFeedback(state)) => pr_feedback::draw(buf, area, view, state),
         Some(Overlay::Storage { cursor }) => storage::list(buf, area, view, *cursor),
         Some(Overlay::StoreForm(form)) => storage::form(buf, area, form, &view.palette),
         Some(Overlay::ScopeMenu { page, cursor }) => {
@@ -494,6 +496,7 @@ pub fn popup_hit(
         // The card takes its clicks before the popups do.
         Overlay::Navigator
         | Overlay::Card { .. }
+        | Overlay::PrFeedback(_)
         | Overlay::Menu { .. }
         | Overlay::Storage { .. }
         | Overlay::StoreForm(_)

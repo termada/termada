@@ -69,6 +69,9 @@ fn pr() -> PullRequest {
                 hunk: Vec::new(),
                 at_ms: NOW_MS - 3 * HOUR_MS,
                 url: None,
+                resolved: false,
+                outdated: false,
+                automated: false,
             },
             PrComment {
                 author: "alice".into(),
@@ -82,6 +85,9 @@ fn pr() -> PullRequest {
                 ],
                 at_ms: NOW_MS - 2 * HOUR_MS,
                 url: Some("https://example.com/pull/12#r1".into()),
+                resolved: false,
+                outdated: false,
+                automated: false,
             },
         ],
         comments_capped: false,
@@ -255,7 +261,7 @@ fn card_draws_the_branch_pull_request_and_next_step() {
         "Pull request",
         "#12 Raise the store limit",
         "Open · ✗ 1 of 4 checks failing · changes",
-        "Send the feedback to the agent",
+        "Review feedback (3)",
         "Running",
     ] {
         assert!(got.contains(want), "{want}\n{got}");
@@ -276,10 +282,15 @@ fn enter_on_the_pull_request_opens_it() {
 }
 
 #[test]
-fn sending_the_feedback_queues_failing_checks_and_comments() {
+fn review_feedback_opens_overlay_and_sends_checked_items() {
     let mut view = view_at(200);
     card_with(&mut view, pr());
-    choose(&mut view, &Act::SendFeedback);
+    choose(&mut view, &Act::ReviewFeedback(None));
+    // Opening Review feedback does not send immediately.
+    assert!(press(&mut view, KeyCode::Enter).is_empty());
+    assert!(matches!(view.overlay, Some(Overlay::PrFeedback(_))));
+
+    // Confirming inside the overlay sends all checked items.
     let got = press(&mut view, KeyCode::Enter);
     assert_eq!(
         got,
@@ -306,18 +317,417 @@ fn sending_the_feedback_queues_failing_checks_and_comments() {
             send(&view),
         ]
     );
+    assert_eq!(view.overlay, None);
     assert_eq!(view.note.as_deref(), Some("sent 3 to the agent's queue"));
 }
 
 #[test]
-fn feedback_is_offered_only_to_an_agent() {
+fn pr_feedback_overlay_filters_resolved_toggles_and_sends_subset() {
     let mut view = view_at(200);
-    // A plain shell's session: no agent to read the feedback.
+    let mut pr = pr();
+    pr.comments.push(PrComment {
+        author: "carol".into(),
+        body: "Already fixed.".into(),
+        path: Some("src/old.rs".into()),
+        line: Some(4),
+        hunk: vec!["+old".into()],
+        at_ms: NOW_MS - HOUR_MS,
+        url: Some("https://example.com/pull/12#r2".into()),
+        resolved: true,
+        outdated: false,
+        automated: false,
+    });
+    card_with(&mut view, pr);
+    // Resolved comments do not inflate the card's feedback count.
+    let card_screen = render(&view, 200, 40);
+    assert!(card_screen.contains("Review feedback (3)"), "{card_screen}");
+
+    choose(&mut view, &Act::ReviewFeedback(None));
+    press(&mut view, KeyCode::Enter);
+    let desktop = render(&view, 200, 40);
+    assert!(desktop.contains("3/3 selected"), "{desktop}");
+    assert!(desktop.contains("[ +1 resolved ]"), "{desktop}");
+    assert!(!desktop.contains("Already fixed."), "{desktop}");
+
+    // Uncheck the failing check (index 0) and send only the remaining 2 comments.
+    press(&mut view, KeyCode::Char(' '));
+    let after_uncheck = render(&view, 200, 40);
+    assert!(after_uncheck.contains("2/3 selected"), "{after_uncheck}");
+
+    // `a` toggles resolved comments into view without checking them.
+    press(&mut view, KeyCode::Char('a'));
+    let showing_all = render(&view, 200, 40);
+    assert!(showing_all.contains("[resolved]"), "{showing_all}");
+    assert!(showing_all.contains("2/4 selected"), "{showing_all}");
+
+    let got = press(&mut view, KeyCode::Char('s'));
+    assert_eq!(
+        got,
+        vec![
+            add(&view, "", None, &[], "bob: Split the refactor out."),
+            add(
+                &view,
+                "src/store.rs",
+                Some(LineRange {
+                    side: DiffSide::New,
+                    start: 12,
+                    end: 12
+                }),
+                &[" fn limit() -> usize {", "-    100", "+    250"],
+                "alice: Use a constant here."
+            ),
+            send(&view),
+        ]
+    );
+    assert_eq!(view.note.as_deref(), Some("sent 2 to the agent's queue"));
+}
+
+#[test]
+fn pr_feedback_overlay_queues_in_diff_opens_url_and_cancels_cleanly() {
+    let mut view = view_at(200);
+    card_with(&mut view, pr());
+    choose(&mut view, &Act::ReviewFeedback(None));
+    press(&mut view, KeyCode::Enter);
+
+    // Move to the inline comment (index 2) and open its URL without closing.
+    press(&mut view, KeyCode::Down);
+    press(&mut view, KeyCode::Down);
+    let opened = press(&mut view, KeyCode::Char('o'));
+    assert_eq!(
+        opened,
+        vec![Effect::Open("https://example.com/pull/12#r1".into())]
+    );
+    assert!(matches!(view.overlay, Some(Overlay::PrFeedback(_))));
+
+    // Esc closes without sending or queuing anything.
+    assert!(press(&mut view, KeyCode::Esc).is_empty());
+    assert_eq!(view.overlay, None);
+
+    // Reopen and queue in Diff (`q`): emits CommentAdd without CommentSend and opens Diff on Branch.
+    let p = pane(&view);
+    control::toggle_card(&mut view, p);
+    choose(&mut view, &Act::ReviewFeedback(None));
+    press(&mut view, KeyCode::Enter);
+    press(&mut view, KeyCode::Char(' ')); // uncheck failing check
+    press(&mut view, KeyCode::Down);
+    press(&mut view, KeyCode::Char(' ')); // uncheck bob's comment -> only alice checked
+    let queued = press(&mut view, KeyCode::Char('q'));
+    assert!(
+        queued.contains(&add(
+            &view,
+            "src/store.rs",
+            Some(LineRange {
+                side: DiffSide::New,
+                start: 12,
+                end: 12
+            }),
+            &[" fn limit() -> usize {", "-    100", "+    250"],
+            "alice: Use a constant here."
+        )),
+        "{queued:?}"
+    );
+    assert!(!queued.contains(&send(&view)), "{queued:?}");
+    assert_eq!(view.overlay, None);
+    let panel = view.panel().expect("diff panel should open on branch");
+    assert_eq!(panel.scope, DiffScope::Branch);
+}
+
+#[test]
+fn pr_feedback_on_shell_pane_allows_reading_without_sending() {
+    let mut view = view_at(200);
     let session = view.focused_session().unwrap().id;
     view.model.sessions.get_mut(&session).unwrap().agent = None;
     card_with(&mut view, pr());
+    choose(&mut view, &Act::ReviewFeedback(None));
+    press(&mut view, KeyCode::Enter);
     let got = render(&view, 200, 40);
-    assert!(!got.contains("Send the feedback"), "{got}");
+    assert!(got.contains("no agent in this pane"), "{got}");
+    assert!(!got.contains("[ Send"), "{got}");
+    assert!(press(&mut view, KeyCode::Enter).is_empty());
+    assert_eq!(
+        view.message.as_deref(),
+        Some("no agent session in this pane")
+    );
+}
+
+#[test]
+fn pr_feedback_overlay_renders_at_phone_width_without_reverse_video() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::style::Modifier;
+
+    let mut view = view_at(46);
+    card_with(&mut view, pr());
+    choose(&mut view, &Act::ReviewFeedback(None));
+    press(&mut view, KeyCode::Enter);
+    // Highlight the inline comment so its body and diff hunk are shown.
+    press(&mut view, KeyCode::Down);
+    press(&mut view, KeyCode::Down);
+
+    let mut terminal = Terminal::new(TestBackend::new(46, 30)).unwrap();
+    terminal
+        .draw(|f| {
+            termada_tui::draw::frame(f, &view);
+        })
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    for y in 0..30u16 {
+        for x in 0..46u16 {
+            assert!(
+                !buf[(x, y)].modifier.contains(Modifier::REVERSED),
+                "unexpected reverse video at ({x}, {y})"
+            );
+        }
+    }
+    let text = render(&view, 46, 30);
+    for want in [
+        "#12 Raise the store limit",
+        "3/3",
+        "Use a constant here.",
+        "-    100",
+        "+    250",
+        "[ Send 3 ]",
+        "[ Queue ]",
+    ] {
+        assert!(text.contains(want), "missing {want:?}\n{text}");
+    }
+}
+
+#[test]
+fn pr_feedback_overlay_cleans_html_and_scrolls_long_comments_with_mouse_and_keys() {
+    use ratatui::layout::{Position, Rect};
+    use termada_proto::{Mods, MouseInput, MouseKind};
+
+    let mut view = view_at(160);
+    let mut pr = pr();
+    let long_body = format!(
+        "<!-- bot-marker -->\n**Minor** · Check `Vec<String>`\n\n{}\n\n<details>\n<summary><a href=\"https://example.com/issue/9\">Prompt to fix issue</a></summary>\n<p>Hidden details instructions.</p>\n</details>\n\nFinal actionable paragraph.",
+        (1..=45)
+            .map(|n| format!("Line {n} of review explanation."))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    );
+    pr.checks.clear();
+    pr.comments = vec![
+        PrComment {
+            author: "reviewer".into(),
+            body: long_body,
+            path: None,
+            line: None,
+            hunk: Vec::new(),
+            at_ms: NOW_MS - HOUR_MS,
+            url: Some("https://example.com/pull/12#c1".into()),
+            resolved: false,
+            outdated: false,
+            automated: false,
+        },
+        PrComment {
+            author: "alice".into(),
+            body: "Second comment.".into(),
+            path: Some("src/store.rs".into()),
+            line: Some(12),
+            hunk: vec!["+    250".into()],
+            at_ms: NOW_MS - HOUR_MS,
+            url: Some("https://example.com/pull/12#r1".into()),
+            resolved: false,
+            outdated: false,
+            automated: false,
+        },
+    ];
+    card_with(&mut view, pr);
+    choose(&mut view, &Act::ReviewFeedback(None));
+    press(&mut view, KeyCode::Enter);
+
+    let area = Rect::new(0, 0, 160, 40);
+    let top = render(&view, 160, 40);
+    assert!(top.contains("Minor"), "{top}");
+    assert!(top.contains("Vec<String>"), "{top}");
+    assert!(!top.contains("<!-- bot-marker -->"), "{top}");
+    assert!(!top.contains("Final actionable paragraph."), "{top}");
+
+    // Mouse wheel over the detail pane scrolls the comment without moving list cursor.
+    let detail_pos = Position::new(80, 24);
+    for _ in 0..40 {
+        control::mouse(
+            &mut view,
+            area,
+            MouseInput {
+                kind: MouseKind::ScrollDown,
+                col: detail_pos.x,
+                row: detail_pos.y,
+                mods: Mods::NONE,
+            },
+        );
+    }
+    let bottom = render(&view, 160, 40);
+    assert!(
+        bottom.contains("Final actionable paragraph."),
+        "scrolling down over the detail pane should reach the bottom\n{bottom}"
+    );
+    assert!(
+        bottom.contains("▸ Prompt to fix issue"),
+        "details block should stay collapsed by default\n{bottom}"
+    );
+    assert!(
+        !bottom.contains("Hidden details instructions."),
+        "collapsed details body should stay hidden\n{bottom}"
+    );
+    // `e` expands details; `G` jumps to the bottom cleanly.
+    press(&mut view, KeyCode::Char('e'));
+    press(&mut view, KeyCode::Char('G'));
+    let expanded = render(&view, 160, 40);
+    assert!(expanded.contains("▾ Prompt to fix issue"), "{expanded}");
+    assert!(
+        expanded.contains("Hidden details instructions."),
+        "{expanded}"
+    );
+    // Still on row 0 (`reviewer`), not shifted to row 1 (`alice`).
+    assert!(expanded.contains("@reviewer · comment"), "{expanded}");
+
+    // `g` jumps back to top and `G` jumps straight to bottom.
+    press(&mut view, KeyCode::Char('g'));
+    let back_top = render(&view, 160, 40);
+    assert!(back_top.contains("Minor"), "{back_top}");
+    assert!(
+        !back_top.contains("Final actionable paragraph."),
+        "{back_top}"
+    );
+    press(&mut view, KeyCode::Char('G'));
+    let back_bottom = render(&view, 160, 40);
+    assert!(
+        back_bottom.contains("Final actionable paragraph."),
+        "{back_bottom}"
+    );
+}
+
+#[test]
+fn open_tracked_pr_fetches_feedback_by_url_and_hides_automated_summaries_by_default() {
+    let mut view = view_at(200);
+    let p = pane(&view);
+    let tracked_url = "https://github.com/acme/repo/pull/88".to_owned();
+    let mut tracked = termada_proto::TrackedPr::from_url(&tracked_url, NOW_MS).unwrap();
+    tracked.title = Some("Worktree fix".into());
+    tracked.state = Some("OPEN".into());
+    tracked.checks_passed = 2;
+    let session = view.focused_session().unwrap().id;
+    view.model
+        .sessions
+        .get_mut(&session)
+        .unwrap()
+        .prs
+        .push(tracked);
+
+    // Opening the card triggers a by-URL fetch for the open tracked PR.
+    control::toggle_card(&mut view, p);
+    let asked = control::card_tick(&mut view);
+    assert!(
+        asked.contains(&Effect::Query(
+            Query::PullRequestByUrl {
+                pane: p,
+                url: tracked_url.clone(),
+            },
+            QueryFor::TrackedPullRequest {
+                pane: p,
+                url: tracked_url.clone(),
+            },
+        )),
+        "{asked:?}"
+    );
+
+    let wt_top = PathBuf::from("/home/me/repo-wt");
+    let full = PullRequest {
+        number: 88,
+        title: "Worktree fix".into(),
+        url: tracked_url.clone(),
+        state: "OPEN".into(),
+        draft: false,
+        base: "main".into(),
+        head: "fix/wt".into(),
+        review: None,
+        checks: Vec::new(),
+        comments: vec![
+            PrComment {
+                author: "summary-bot".into(),
+                body: "<!-- auto-summary -->\n<details><summary>Walkthrough</summary></details>"
+                    .into(),
+                path: None,
+                line: None,
+                hunk: Vec::new(),
+                at_ms: NOW_MS - HOUR_MS,
+                url: Some("https://github.com/acme/repo/pull/88#c1".into()),
+                resolved: false,
+                outdated: false,
+                automated: true,
+            },
+            PrComment {
+                author: "reviewer".into(),
+                body: "Handle empty input here.".into(),
+                path: Some("src/check.rs".into()),
+                line: Some(26),
+                hunk: vec!["+    check(v)".into()],
+                at_ms: NOW_MS - HOUR_MS,
+                url: Some("https://github.com/acme/repo/pull/88#r1".into()),
+                resolved: false,
+                outdated: false,
+                automated: false,
+            },
+        ],
+        comments_capped: false,
+    };
+    control::on_query(
+        &mut view,
+        QueryFor::TrackedPullRequest {
+            pane: p,
+            url: tracked_url.clone(),
+        },
+        Ok(QueryReply::PullRequest(PullRequestReply {
+            top: Some(wt_top.clone()),
+            pr: Some(full),
+            problem: None,
+            missing: None,
+        })),
+    );
+
+    let card_screen = render(&view, 200, 40);
+    assert!(card_screen.contains("#88 Worktree fix"), "{card_screen}");
+    // Card badge counts only actionable comments (excludes automated bot summaries).
+    assert!(card_screen.contains("Review feedback (1)"), "{card_screen}");
+
+    choose(&mut view, &Act::ReviewFeedback(Some(tracked_url)));
+    press(&mut view, KeyCode::Enter);
+    let overlay = render(&view, 200, 40);
+    assert!(overlay.contains("1/1 selected"), "{overlay}");
+    assert!(overlay.contains("[ +1 hidden ]"), "{overlay}");
+    assert!(overlay.contains("Handle empty input here."), "{overlay}");
+    assert!(!overlay.contains("Walkthrough"), "{overlay}");
+
+    // Pressing `a` reveals hidden bot summaries (still unchecked).
+    press(&mut view, KeyCode::Char('a'));
+    let revealed = render(&view, 200, 40);
+    assert!(revealed.contains("1/2 selected"), "{revealed}");
+    assert!(revealed.contains("[bot]"), "{revealed}");
+    assert!(revealed.contains("Walkthrough"), "{revealed}");
+
+    let sent = press(&mut view, KeyCode::Enter);
+    assert!(
+        sent.iter().any(|e| matches!(
+            e,
+            Effect::Command(
+                Command::CommentAdd { top, path, text, .. },
+                _
+            ) if *top == wt_top
+                && path == std::path::Path::new("src/check.rs")
+                && text == "reviewer: Handle empty input here."
+        )),
+        "{sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|e| matches!(
+            e,
+            Effect::Command(Command::CommentAdd { text, .. }, _) if text.contains("summary-bot")
+        )),
+        "automated summary should remain unchecked by default: {sent:?}"
+    );
 }
 
 #[test]
