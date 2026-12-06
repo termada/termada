@@ -152,7 +152,46 @@ pub(super) fn activity_turns(model: &Model, events: Vec<Event>, now_ms: i64) -> 
             out.push(e);
         }
     }
+    wake_snoozed_on_work(model, &mut out);
     out
+}
+
+/// Clears a session's snooze when new work starts: a new turn opens, or
+/// the session enters `Working` from a non-working state. A session
+/// snoozed while already working stays snoozed through further `Working`
+/// reports of the same turn.
+fn wake_snoozed_on_work(model: &Model, events: &mut Vec<Event>) {
+    let mut woke = HashSet::new();
+    let wake: Vec<Event> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::TurnStarted { turn } => Some(turn.session),
+            Event::SessionActivity {
+                session,
+                state: AgentState::Working,
+                ..
+            } if model
+                .sessions
+                .get(session)
+                .is_some_and(|s| s.activity != AgentState::Working) =>
+            {
+                Some(*session)
+            }
+            _ => None,
+        })
+        .filter(|session| {
+            model
+                .sessions
+                .get(session)
+                .is_some_and(|s| s.snoozed_until_ms.is_some())
+                && woke.insert(*session)
+        })
+        .map(|session| Event::SessionSnoozed {
+            session,
+            until_ms: None,
+        })
+        .collect();
+    events.extend(wake);
 }
 
 /// The session whose turn `event` starts, ends or claims.
