@@ -2708,3 +2708,140 @@ fn session_report_pr_emits_update_when_check_details_change_with_same_counts() {
     assert_eq!(m.sessions[&session].prs[0].checks.len(), 1);
     assert_eq!(m.sessions[&session].prs[0].checks[0].name, "Test (Linux)");
 }
+
+#[test]
+fn settling_a_snoozed_session_clears_its_snooze() {
+    let mut m = Model::default();
+    let (_, _, pane) = new_workspace(&mut m);
+    let session = m.session_in(pane).unwrap().id;
+    run(
+        &mut m,
+        Command::SessionSnooze {
+            session,
+            until_ms: Some(i64::MAX),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        termada_proto::attention::rank(&m.sessions[&session], 10),
+        termada_proto::attention::Attention::Snoozed
+    );
+
+    run(
+        &mut m,
+        Command::SessionSettle {
+            session,
+            settled: true,
+        },
+    )
+    .unwrap();
+    assert!(m.sessions[&session].settled);
+    assert_eq!(m.sessions[&session].snoozed_until_ms, None);
+    assert_eq!(
+        termada_proto::attention::rank(&m.sessions[&session], 10),
+        termada_proto::attention::Attention::Settled
+    );
+}
+
+#[test]
+fn starting_new_work_wakes_a_snoozed_session() {
+    let mut m = Model::default();
+    let (_, _, pane) = new_workspace(&mut m);
+    let session = m.session_in(pane).unwrap().id;
+    let agent_state = |state| ReportBody::Agent {
+        agent: "claude".into(),
+        state,
+        message: None,
+        agent_session_id: None,
+        agent_session_path: None,
+        resume_argv: None,
+        permission_mode: None,
+    };
+    send(&mut m, pane, agent_state(AgentState::Idle), 1);
+    run(
+        &mut m,
+        Command::SessionSnooze {
+            session,
+            until_ms: Some(i64::MAX),
+        },
+    )
+    .unwrap();
+
+    // A reported turn start wakes the snoozed session.
+    send(
+        &mut m,
+        pane,
+        ReportBody::Turn {
+            agent_session_id: None,
+            phase: TurnPhase::Start,
+            turn_id: Some("t1".into()),
+            prompt: Some("fix tests".into()),
+            summary: None,
+            error: None,
+        },
+        2,
+    );
+    assert_eq!(m.sessions[&session].snoozed_until_ms, None);
+
+    // A screen-observed transition from Idle to Working also wakes a snoozed session.
+    let (_, _, other) = new_workspace(&mut m);
+    let other_session = m.session_in(other).unwrap().id;
+    let mut obs_idle = observation(other, true, Some("codex"));
+    obs_idle.state = Some(AgentState::Idle);
+    observe_into(&mut m, &obs_idle);
+    run(
+        &mut m,
+        Command::SessionSnooze {
+            session: other_session,
+            until_ms: Some(i64::MAX),
+        },
+    )
+    .unwrap();
+    observe_into(&mut m, &observation(other, false, Some("codex")));
+    assert_eq!(m.sessions[&other_session].snoozed_until_ms, None);
+    assert_eq!(
+        termada_proto::attention::rank(&m.sessions[&other_session], 4),
+        termada_proto::attention::Attention::Working
+    );
+}
+
+#[test]
+fn working_reports_keep_an_already_working_snoozed_session_snoozed() {
+    let mut m = Model::default();
+    let (_, _, pane) = new_workspace(&mut m);
+    let session = m.session_in(pane).unwrap().id;
+    let working = || ReportBody::Agent {
+        agent: "claude".into(),
+        state: AgentState::Working,
+        message: None,
+        agent_session_id: None,
+        agent_session_path: None,
+        resume_argv: None,
+        permission_mode: None,
+    };
+    send(
+        &mut m,
+        pane,
+        ReportBody::Turn {
+            agent_session_id: None,
+            phase: TurnPhase::Start,
+            turn_id: Some("t1".into()),
+            prompt: Some("build".into()),
+            summary: None,
+            error: None,
+        },
+        1,
+    );
+    send(&mut m, pane, working(), 2);
+    run(
+        &mut m,
+        Command::SessionSnooze {
+            session,
+            until_ms: Some(i64::MAX),
+        },
+    )
+    .unwrap();
+
+    send(&mut m, pane, working(), 3);
+    assert_eq!(m.sessions[&session].snoozed_until_ms, Some(i64::MAX));
+}

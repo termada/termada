@@ -47,13 +47,24 @@ pub(in crate::domain) fn decide(
         }
         Command::SessionSettle { session, settled } => {
             let s = find_session(model, *session)?;
-            if s.settled == *settled {
+            let clears_snooze = *settled && s.snoozed_until_ms.is_some();
+            if s.settled == *settled && !clears_snooze {
                 return Ok(done(Vec::new()));
             }
-            Ok(done(vec![Event::SessionSettled {
-                session: *session,
-                settled: *settled,
-            }]))
+            let mut events = Vec::new();
+            if clears_snooze {
+                events.push(Event::SessionSnoozed {
+                    session: *session,
+                    until_ms: None,
+                });
+            }
+            if s.settled != *settled {
+                events.push(Event::SessionSettled {
+                    session: *session,
+                    settled: *settled,
+                });
+            }
+            Ok(done(events))
         }
         Command::PaneRestart { pane } => pane_restart(model, *pane),
         Command::AgentStart {
