@@ -119,8 +119,12 @@ When `gh` is installed, new panes prepend `<data>/shims` to `PATH` with a
 transparent `gh` symlink to `termada` so pull requests created via
 `gh pr create` inside a pane attach directly to that session — across every
 agent, worktree, and sibling repository — while all other `gh` commands pass
-directly to real `gh` via `exec`. `[terminal] track_cli_prs = false` turns this
-off so new panes leave `PATH` untouched.
+directly to real `gh` via `exec`. For `zsh`, `bash`, and `fish`, Termada also
+injects launch-time shell integration (without modifying user dotfiles) so the
+shim stays ahead of `PATH` even when tool managers such as `mise`, `brew`,
+`asdf`, or `direnv` update `PATH` during startup or prompt hooks.
+`[terminal] track_cli_prs = false` turns this off so new panes leave `PATH`
+and shell startup untouched.
 
 The window also passes those colours to every machine it shows, so a
 program in a pane that asks for the background colour (OSC 11) or for light
