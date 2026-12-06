@@ -153,7 +153,11 @@ pub(super) fn switcher_mouse(
         return Vec::new();
     }
     if let Some(list) = nav_draw::area(view, area) {
-        return sidebar(view, area, list, at, kind);
+        return if list.contains(at) {
+            sidebar(view, area, list, at, kind)
+        } else {
+            Vec::new()
+        };
     }
     match kind {
         MouseKind::ScrollUp => switcher_scroll(view, area, -2),

@@ -511,6 +511,7 @@ impl App {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
+            self.sync_terminal_size();
             self.after_batch();
             // Not `clear`, which asks the terminal where its cursor is and
             // waits for an answer the input reader takes.
@@ -684,11 +685,7 @@ impl App {
                 self.redraw |= self.view.config.config.ui.redraw_on_focus_gained;
                 // Re-check terminal size on focus gained (mobile terminals
                 // such as Moshi can change height while unfocused).
-                if let Ok((cols, rows)) = terminal::size()
-                    && (cols != self.area.width || rows != self.area.height)
-                {
-                    self.apply_resize(cols, rows);
-                }
+                self.sync_terminal_size();
                 // If the focused pane is currently sized smaller than this
                 // window (e.g. after phone use) and not pinned, re-send Focus
                 // so this window immediately reclaims its full size.
@@ -718,6 +715,17 @@ impl App {
                 let (cols, rows) = terminal::size().unwrap_or((cols, rows));
                 self.apply_resize(cols, rows);
             }
+        }
+    }
+
+    /// Brings `self.area` and the layout class in step with the live terminal
+    /// size, so mouse hit-testing and drawing agree even when mobile terminals
+    /// or mosh change viewport dimensions without delivering a resize event.
+    fn sync_terminal_size(&mut self) {
+        if let Ok((cols, rows)) = terminal::size()
+            && (cols != self.area.width || rows != self.area.height)
+        {
+            self.apply_resize(cols, rows);
         }
     }
 
@@ -840,6 +848,7 @@ impl App {
 
     fn mouse(&mut self, m: MouseEvent) {
         if let Some(input) = input::mouse(&m) {
+            self.sync_terminal_size();
             // Double-clicks are timed against this clock.
             self.view.now_ms = now_ms();
             let effects = control::mouse(&mut self.view, self.area, input);
