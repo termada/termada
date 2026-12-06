@@ -1380,3 +1380,84 @@ fn script_prompt_draws_choices_at_desktop_and_phone_without_reverse_video() {
         assert!(shown.contains("2. production"), "{shown}");
     }
 }
+
+#[test]
+fn phone_switcher_opens_settings_and_keys_on_tap() {
+    use ratatui::style::Modifier;
+
+    let area = ratatui::layout::Rect::new(0, 0, 46, 30);
+    let click = |view: &mut ClientView, col: u16, row: u16| {
+        control::mouse(
+            view,
+            area,
+            termada_proto::MouseInput {
+                kind: termada_proto::MouseKind::Down(termada_proto::MouseButton::Left),
+                col,
+                row,
+                mods: termada_proto::Mods::NONE,
+            },
+        );
+    };
+    let find_word = |view: &ClientView, word: &str| -> (u16, u16) {
+        let screen = render(view, 46, 30);
+        let (row, line) = screen
+            .lines()
+            .enumerate()
+            .find(|(_, l)| l.contains(word))
+            .unwrap_or_else(|| panic!("no {word} in\n{screen}"));
+        let col = line[..line.find(word).unwrap()].chars().count();
+        (u16::try_from(col).unwrap(), u16::try_from(row).unwrap())
+    };
+    let assert_no_reverse = |view: &ClientView| {
+        let backend = TestBackend::new(46, 30);
+        let mut term = Terminal::new(backend).unwrap();
+        term.draw(|f| {
+            draw::frame(f, view);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        for y in 0..30 {
+            for x in 0..46 {
+                assert!(
+                    !buf[(x, y)].modifier.contains(Modifier::REVERSED),
+                    "reverse video at ({x},{y})"
+                );
+            }
+        }
+    };
+
+    // Tap `switch`, then tap `settings` (including its leading padding cell).
+    let mut view = view_at(46);
+    let (sc, sr) = find_word(&view, "switch");
+    click(&mut view, sc, sr);
+    assert_eq!(view.overlay, Some(Overlay::Navigator));
+    let (col, row) = find_word(&view, "settings");
+    click(&mut view, col.saturating_sub(1), row);
+    assert!(
+        matches!(view.overlay, Some(Overlay::Settings(_))),
+        "expected Settings overlay, got {:?}",
+        view.overlay
+    );
+    assert!(render(&view, 46, 30).contains("Settings"));
+    assert_no_reverse(&view);
+
+    // Tap `switch`, then tap `keys` (including its trailing padding cell).
+    let mut view = view_at(46);
+    let (sc, sr) = find_word(&view, "switch");
+    click(&mut view, sc, sr);
+    let (col, row) = find_word(&view, "keys");
+    click(&mut view, col + 4, row);
+    assert!(
+        matches!(view.overlay, Some(Overlay::Settings(_))),
+        "expected Keys overlay, got {:?}",
+        view.overlay
+    );
+    assert!(render(&view, 46, 30).contains("Keys"));
+    assert_no_reverse(&view);
+
+    // Out-of-bounds tap while the switcher is open is ignored without panicking.
+    let mut view = view_at(46);
+    click(&mut view, sc, sr);
+    click(&mut view, 50, 0);
+    assert_eq!(view.overlay, Some(Overlay::Navigator));
+}

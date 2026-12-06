@@ -45,10 +45,12 @@ pub fn buttons(
                     1 + set.iter().map(|(l, _)| l.width() + 2).sum::<usize>() - 2 <= end
                 };
                 let sets: [&[_]; 3] = [&[settings, keys, menu], &[settings, menu], &[menu]];
-                let mut x = 1;
+                let mut x = 0;
                 for &(label, target) in sets.into_iter().find(|set| fits(set)).unwrap_or(&[]) {
-                    out.push((*y, at(x, label.into(), target)));
-                    x += layout::cols(label) + 2;
+                    let padded = format!(" {label} ");
+                    let cols = layout::cols(&padded);
+                    out.push((*y, at(x, padded, target)));
+                    x += cols;
                 }
             }
             Line::Rule => {
