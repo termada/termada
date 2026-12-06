@@ -18,8 +18,9 @@ use crate::store::Store;
 
 /// The rules every namer is given.
 const RULES: &str = "\
-Give this chat a short name its user will know it by later.
-Answer with the name alone, on one line.
+Give a short name for the user's task inside <user_request>...</user_request> \
+so the user will recognize this chat later.
+Answer with the name alone, on one line. Never name these naming instructions.
 
 The name says what the work is about and what should come of it, not
 the steps asked for.
@@ -176,7 +177,10 @@ fn prompt(model: &Model, session: SessionId, request: &str, instructions: Option
     if let Some(project) = project {
         prompt.push_str(&format!("Project: {project}\n"));
     }
-    prompt.push_str(&format!("The request:\n{}\n", request.trim()));
+    prompt.push_str(&format!(
+        "<user_request>\n{}\n</user_request>\n",
+        request.trim()
+    ));
     prompt
 }
 
@@ -197,15 +201,58 @@ fn checked(answer: &str) -> Option<String> {
         .trim()
         .trim_matches(quotes)
         .trim_end_matches(['.', '!', '?', ':', ';', ','])
+        .trim_matches(quotes)
         .trim();
     let words: Vec<&str> = line.split_whitespace().collect();
     let name = words.join(" ");
-    let no_name = ["title", "name", "new chat", "untitled"]
-        .iter()
-        .any(|n| name.eq_ignore_ascii_case(n));
+    let no_name = [
+        "title",
+        "name",
+        "new chat",
+        "untitled",
+        "chat name",
+        "chat title",
+        "chat naming",
+        "chat naming request",
+        "naming request",
+        "session name",
+        "session title",
+    ]
+    .iter()
+    .any(|n| name.eq_ignore_ascii_case(n));
     (!words.is_empty()
         && words.len() <= NAME_WORDS
         && name.chars().count() <= NAME_CHARS
         && !no_name)
         .then_some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_delimits_user_request_and_checked_rejects_meta_titles() {
+        let model = Model::default();
+        let built = prompt(&model, SessionId::new(), "Audit SSH timeout handling", None);
+        assert!(
+            built.contains("<user_request>\nAudit SSH timeout handling\n</user_request>"),
+            "{built}"
+        );
+        for meta in [
+            "Chat Naming Request",
+            "naming request",
+            "Chat Name",
+            "Chat Title",
+            "Session Title",
+            "Session Name",
+            "Title: Chat Naming Request.",
+        ] {
+            assert_eq!(checked(meta), None, "meta-title should be rejected: {meta}");
+        }
+        assert_eq!(
+            checked("Title: \"Login Timeout Fix\"."),
+            Some("Login Timeout Fix".to_owned())
+        );
+    }
 }
