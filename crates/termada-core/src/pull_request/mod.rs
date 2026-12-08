@@ -119,13 +119,7 @@ pub fn merged(dir: &Path, gh: &OsStr, limit: Duration) -> Result<bool, String> {
         head_ref_oid: String,
     }
     let top = termada_review::git::repo_root(dir).map_err(|e| e.to_string())?;
-    let out = run(
-        &top,
-        gh,
-        &["pr", "view", "--json", "state,headRefOid"],
-        Instant::now() + limit,
-        limit,
-    )?;
+    let out = view_branch_pr(&top, "state,headRefOid", gh, Instant::now() + limit, limit)?;
     let pr = parse::<State>(&out)?;
     if pr.state != "MERGED" {
         return Ok(false);
@@ -298,24 +292,9 @@ pub fn discover_branch_pr(
         return Ok(None);
     }
     let deadline = Instant::now() + limit;
-    let raw = match run(
-        &top,
-        gh,
-        &["pr", "view", "--json", TRACK_FIELDS],
-        deadline,
-        limit,
-    ) {
+    let raw = match view_branch_pr(&top, TRACK_FIELDS, gh, deadline, limit) {
         Ok(raw) => raw,
-        Err(why) if why == NO_PULL_REQUEST => match fallback_branch_pr(&top, gh, deadline, limit) {
-            Some(num) => run(
-                &top,
-                gh,
-                &["pr", "view", &num.to_string(), "--json", TRACK_FIELDS],
-                deadline,
-                limit,
-            )?,
-            None => return Ok(None),
-        },
+        Err(why) if why == NO_PULL_REQUEST => return Ok(None),
         Err(why) => return Err(why),
     };
     let view: View = parse(&raw)?;
@@ -362,29 +341,84 @@ fn git_stdout(top: &Path, args: &[&str]) -> Option<String> {
 
 /// Both `gh` calls for a branch checkout, or the problem in words.
 fn read(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Result<PullRequest, String> {
-    let view = match run(
-        top,
-        gh,
-        &["pr", "view", "--json", VIEW_FIELDS],
-        deadline,
-        limit,
-    ) {
-        Ok(raw) => raw,
-        Err(why) if why == NO_PULL_REQUEST => match fallback_branch_pr(top, gh, deadline, limit) {
-            Some(num) => run(
-                top,
-                gh,
-                &["pr", "view", &num.to_string(), "--json", VIEW_FIELDS],
-                deadline,
-                limit,
-            )?,
-            None => return Err(why),
-        },
-        Err(why) => return Err(why),
-    };
+    let view = view_branch_pr(top, VIEW_FIELDS, gh, deadline, limit)?;
     let view: View = parse(&view)?;
     let gql = read_graphql(top, &view, gh, deadline, limit)?;
     Ok(assemble(view, gql))
+}
+
+/// Runs `gh pr view --json <fields>` for `top`'s checked-out branch, falling
+/// back to `gh pr list --head <branch>` when `gh` finds no tracking PR and to
+/// `origin`'s `--repo owner/repo` when a repository has multiple remotes
+/// without `gh repo set-default`.
+fn view_branch_pr(
+    top: &Path,
+    fields: &str,
+    gh: &OsStr,
+    deadline: Instant,
+    limit: Duration,
+) -> Result<String, String> {
+    match run(top, gh, &["pr", "view", "--json", fields], deadline, limit) {
+        Ok(raw) => Ok(raw),
+        Err(why) if why == NO_PULL_REQUEST => {
+            match fallback_branch_pr(top, None, gh, deadline, limit) {
+                Some(num) => run(
+                    top,
+                    gh,
+                    &["pr", "view", &num.to_string(), "--json", fields],
+                    deadline,
+                    limit,
+                ),
+                None => Err(why),
+            }
+        }
+        Err(why) if is_no_default_repo(&why) => {
+            let (Some(repo), Some(branch)) = (origin_github_repo(top), current_branch(top)) else {
+                return Err(why);
+            };
+            match run(
+                top,
+                gh,
+                &["pr", "view", &branch, "--repo", &repo, "--json", fields],
+                deadline,
+                limit,
+            ) {
+                Ok(raw) => Ok(raw),
+                Err(no_pr) if no_pr == NO_PULL_REQUEST => {
+                    match fallback_branch_pr(top, Some(&repo), gh, deadline, limit) {
+                        Some(num) => run(
+                            top,
+                            gh,
+                            &[
+                                "pr",
+                                "view",
+                                &num.to_string(),
+                                "--repo",
+                                &repo,
+                                "--json",
+                                fields,
+                            ],
+                            deadline,
+                            limit,
+                        ),
+                        None => Err(no_pr),
+                    }
+                }
+                Err(other) => Err(other),
+            }
+        }
+        Err(why) => Err(why),
+    }
+}
+
+fn is_no_default_repo(why: &str) -> bool {
+    why.contains("No default remote repository") || why.contains("gh repo set-default")
+}
+
+fn origin_github_repo(top: &Path) -> Option<String> {
+    let remote = termada_review::git::remote_url(top)?;
+    let (owner, repo) = github_owner_repo(&remote)?;
+    Some(format!("{owner}/{repo}"))
 }
 
 /// Both `gh` calls for a specific pull request URL, or the problem in words.
@@ -472,22 +506,26 @@ fn pr_owner_repo(url: &str) -> Option<(&str, &str)> {
 /// Fallback when `gh pr view` finds no tracking PR for the branch
 /// (e.g. fork/upstream setups or unpushed tracking refs): looks up the newest
 /// PR whose head branch matches `HEAD`.
-fn fallback_branch_pr(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Option<u64> {
+fn fallback_branch_pr(
+    top: &Path,
+    repo: Option<&str>,
+    gh: &OsStr,
+    deadline: Instant,
+    limit: Duration,
+) -> Option<u64> {
     #[derive(Deserialize)]
     struct Item {
         number: u64,
     }
     let branch = current_branch(top)?;
-    let out = run(
-        top,
-        gh,
-        &[
-            "pr", "list", "--head", &branch, "--state", "all", "--limit", "1", "--json", "number",
-        ],
-        deadline,
-        limit,
-    )
-    .ok()?;
+    let mut args = vec![
+        "pr", "list", "--head", &branch, "--state", "all", "--limit", "1", "--json", "number",
+    ];
+    if let Some(repo) = repo {
+        args.push("--repo");
+        args.push(repo);
+    }
+    let out = run(top, gh, &args, deadline, limit).ok()?;
     let items: Vec<Item> = serde_json::from_str(&out).ok()?;
     items.first().map(|i| i.number)
 }
@@ -1268,6 +1306,61 @@ mod tests {
             discover_branch_pr(s.repo.path(), must_not_run.as_os_str(), LIMIT).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn branch_pr_lookup_falls_back_to_origin_repo_when_no_default_remote_is_set() {
+        let s = Setup::new();
+        let git = |args: &[&str]| {
+            let ok = Command::new("git")
+                .args(args)
+                .current_dir(s.repo.path())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["remote", "add", "origin", "https://github.com/acme/app.git"]);
+        git(&[
+            "remote",
+            "add",
+            "archive",
+            "https://github.com/acme/app-archive.git",
+        ]);
+
+        let view_file = s.bin.path().join("multi-remote-view.json");
+        let threads_file = s.bin.path().join("multi-remote-threads.json");
+        std::fs::write(&view_file, VIEW).unwrap();
+        std::fs::write(&threads_file, EMPTY_THREADS).unwrap();
+        let gh = s.script(&format!(
+            r#"if [ "$1" = "api" ]; then
+  cat "{}"
+  exit 0
+fi
+if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
+  if [ "$3" = "work" ] && [ "$4" = "--repo" ] && [ "$5" = "acme/app" ]; then
+    cat "{}"
+    exit 0
+  fi
+  echo 'No default remote repository has been set. To learn more about the default repository, run: gh repo set-default --help' >&2
+  exit 1
+fi
+exit 1"#,
+            threads_file.display(),
+            view_file.display()
+        ));
+
+        let found = discover_branch_pr(s.repo.path(), gh.as_os_str(), LIMIT)
+            .unwrap()
+            .expect("expected PR via origin --repo fallback");
+        assert_eq!(found.number, 12);
+        assert_eq!(found.head.as_deref(), Some("work"));
+
+        let reply = pull_request(s.repo.path(), gh.as_os_str(), LIMIT);
+        assert_eq!(reply.problem, None);
+        assert_eq!(reply.pr.expect("expected review PR").number, 12);
     }
 
     #[test]
