@@ -29,12 +29,18 @@ pub(crate) enum PrVerify {
     /// Discover any pull request for the checked-out branch in `dirs` for
     /// `pane` (skipping default branches and repositories without a remote).
     Branch { pane: PaneId, dirs: Vec<PathBuf> },
-    /// Discover any pull request containing commit `sha` produced by a turn in
-    /// `dir` for `pane`, via `GET /repos/{owner}/{repo}/commits/{sha}/pulls`.
+    /// Discover pull requests containing commits landed between `start_sha`
+    /// and `sha` during a turn in `dir` for `pane`, via
+    /// `GET /repos/{owner}/{repo}/commits/{sha}/pulls`. Non-tip commits in the
+    /// range are verified against the signed-in GitHub author and the turn's
+    /// time window.
     Commit {
         pane: PaneId,
         dir: PathBuf,
+        start_sha: String,
         sha: String,
+        window_start_ms: i64,
+        window_end_ms: i64,
     },
     /// Verify a PR URL appearing in a turn's `summary` and attach it to `pane`
     /// only if authored by the signed-in GitHub user and created or merged
@@ -125,14 +131,18 @@ pub(crate) fn branch_discovery_for_events(
                 let Some(pane) = model.panes.get(&session.pane) else {
                     continue;
                 };
+                let window_end_ms = turn.ended_ms.unwrap_or(*at_ms);
                 let dirs = per_pane.entry(pane.id).or_default();
                 for place in &turn.places {
                     push_dir(dirs, place.top.clone());
-                    if let Some(sha) = moved_head(place) {
+                    if let Some((start_sha, sha)) = moved_head(place) {
                         let work = PrVerify::Commit {
                             pane: pane.id,
                             dir: place.top.clone(),
+                            start_sha,
                             sha,
+                            window_start_ms: turn.started_ms,
+                            window_end_ms,
                         };
                         if !extra.contains(&work) {
                             extra.push(work);
@@ -144,7 +154,6 @@ pub(crate) fn branch_discovery_for_events(
                     .as_deref()
                     .or(turn.summary.as_deref())
                     .unwrap_or_default();
-                let window_end_ms = turn.ended_ms.unwrap_or(*at_ms);
                 for pr in parse_github_pr_urls(text, 0) {
                     if session
                         .prs
@@ -179,12 +188,15 @@ pub(crate) fn branch_discovery_for_events(
                     continue;
                 };
                 if let Some(place) = turn.places.iter().find(|p| p.top == checkpoint.top)
-                    && let Some(sha) = moved_head(place)
+                    && let Some((start_sha, sha)) = moved_head(place)
                 {
                     let work = PrVerify::Commit {
                         pane: pane.id,
                         dir: place.top.clone(),
+                        start_sha,
                         sha,
+                        window_start_ms: turn.started_ms,
+                        window_end_ms: turn.ended_ms.unwrap_or(checkpoint.captured_ms),
                     };
                     if !extra.contains(&work) {
                         extra.push(work);
@@ -264,7 +276,7 @@ pub(crate) fn startup_backfill(model: &Model, now_ms: i64) -> Vec<PrVerify> {
             .filter(|t| t.ended_ms.unwrap_or(t.started_ms) >= cutoff)
             .collect();
         turns.sort_unstable_by_key(|b| std::cmp::Reverse(b.number));
-        let mut seen_commits: HashSet<(PathBuf, String)> = HashSet::new();
+        let mut seen_commits: HashSet<(PathBuf, String, String)> = HashSet::new();
         let mut seen_urls: HashSet<String> = session
             .prs
             .iter()
@@ -272,19 +284,22 @@ pub(crate) fn startup_backfill(model: &Model, now_ms: i64) -> Vec<PrVerify> {
             .map(|pr| pr.url.clone())
             .collect();
         for turn in turns {
+            let window_end_ms = turn.ended_ms.unwrap_or(turn.started_ms);
             for place in &turn.places {
-                if let Some(sha) = moved_head(place)
-                    && seen_commits.insert((place.top.clone(), sha.clone()))
+                if let Some((start_sha, sha)) = moved_head(place)
+                    && seen_commits.insert((place.top.clone(), start_sha.clone(), sha.clone()))
                 {
                     out.push(PrVerify::Commit {
                         pane: pane.id,
                         dir: place.top.clone(),
+                        start_sha,
                         sha,
+                        window_start_ms: turn.started_ms,
+                        window_end_ms,
                     });
                 }
             }
             if let Some(summary) = turn.summary.as_deref() {
-                let window_end_ms = turn.ended_ms.unwrap_or(turn.started_ms);
                 for pr in parse_github_pr_urls(summary, 0) {
                     if seen_urls.insert(pr.url.clone()) {
                         out.push(PrVerify::TurnUrl {
@@ -339,15 +354,15 @@ fn pane_can_poll_branch(
     active || sole
 }
 
-/// Returns `place.end.head` when `place` has a non-empty folder and its `HEAD`
-/// commit moved during the turn (`start.head != end.head`).
-fn moved_head(place: &termada_proto::TurnPlace) -> Option<String> {
+/// Returns `(start.head, end.head)` when `place` has a non-empty folder and
+/// its `HEAD` commit moved during the turn (`start.head != end.head`).
+fn moved_head(place: &termada_proto::TurnPlace) -> Option<(String, String)> {
     if place.top.as_os_str().is_empty() {
         return None;
     }
     let start = place.start.as_ref().and_then(|c| c.head.as_deref())?;
     let end = place.end.as_ref().and_then(|c| c.head.as_deref())?;
-    (!end.is_empty() && start != end).then(|| end.to_owned())
+    (!end.is_empty() && start != end).then(|| (start.to_owned(), end.to_owned()))
 }
 
 fn running_cwd_counts(model: &Model) -> HashMap<&Path, usize> {
@@ -745,7 +760,10 @@ mod tests {
         assert!(work.contains(&PrVerify::Commit {
             pane: pane_a,
             dir: worktree,
+            start_sha: "1111111".into(),
             sha: "2222222".into(),
+            window_start_ms: now - 2_000,
+            window_end_ms: now - 1_000,
         }));
         assert!(work.contains(&PrVerify::TurnUrl {
             pane: pane_a,

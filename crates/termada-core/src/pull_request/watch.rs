@@ -12,7 +12,9 @@ use termada_proto::{Command, CommandId, PaneId, PaneStatus};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
 use super::discover::{PrVerify, active_branch_candidates, startup_backfill, turn_pr_matches};
-use super::{discover_branch_pr, discover_commit_prs, gh_login, inspect_by_url, refresh_by_url};
+use super::{
+    discover_branch_pr, discover_commit_range_prs, gh_login, inspect_by_url, refresh_by_url,
+};
 
 /// How often open tracked PRs are refreshed and active non-main branches are
 /// checked in the background.
@@ -149,8 +151,23 @@ async fn dispatch_verify(store: &crate::store::Store, bg: &BgState, work: PrVeri
                 discover_branch_bg(pane, dir, bg.clone());
             }
         }
-        PrVerify::Commit { pane, dir, sha } => {
-            discover_commit_bg(pane, dir, sha, bg.clone());
+        PrVerify::Commit {
+            pane,
+            dir,
+            start_sha,
+            sha,
+            window_start_ms,
+            window_end_ms,
+        } => {
+            discover_commit_bg(
+                pane,
+                dir,
+                start_sha,
+                sha,
+                window_start_ms,
+                window_end_ms,
+                bg.clone(),
+            );
         }
         PrVerify::TurnUrl {
             pane,
@@ -220,8 +237,16 @@ fn discover_branch_bg(pane: PaneId, dir: PathBuf, bg: BgState) {
     });
 }
 
-fn discover_commit_bg(pane: PaneId, dir: PathBuf, sha: String, bg: BgState) {
-    let key = format!("commit:{pane}:{sha}");
+fn discover_commit_bg(
+    pane: PaneId,
+    dir: PathBuf,
+    start_sha: String,
+    sha: String,
+    window_start_ms: i64,
+    window_end_ms: i64,
+    bg: BgState,
+) {
+    let key = format!("commit:{pane}:{start_sha}..{sha}");
     {
         let mut guard = bg
             .in_flight
@@ -234,16 +259,24 @@ fn discover_commit_bg(pane: PaneId, dir: PathBuf, sha: String, bg: BgState) {
     tokio::spawn(async move {
         let _permit = bg.limit.clone().acquire_owned().await.ok();
         let query_dir = dir.clone();
+        let query_start = start_sha.clone();
         let query_sha = sha.clone();
-        let urls = tokio::task::spawn_blocking(move || {
-            discover_commit_prs(&query_dir, &query_sha, OsStr::new("gh"), BG_LIMIT)
-                .ok()
-                .unwrap_or_default()
+        let found = tokio::task::spawn_blocking(move || {
+            discover_commit_range_prs(
+                &query_dir,
+                &query_start,
+                &query_sha,
+                OsStr::new("gh"),
+                BG_LIMIT,
+            )
         })
         .await
         .unwrap_or_default();
-        for url in urls {
+        for url in found.tip {
             refresh_url_bg(url, vec![pane], true, bg.clone());
+        }
+        for url in found.extra {
+            verify_turn_url_bg(pane, url, window_start_ms, window_end_ms, bg.clone());
         }
         bg.in_flight
             .lock()
