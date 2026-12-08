@@ -61,9 +61,9 @@ const OUTBOX_LIMIT: usize = termada_proto::MAX_FRAME;
 const EXIT_DRAIN: Duration = Duration::from_millis(300);
 /// Cell size in pixels reported to apps that ask; no client has pixels yet.
 const CELL_PX: (u32, u32) = (8, 16);
-/// How long a re-adopted pane stays one column narrower, so full-screen apps
-/// get a resize signal and redraw.
-const REDRAW_NUDGE: Duration = Duration::from_millis(50);
+/// How long a re-adopted pane stays one column narrower, so full-screen and
+/// busy TUI apps observe the width change past resize debouncers and redraw.
+const REDRAW_NUDGE: Duration = Duration::from_millis(250);
 /// Sent text waits until the user has not typed in the pane for this long,
 /// so it never lands in the middle of their typing.
 const TYPING_PAUSE: Duration = Duration::from_secs(2);
