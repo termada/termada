@@ -433,6 +433,7 @@ pub struct Screen {
     pub size: Size,
     pub rows: Vec<Row>,
     pub exited: Option<i32>,
+    pub alt_screen: bool,
 }
 
 impl Screen {
@@ -653,6 +654,7 @@ impl Client {
                 }
             }
             screen.exited = f.exited;
+            screen.alt_screen = f.alt_screen;
         }
     }
 
