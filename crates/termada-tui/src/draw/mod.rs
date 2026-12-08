@@ -181,7 +181,12 @@ pub fn pane_areas(view: &ClientView, area: Rect) -> Vec<(PaneId, Rect)> {
 }
 
 /// The chat whose message strip `pane` shows when drawn in `area`.
+/// Hidden on phone layouts, which have no pointer hover and use the
+/// switcher's `This chat` tab instead.
 pub fn strip_chat(view: &ClientView, pane: PaneId, area: Rect) -> Option<&crate::view::Chat> {
+    if view.width_class == layout::WidthClass::Phone {
+        return None;
+    }
     view.chats.get(&pane).filter(|c| jumps::shows(c, area))
 }
 

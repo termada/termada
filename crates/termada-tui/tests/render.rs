@@ -1461,3 +1461,21 @@ fn phone_switcher_opens_settings_and_keys_on_tap() {
     click(&mut view, 50, 0);
     assert_eq!(view.overlay, Some(Overlay::Navigator));
 }
+
+#[test]
+fn phone_layout_hides_hover_message_strip_at_sixty_four_cols() {
+    let mut view = view_at(64);
+    view.zoomed = true;
+    let pane = view.focused().unwrap();
+    view.chats.insert(pane, six_messages());
+    view.screens.insert(
+        pane,
+        text_screen(&["hello from phone"], Size { cols: 64, rows: 28 }),
+    );
+    let screen = render(&view, 64, 30);
+    assert!(screen.contains("hello from phone"), "{screen}");
+    assert!(
+        !screen.contains('━') && !screen.contains('╍'),
+        "phone layout should not draw the desktop hover message strip:\n{screen}"
+    );
+}
