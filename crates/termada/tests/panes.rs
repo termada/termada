@@ -490,6 +490,64 @@ fn widest_attached_window_sets_pty_size_while_narrower_windows_type_and_resize()
     phone.wait_screen(pane, 2 * SECOND, |s| s.size == keyboard_up);
 }
 
+#[test]
+fn alt_screen_pane_sizes_to_the_active_attached_window() {
+    let d = Daemon::start();
+    let mut desktop = Client::ready(&d.sock());
+    let pane = quiet_shell(&mut desktop);
+    desktop.attach(pane, BIG);
+    desktop.wait_screen(pane, 5 * SECOND, |s| s.line(0).starts_with('$'));
+
+    // Enter alternate screen (as full-screen TUIs and agents do).
+    desktop.type_text(pane, BIG, "printf '\\033[?1049hALT\\n'\n");
+    desktop.wait_screen(pane, 2 * SECOND, |s| {
+        s.alt_screen && s.size == BIG && s.has_line("ALT")
+    });
+
+    // A narrower phone attaches and takes focus while desktop stays attached:
+    // because alternate screens cannot reflow locally, the PTY follows the
+    // active phone window so lines are not horizontally cropped.
+    let mut phone = Client::ready(&d.sock());
+    phone.attach(pane, SMALL);
+    phone.send(&ClientMsg::Input {
+        pane,
+        view: SMALL,
+        input: termada_proto::InputEvent::Focus(true),
+    });
+    phone.wait_screen(pane, 2 * SECOND, |s| s.alt_screen && s.size == SMALL);
+
+    // When the desktop regains focus, the PTY expands back to desktop width.
+    desktop.send(&ClientMsg::Input {
+        pane,
+        view: BIG,
+        input: termada_proto::InputEvent::Focus(true),
+    });
+    desktop.wait_screen(pane, 2 * SECOND, |s| s.alt_screen && s.size == BIG);
+
+    // Passive mouse hover from the phone does not steal desktop's size, while
+    // typing on the phone reclaims the alt-screen PTY size.
+    phone.send(&ClientMsg::Input {
+        pane,
+        view: SMALL,
+        input: termada_proto::InputEvent::Mouse(termada_proto::MouseInput {
+            kind: termada_proto::MouseKind::Moved,
+            col: 1,
+            row: 1,
+            mods: termada_proto::Mods::NONE,
+        }),
+    });
+    desktop.drain(Duration::from_millis(150));
+    assert_eq!(desktop.screens[&pane].size, BIG);
+    phone.type_text(pane, SMALL, "printf 'PHONE\\n'\n");
+    phone.wait_screen(pane, 2 * SECOND, |s| {
+        s.alt_screen && s.size == SMALL && s.has_line("PHONE")
+    });
+
+    // Leaving alt-screen hands the PTY back to the widest attached window.
+    phone.type_text(pane, SMALL, "printf '\\033[?1049l'\n");
+    desktop.wait_screen(pane, 2 * SECOND, |s| !s.alt_screen && s.size == BIG);
+}
+
 /// Regression: a window that shrank and grew back within the resize
 /// debounce, as a phone does when its keyboard opens and closes, left the
 /// pane at the smaller size: the size it came back to matched the pane's

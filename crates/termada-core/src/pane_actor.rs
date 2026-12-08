@@ -266,6 +266,9 @@ struct Actor {
     size: Size,
     /// Every attached client's current viewport size for this pane.
     views: HashMap<ConnId, Size>,
+    /// The attached client that most recently focused or sent input here; used
+    /// to size alternate-screen programs that cannot reflow locally.
+    active: Option<ConnId>,
     /// A size kept whatever the attached windows show.
     pinned: Option<Size>,
     pending_resize: Option<Size>,
@@ -382,6 +385,7 @@ impl Actor {
             read_buf: vec![0; 64 * 1024],
             size,
             views: HashMap::new(),
+            active: None,
             pinned: None,
             pending_resize: None,
             last_resize: Instant::now(),
@@ -566,15 +570,22 @@ impl Actor {
         match cmd {
             PaneCmd::Attach { from, view } => {
                 self.views.insert(from, view);
+                if self.active.is_none() {
+                    self.active = Some(from);
+                }
                 if let Some(want) = self.desired_size() {
                     self.resize_now(want);
                 }
             }
             PaneCmd::Detach { from } => {
                 self.views.remove(&from);
+                let lost_focus = self.focused.remove(&from);
+                if self.active == Some(from) {
+                    self.active = self.widest_focused();
+                }
                 if let Some(want) = self.desired_size() {
                     self.resize_now(want);
-                    if self.focused.remove(&from) && self.focused.is_empty() {
+                    if lost_focus && self.focused.is_empty() {
                         self.write_focus(false);
                     }
                 } else {
@@ -602,10 +613,17 @@ impl Actor {
                 self.dirty = true;
             }
             PaneCmd::Input { from, input } => {
-                // Input never changes the PTY size: the widest attached window
-                // sets it, and narrower windows reflow locally.
+                // Normal screens stay at the widest attached window and reflow
+                // locally; alternate screens follow the active attached window
+                // because full-screen TUIs cannot reflow locally.
                 if matches!(input, InputEvent::Focus(false)) {
-                    if self.focused.remove(&from) && self.focused.is_empty() {
+                    let lost = self.focused.remove(&from);
+                    if self.active == Some(from)
+                        && let Some(next) = self.widest_focused()
+                    {
+                        self.set_active(next);
+                    }
+                    if lost && self.focused.is_empty() {
                         self.write_focus(false);
                     }
                     return;
@@ -613,10 +631,21 @@ impl Actor {
                 if matches!(input, InputEvent::Focus(true)) {
                     let was_empty = self.focused.is_empty();
                     self.focused.insert(from);
+                    self.set_active(from);
                     if was_empty {
                         self.write_focus(true);
                     }
                     return;
+                }
+                let passive_hover = matches!(
+                    input,
+                    InputEvent::Mouse(termada_proto::MouseInput {
+                        kind: termada_proto::MouseKind::Moved,
+                        ..
+                    })
+                );
+                if !passive_hover && self.views.contains_key(&from) {
+                    self.set_active(from);
                 }
                 // Nothing reads keys once the program ended; Enter asks for
                 // the shell.

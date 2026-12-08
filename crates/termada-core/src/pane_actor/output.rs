@@ -117,7 +117,13 @@ impl Actor {
             self.dirty = true;
         }
         let listened = self.listens_for_focus();
+        let alt_before = self.in_alt_screen();
         self.term.write(bytes);
+        if self.in_alt_screen() != alt_before
+            && let Some(want) = self.desired_size()
+        {
+            self.resize_now(want);
+        }
         if !self.focused.is_empty() && !listened && self.listens_for_focus() {
             self.write_focus(true);
         }
