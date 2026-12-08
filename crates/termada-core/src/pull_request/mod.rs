@@ -214,12 +214,67 @@ pub fn gh_login(gh: &OsStr, limit: Duration) -> Option<String> {
     (!login.is_empty()).then_some(login)
 }
 
-/// Lists canonical GitHub pull request URLs associated with commit `sha` in
-/// the repository at `dir` via `GET /repos/{owner}/{repo}/commits/{sha}/pulls`.
-pub fn discover_commit_prs(
+/// Maximum number of first-parent commits inspected for one turn when `HEAD`
+/// moved across multiple commits.
+const MAX_TURN_COMMITS: usize = 20;
+
+/// Pull request URLs discovered from a turn's `start_sha..end_sha` commit
+/// range: `tip` belongs to `end_sha` itself; `extra` belongs to earlier
+/// commits landed in the same turn and must be verified against the signed-in
+/// GitHub author and the turn's time window.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct CommitRangePrs {
+    pub tip: Vec<String>,
+    pub extra: Vec<String>,
+}
+
+/// Lists canonical GitHub pull request URLs for commits landed between
+/// `start_sha` and `end_sha` within a shared `limit` budget.
+pub(crate) fn discover_commit_range_prs(
     dir: &Path,
+    start_sha: &str,
+    end_sha: &str,
+    gh: &OsStr,
+    limit: Duration,
+) -> CommitRangePrs {
+    if !is_commit_sha(end_sha) {
+        return CommitRangePrs::default();
+    }
+    let Ok(top) = termada_review::git::repo_root(dir) else {
+        return CommitRangePrs::default();
+    };
+    let Some(remote) = termada_review::git::remote_url(&top) else {
+        return CommitRangePrs::default();
+    };
+    let commits = turn_commit_range(&top, start_sha, end_sha);
+    let deadline = Instant::now() + limit;
+    let mut out = CommitRangePrs::default();
+    for (idx, sha) in commits.iter().enumerate() {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let Ok(urls) = commit_prs_at(&top, &remote, sha, gh, deadline, limit) else {
+            continue;
+        };
+        for url in urls {
+            if idx == 0 {
+                if !out.tip.contains(&url) {
+                    out.tip.push(url);
+                }
+            } else if !out.tip.contains(&url) && !out.extra.contains(&url) {
+                out.extra.push(url);
+            }
+        }
+    }
+    out
+}
+
+fn commit_prs_at(
+    top: &Path,
+    remote: &str,
     sha: &str,
     gh: &OsStr,
+    deadline: Instant,
     limit: Duration,
 ) -> Result<Vec<String>, String> {
     #[derive(Deserialize)]
@@ -227,20 +282,11 @@ pub fn discover_commit_prs(
         #[serde(default)]
         html_url: String,
     }
-    if sha.len() < 7 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Ok(Vec::new());
-    }
-    let Ok(top) = termada_review::git::repo_root(dir) else {
-        return Ok(Vec::new());
-    };
-    let Some(remote) = termada_review::git::remote_url(&top) else {
-        return Ok(Vec::new());
-    };
-    let endpoint = match github_owner_repo(&remote) {
+    let endpoint = match github_owner_repo(remote) {
         Some((owner, repo)) => format!("repos/{owner}/{repo}/commits/{sha}/pulls"),
         None => format!("repos/{{owner}}/{{repo}}/commits/{sha}/pulls"),
     };
-    let raw = run(&top, gh, &["api", &endpoint], Instant::now() + limit, limit)?;
+    let raw = run(top, gh, &["api", &endpoint], deadline, limit)?;
     let items: Vec<CommitPr> = parse(&raw)?;
     let mut out = Vec::new();
     for item in items {
@@ -251,6 +297,40 @@ pub fn discover_commit_prs(
         }
     }
     Ok(out)
+}
+
+fn is_commit_sha(sha: &str) -> bool {
+    sha.len() >= 7 && sha.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn turn_commit_range(top: &Path, start_sha: &str, end_sha: &str) -> Vec<String> {
+    if !is_commit_sha(end_sha) {
+        return Vec::new();
+    }
+    if !is_commit_sha(start_sha) || start_sha == end_sha {
+        return vec![end_sha.to_owned()];
+    }
+    let range = format!("{start_sha}..{end_sha}");
+    let max = MAX_TURN_COMMITS.to_string();
+    let Some(raw) = git_stdout(
+        top,
+        &["rev-list", "--first-parent", "--max-count", &max, &range],
+    ) else {
+        return vec![end_sha.to_owned()];
+    };
+    let mut commits: Vec<String> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|s| is_commit_sha(s))
+        .map(ToOwned::to_owned)
+        .collect();
+    let tip_matches = commits
+        .first()
+        .is_some_and(|first| first.starts_with(end_sha) || end_sha.starts_with(first.as_str()));
+    if !tip_matches {
+        commits.insert(0, end_sha.to_owned());
+    }
+    commits
 }
 
 /// Extracts `(owner, repo)` from a GitHub HTTPS or SSH remote URL.
@@ -1388,8 +1468,76 @@ exit 1"#,
   echo '[{"html_url":"https://github.com/acme/app/pull/42"}]'
 fi"#,
         );
-        let urls = discover_commit_prs(s.repo.path(), "abcdef12", gh.as_os_str(), LIMIT).unwrap();
-        assert_eq!(urls, vec!["https://github.com/acme/app/pull/42"]);
+        let found = discover_commit_range_prs(s.repo.path(), "", "abcdef12", gh.as_os_str(), LIMIT);
+        assert_eq!(found.tip, vec!["https://github.com/acme/app/pull/42"]);
+        assert!(found.extra.is_empty());
+    }
+
+    #[test]
+    fn discover_commit_range_prs_finds_intermediate_turn_commits_and_falls_back_when_start_missing()
+    {
+        let s = Setup::new();
+        let git = |args: &[&str]| -> String {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(s.repo.path())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "Me")
+                .env("GIT_AUTHOR_EMAIL", "me@example.com")
+                .env("GIT_COMMITTER_NAME", "Me")
+                .env("GIT_COMMITTER_EMAIL", "me@example.com")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["remote", "add", "origin", "https://github.com/acme/app.git"]);
+        git(&["commit", "--allow-empty", "-m", "base"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        // Start of turn: a feature branch commit branched from `base`.
+        git(&["checkout", "-q", "-b", "feat/second"]);
+        git(&["commit", "--allow-empty", "-m", "branch tip"]);
+        let start = git(&["rev-parse", "HEAD"]);
+        // End of turn: back on main after squash-merging two PRs onto `base`.
+        git(&["checkout", "-q", &base]);
+        git(&["commit", "--allow-empty", "-m", "first PR (#16)"]);
+        let first_pr_commit = git(&["rev-parse", "HEAD"]);
+        git(&["commit", "--allow-empty", "-m", "second PR (#17)"]);
+        let second_pr_commit = git(&["rev-parse", "HEAD"]);
+
+        let gh = s.script(&format!(
+            r#"if [ "$1" = "api" ] && [ "$2" = "repos/acme/app/commits/{second_pr_commit}/pulls" ]; then
+  echo '[{{"html_url":"https://github.com/acme/app/pull/17"}}]'
+elif [ "$1" = "api" ] && [ "$2" = "repos/acme/app/commits/{first_pr_commit}/pulls" ]; then
+  echo '[{{"html_url":"https://github.com/acme/app/pull/16"}}]'
+elif [ "$1" = "api" ] && [ "$2" = "repos/acme/app/commits/{base}/pulls" ]; then
+  echo '[{{"html_url":"https://github.com/acme/app/pull/1"}}]'
+else
+  echo '[]'
+fi"#
+        ));
+
+        let range = discover_commit_range_prs(
+            s.repo.path(),
+            &start,
+            &second_pr_commit,
+            gh.as_os_str(),
+            LIMIT,
+        );
+        assert_eq!(range.tip, vec!["https://github.com/acme/app/pull/17"]);
+        assert_eq!(range.extra, vec!["https://github.com/acme/app/pull/16"]);
+
+        // Missing/garbage-collected start SHA still inspects the ending commit.
+        let fallback = discover_commit_range_prs(
+            s.repo.path(),
+            "deadbeef",
+            &second_pr_commit,
+            gh.as_os_str(),
+            LIMIT,
+        );
+        assert_eq!(fallback.tip, vec!["https://github.com/acme/app/pull/17"]);
+        assert!(fallback.extra.is_empty());
     }
 
     #[test]
