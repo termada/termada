@@ -199,6 +199,7 @@ fn acts_on(model: &Model, command: &Command) -> Acts {
         | Command::AgentStart { pane, .. }
         | Command::PaneLimit { pane }
         | Command::PaneLead { pane, .. }
+        | Command::PaneUnlead { pane }
         | Command::PaneWatchPr { pane, .. }
         | Command::SessionReportPr { pane, .. }
         | Command::PaneRestart { pane }

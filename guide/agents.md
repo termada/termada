@@ -339,7 +339,10 @@ when you ask it to.
   files and setup described in [Worktrees](use.md#worktrees). From a shell,
   `termada worktree new --json` names the new pane, and
   `termada agent start --pane <pane>` starts the agent in it. `args` go
-  after the agent's command, such as its model. An agent that is not
+  after the agent's command, such as its model. With `detached: true`, it
+  starts as a standalone thread in its own tab (or worktree project) with no
+  lead, receives any `prompt` directly, and never notifies the caller when
+  turns end or it asks something. An agent that is not
   installed fails at once, with how to install it.
 - `run_command` starts a long-running server, watcher, or command in a
   background tab by default (`background: true`), and auto-closes temporary
@@ -355,6 +358,10 @@ when you ask it to.
   default), then shows where it is, as `read_agent` does. Without `agent`,
   it waits for whichever of the caller's workers gets there next, on any
   machine, skipping what the caller already heard of.
+- `detach_agent` detaches a worker from its lead without interrupting or
+  closing it, so it keeps running as a standalone thread and stops notifying
+  its lead when turns end or it asks something. Callable by the worker's lead
+  or by the worker itself (omitting `agent`).
 - `stop_agent` interrupts a worker's turn, as Escape would, so it waits for
   the next message; with `close`, it ends the worker and closes its pane.
   With `remove_worktree`, it also removes the worktree `start_agent` made
@@ -467,7 +474,11 @@ at once, word for word.
 ### Leads and workers
 
 An agent started with `start_agent` is a worker of the agent that started
-it, its lead, until its pane closes. Termada tells the lead, as a message,
+it, its lead, until its pane closes, its lead closes, or it is detached.
+Pass `detached: true` to `start_agent` to start a standalone thread with no
+lead, or detach a running worker with `detach_agent`,
+`termada agent detach <target>`, `pane.unlead`, or **Detach from lead** in
+the pane menu. Termada tells the lead, as a message,
 when a worker's turn ends, with what it said last, and when a worker asks
 its user something, on this machine or another. When a worker already
 messaged its lead during the turn, the note says only that the turn ended.

@@ -56,9 +56,9 @@ const INSTRUCTIONS: &str = "\
 Termada runs coding agents side by side in keeper-backed terminals across this machine and paired machines.
 
 Workers:
-- start_agent opens a worker with a task; set worktree: true for file-editing tasks so agents never race on one checkout, and pass result_schema when you want checked JSON via submit_result.
+- start_agent opens a worker with a task; set worktree: true for file-editing tasks so agents never race on one checkout, pass result_schema when you want checked JSON via submit_result, or pass detached: true to start a standalone thread for the user without parent turn notifications.
 - wait_for_agent blocks until one worker (or any worker when agent is omitted) finishes a turn or raises a request.
-- read_agent inspects a worker's status and diff (diff: true); send_message sends follow-up work once free; answer_request unblocks its prompts; stop_agent interrupts/closes it and removes clean worktrees.
+- read_agent inspects a worker's status and diff (diff: true); send_message sends follow-up work once free; answer_request unblocks its prompts; detach_agent unparents a running worker without stopping it; stop_agent interrupts/closes it and removes clean worktrees.
 
 Commands, PRs & Sessions:
 - run_command starts long-running servers/watchers in a background tab by default (auto-closes on exit; prefer your own shell tool for quick one-offs, and close_pane to stop servers).
@@ -151,6 +151,8 @@ struct StartArgs {
     args: Vec<String>,
     #[serde(default)]
     result_schema: Option<Value>,
+    #[serde(default)]
+    detached: bool,
 }
 
 fn default_true() -> bool {
@@ -447,6 +449,7 @@ fn call_tool(
             "read_agent"
                 | "send_message"
                 | "wait_for_agent"
+                | "detach_agent"
                 | "stop_agent"
                 | "answer_request"
                 | "rename"
@@ -574,6 +577,19 @@ fn call_tool(
         }
         "start_agent" => {
             let args: StartArgs = serde_json::from_value(args())?;
+            let schema = args.result_schema.map(|s| s.to_string());
+            if args.detached && schema.is_some() {
+                return Err(anyhow!(
+                    "detached cannot be combined with result_schema: a detached agent has no lead \
+                     to return a result to"
+                ));
+            }
+            if schema.is_some() && me.is_none() {
+                return Err(anyhow!(
+                    "result_schema works only from an agent in a Termada pane, which the result \
+                     comes back to"
+                ));
+            }
             let (pane, tree) = if args.worktree || args.branch.is_some() {
                 let folder = folder_for(&model, mine, args.folder, &machine)?;
                 let tree = new_worktree(&mut client, &model, &folder, &machine, args.branch)?;
@@ -592,23 +608,21 @@ fn call_tool(
                     args.folder,
                     &machine,
                     &mut kept.workers,
+                    args.detached,
                 )?;
                 (pane, None)
             };
             if args.scope == Some(termada_api::schema::AgentScope::Own) {
                 agent::limit(&mut client, pane)?;
             }
-            let schema = args.result_schema.map(|s| s.to_string());
-            if schema.is_some() && me.is_none() {
-                return Err(anyhow!(
-                    "result_schema works only from an agent in a Termada pane, which the result \
-                     comes back to"
-                ));
-            }
-            let lead = match (&machine, mine, &me) {
-                (None, Some(mine), _) => Some(termada_proto::Lead::Pane(mine)),
-                (Some(_), _, Some(me)) => Some(termada_proto::Lead::Far(me.clone())),
-                _ => None,
+            let lead = if args.detached {
+                None
+            } else {
+                match (&machine, mine, &me) {
+                    (None, Some(mine), _) => Some(termada_proto::Lead::Pane(mine)),
+                    (Some(_), _, Some(me)) => Some(termada_proto::Lead::Far(me.clone())),
+                    _ => None,
+                }
             };
             // Before the start, so a start that stops at a screen the agent
             // shows first still leaves a worker its lead can answer or close.
@@ -660,17 +674,24 @@ fn call_tool(
             if let Some(task) = args.prompt.filter(|t| !t.trim().is_empty()) {
                 let model = client.model()?;
                 // It started either way: say so, and whether the task arrived.
-                let given = match (&machine, mine, me) {
-                    (None, Some(_), _) => {
-                        agent::message(&mut client, pane, mine, None, task, schema)
-                            .map(|said| format!("{said} Its reply comes back to you as a message."))
+                let given = if args.detached {
+                    agent::prompt(&mut client, &model, pane, task, None)
+                        .map(|_| "It has its prompt.".to_owned())
+                } else {
+                    match (&machine, mine, me) {
+                        (None, Some(_), _) => {
+                            agent::message(&mut client, pane, mine, None, task, schema).map(
+                                |said| format!("{said} Its reply comes back to you as a message."),
+                            )
+                        }
+                        (Some(_), _, Some(me)) => {
+                            agent::message(&mut client, pane, None, Some(me), task, schema).map(
+                                |said| format!("{said} Its reply comes back to you as a message."),
+                            )
+                        }
+                        _ => agent::prompt(&mut client, &model, pane, task, None)
+                            .map(|_| "It has its task.".to_owned()),
                     }
-                    (Some(_), _, Some(me)) => {
-                        agent::message(&mut client, pane, None, Some(me), task, schema)
-                            .map(|said| format!("{said} Its reply comes back to you as a message."))
-                    }
-                    _ => agent::prompt(&mut client, &model, pane, task, None)
-                        .map(|_| "It has its task.".to_owned()),
                 };
                 text.push(' ');
                 text.push_str(&match given {
@@ -688,6 +709,11 @@ fn call_tool(
                     " {e:#}; wait_for_agent with agent {} waits until it is done.",
                     row.pane
                 ),
+                None if args.detached => {
+                    " It is detached: Termada will not notify you when its turns end or it asks \
+                     something."
+                        .to_owned()
+                }
                 None => format!(
                     " wait_for_agent with agent {} waits until it is done.",
                     row.pane
@@ -918,6 +944,9 @@ fn call_tool(
             Ok(format!(
                 "Tracked PR #{number} ({url}) on pane {pane}; Termada will keep its live state and checks updated."
             ))
+        }
+        "detach_agent" => {
+            leading::detach(&mut client, &model, caller, serde_json::from_value(args())?)
         }
         "stop_agent" => leading::stop(&mut client, &model, caller, serde_json::from_value(args())?),
         "answer_request" => {

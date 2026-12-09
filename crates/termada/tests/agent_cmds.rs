@@ -461,6 +461,10 @@ fn a_codex_start_that_never_showed_leaves_no_conversation_behind() {
 /// Calls `start_agent` for a claude, played by `script`, from a program in a
 /// pane, as an agent would; the tool's reply, the caller's pane and a client.
 fn start_from_a_lead(d: &Daemon, script: &str) -> (Value, PaneId, Client) {
+    start_from_a_lead_with(d, script, serde_json::json!({"agent": "claude"}))
+}
+
+fn start_from_a_lead_with(d: &Daemon, script: &str, arguments: Value) -> (Value, PaneId, Client) {
     use std::os::unix::fs::PermissionsExt;
     let home = d.path();
     let tools = home.join("tools");
@@ -480,7 +484,7 @@ fn start_from_a_lead(d: &Daemon, script: &str) -> (Value, PaneId, Client) {
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
-        "params": {"name": "start_agent", "arguments": {"agent": "claude"}},
+        "params": {"name": "start_agent", "arguments": arguments},
     });
     std::fs::write(home.join("call.json"), format!("{call}\n")).unwrap();
     let mut c = Client::ready(&d.sock());
@@ -658,4 +662,265 @@ fn triage_opens_no_pane_when_no_agent_is_installed() {
     };
     assert!(printed.contains("Ask any agent"), "{printed}");
     assert_eq!(c.snapshot().1.panes.len(), 1);
+}
+
+#[test]
+fn start_agent_detached_starts_standalone_without_lead() {
+    let d = Daemon::start();
+    let (reply, caller, mut c) = start_from_a_lead_with(
+        &d,
+        "#!/bin/sh\n\"$TERMADA_BIN_PATH\" pane report-agent --agent claude --state idle \
+         --source t\nsleep 60\n",
+        serde_json::json!({"agent": "claude", "detached": true}),
+    );
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    assert!(text.contains("It is detached"), "{text}");
+
+    let model = c.snapshot().1;
+    let started = model
+        .panes
+        .values()
+        .find(|p| p.id != caller)
+        .expect("detached pane started");
+    assert_eq!(started.lead, None);
+    assert_ne!(
+        started.tab, model.panes[&caller].tab,
+        "detached agent opens in its own tab"
+    );
+}
+
+#[test]
+fn start_agent_refuses_detached_with_result_schema_before_opening_pane() {
+    let d = Daemon::start();
+    let (reply, _caller, mut c) = start_from_a_lead_with(
+        &d,
+        "#!/bin/sh\nsleep 60\n",
+        serde_json::json!({
+            "agent": "claude",
+            "detached": true,
+            "result_schema": {"type": "object"}
+        }),
+    );
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert!(
+        text.contains("detached cannot be combined with result_schema"),
+        "{text}"
+    );
+    assert_eq!(c.snapshot().1.panes.len(), 1);
+}
+
+#[test]
+fn detaching_a_worker_clears_its_lead_and_stops_notifications() {
+    let d = Daemon::start();
+    let mut c = Client::ready(&d.sock());
+    let lead = reported_agent(&d, &mut c, "idle");
+    let worker = reported_agent(&d, &mut c, "idle");
+    let hook = |event: &str, extra: serde_json::Value| {
+        let mut payload = serde_json::json!({
+            "session_id": "w-detach",
+            "hook_event_name": event,
+            "cwd": d.path(),
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            payload[k] = v.clone();
+        }
+        claude_hook(&d, worker, &payload);
+    };
+
+    // Attach lead, then detach via CLI `termada agent detach`.
+    c.command(Command::PaneLead {
+        pane: worker,
+        lead: termada_proto::Lead::Pane(lead),
+    })
+    .unwrap();
+    let out = ok(termada(d.path(), &["agent", "detach", &worker.to_string()]));
+    assert!(out.contains("Detached"), "{out}");
+    assert_eq!(c.snapshot().1.panes[&worker].lead, None);
+
+    // Re-attach and detach via public API `pane.unlead`.
+    c.command(Command::PaneLead {
+        pane: worker,
+        lead: termada_proto::Lead::Pane(lead),
+    })
+    .unwrap();
+    let api_out = ok(termada(
+        d.path(),
+        &[
+            "api",
+            "call",
+            "pane.unlead",
+            &format!(r#"{{"pane_id":"{worker}"}}"#),
+        ],
+    ));
+    let api_reply: Value = serde_json::from_str(&api_out).unwrap();
+    assert_eq!(api_reply["result"]["type"], "ok", "{api_out}");
+    assert_eq!(c.snapshot().1.panes[&worker].lead, None);
+
+    // A turn finishing after detach does not notify the former lead.
+    hook("UserPromptSubmit", serde_json::json!({"prompt": "hi"}));
+    hook(
+        "Stop",
+        serde_json::json!({"last_assistant_message": "done"}),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        c.snapshot().1.messages.is_empty(),
+        "former lead should not be notified after detach"
+    );
+}
+
+#[test]
+fn mcp_detach_agent_allows_lead_or_self_and_refuses_unrelated_caller() {
+    let d = Daemon::start();
+    let home = d.path();
+    let mut c = Client::ready(&d.sock());
+    let run_mcp = |c: &mut Client, tag: &str, call: Value| -> (PaneId, Value) {
+        let req_path = home.join(format!("req-{tag}.json"));
+        let res_path = home.join(format!("res-{tag}.json"));
+        std::fs::write(&req_path, format!("{call}\n")).unwrap();
+        let script = format!(
+            "\"$TERMADA_BIN_PATH\" pane report-agent --agent claude --state idle --source t; \
+             \"$TERMADA_BIN_PATH\" mcp < '{}' > '{}'; sleep 60",
+            req_path.display(),
+            res_path.display()
+        );
+        let pane = open(c, home, &["sh", "-c", &script]);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let text = loop {
+            let s = std::fs::read_to_string(&res_path).unwrap_or_default();
+            if s.ends_with('\n') {
+                break s;
+            }
+            assert!(Instant::now() < deadline, "mcp {tag} never answered");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        (pane, serde_json::from_str(&text).unwrap())
+    };
+
+    // Start a worker, then have an unrelated pane try to detach it -> refused.
+    let lead = reported_agent(&d, &mut c, "idle");
+    let worker = reported_agent(&d, &mut c, "idle");
+    c.command(Command::PaneLead {
+        pane: worker,
+        lead: termada_proto::Lead::Pane(lead),
+    })
+    .unwrap();
+    let (_stranger, reply) = run_mcp(
+        &mut c,
+        "stranger",
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "detach_agent", "arguments": {"agent": worker.to_string()}},
+        }),
+    );
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert_eq!(
+        c.snapshot().1.panes[&worker].lead,
+        Some(termada_proto::Lead::Pane(lead))
+    );
+
+    // Lead detaches its own worker -> succeeds and keeps worker running.
+    let req_lead = home.join("req-lead.json");
+    let res_lead = home.join("res-lead.json");
+    std::fs::write(
+        &req_lead,
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "detach_agent", "arguments": {"agent": worker.to_string()}},
+            })
+        ),
+    )
+    .unwrap();
+    let lead_script = format!(
+        "\"$TERMADA_BIN_PATH\" pane report-agent --agent claude --state idle --source t; \
+         while [ ! -f '{0}/go-lead' ]; do sleep 0.05; done; \
+         \"$TERMADA_BIN_PATH\" mcp < '{1}' > '{2}'; sleep 60",
+        home.display(),
+        req_lead.display(),
+        res_lead.display()
+    );
+    let lead_pane = open(&mut c, home, &["sh", "-c", &lead_script]);
+    c.wait_model(Duration::from_secs(10), |m| {
+        m.session_in(lead_pane)
+            .is_some_and(|s| s.agent.as_deref() == Some("claude"))
+    });
+    c.command(Command::PaneLead {
+        pane: worker,
+        lead: termada_proto::Lead::Pane(lead_pane),
+    })
+    .unwrap();
+    std::fs::write(home.join("go-lead"), "1").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let lead_reply: Value = loop {
+        let s = std::fs::read_to_string(&res_lead).unwrap_or_default();
+        if s.ends_with('\n') {
+            break serde_json::from_str(&s).unwrap();
+        }
+        assert!(Instant::now() < deadline, "lead detach never answered");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(lead_reply["result"]["isError"], false, "{lead_reply}");
+    assert_eq!(c.snapshot().1.panes[&worker].lead, None);
+    assert!(matches!(
+        c.snapshot().1.panes[&worker].status,
+        termada_proto::PaneStatus::Running { .. }
+    ));
+    // Have the worker detach itself via `detach_agent` with no `agent` arg.
+    let req_self = home.join("req-self.json");
+    let res_self = home.join("res-self.json");
+    std::fs::write(
+        &req_self,
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "detach_agent", "arguments": {}},
+            })
+        ),
+    )
+    .unwrap();
+    let self_script = format!(
+        "\"$TERMADA_BIN_PATH\" pane report-agent --agent claude --state idle --source t; \
+         while [ ! -f '{0}/go' ]; do sleep 0.05; done; \
+         \"$TERMADA_BIN_PATH\" mcp < '{1}' > '{2}'; sleep 60",
+        home.display(),
+        req_self.display(),
+        res_self.display()
+    );
+    let self_worker = open(&mut c, home, &["sh", "-c", &self_script]);
+    c.wait_model(Duration::from_secs(10), |m| {
+        m.session_in(self_worker)
+            .is_some_and(|s| s.agent.as_deref() == Some("claude"))
+    });
+    c.command(Command::PaneLead {
+        pane: self_worker,
+        lead: termada_proto::Lead::Pane(lead),
+    })
+    .unwrap();
+    std::fs::write(home.join("go"), "1").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let self_reply: Value = loop {
+        let s = std::fs::read_to_string(&res_self).unwrap_or_default();
+        if s.ends_with('\n') {
+            break serde_json::from_str(&s).unwrap();
+        }
+        assert!(Instant::now() < deadline, "self detach never answered");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(self_reply["result"]["isError"], false, "{self_reply}");
+    assert_eq!(c.snapshot().1.panes[&self_worker].lead, None);
+    assert!(matches!(
+        c.snapshot().1.panes[&self_worker].status,
+        termada_proto::PaneStatus::Running { .. }
+    ));
 }

@@ -175,6 +175,11 @@ pub(super) fn answer(
             command(client, "pane_clear_failed", Command::PaneClear { pane })?;
             ok()
         }
+        Method::PaneUnlead(p) => {
+            let pane = find_pane(&client_model(client)?, &p.pane_id)?;
+            command(client, "pane_unlead_failed", Command::PaneUnlead { pane })?;
+            ok()
+        }
         Method::PaneLayout(p) => layouts::layout(client, p.pane_id.as_deref()),
         Method::PaneNeighbor(p) => layouts::neighbor(client, p.pane_id.as_deref(), p.direction),
         Method::PaneEdges(p) => layouts::edges(client, p.pane_id.as_deref()),

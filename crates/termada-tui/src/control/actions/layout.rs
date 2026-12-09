@@ -310,6 +310,18 @@ pub(in crate::control) fn run(view: &mut ClientView, area: Rect, action: Action)
                 return command(Command::PaneSize { pane, pinned }, After::Nothing);
             }
         }
+        Action::DetachWorker => {
+            if let Some((pane, led)) = focused
+                .and_then(|p| view.model.panes.get(&p))
+                .map(|p| (p.id, p.lead.is_some()))
+            {
+                if led {
+                    view.tell("detached from lead");
+                    return command(Command::PaneUnlead { pane }, After::Nothing);
+                }
+                view.tell("not a worker");
+            }
+        }
         // `dispatch` names every action, so none is lost here.
         _ => {}
     }

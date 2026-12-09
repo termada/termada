@@ -169,10 +169,12 @@ pub(super) fn new_worktree(
     }
 }
 
-/// Opens a pane for a worker, at a shell, and returns it: below the last
-/// pane workers opened on this machine, else beside the caller, else in a
-/// new tab of the workspace whose folder is `folder`, else in a new
-/// workspace there.
+/// Opens a pane for an agent, at a shell, and returns it. For a worker
+/// (`!detached`): below the last pane workers opened on this machine, else
+/// beside the caller, else in a new tab of the workspace whose folder is
+/// `folder`, else in a new workspace there. For a standalone agent
+/// (`detached`): in a new tab of the workspace for `folder` (or the caller's
+/// workspace when in the same folder), else a new workspace there.
 pub(super) fn open_pane(
     client: &mut Client,
     model: &Model,
@@ -180,15 +182,19 @@ pub(super) fn open_pane(
     folder: Option<PathBuf>,
     machine: &Option<String>,
     workers: &mut Workers,
+    detached: bool,
 ) -> anyhow::Result<PaneId> {
     let caller = mine.and_then(|p| model.panes.get(&p));
     let folder = folder_for(model, mine, folder, machine)?;
-    let last = workers.get(machine).copied().filter(|p| {
-        model
-            .panes
-            .get(p)
-            .is_some_and(|p| matches!(p.status, PaneStatus::Running { .. }))
-    });
+    let last = (!detached)
+        .then(|| workers.get(machine).copied())
+        .flatten()
+        .filter(|p| {
+            model
+                .panes
+                .get(p)
+                .is_some_and(|p| matches!(p.status, PaneStatus::Running { .. }))
+        });
     let split = |pane, direction| Command::PaneSplit {
         pane,
         direction,
@@ -196,12 +202,24 @@ pub(super) fn open_pane(
         argv: Vec::new(),
         temporary: false,
     };
-    let command = match (last, caller) {
-        (Some(last), _) => split(last, SplitDirection::Stacked),
-        (None, Some(c)) => split(c.id, SplitDirection::SideBySide),
-        (None, None) => match model.workspaces.values().find(|w| w.cwd == folder) {
-            Some(w) => Command::TabNew {
-                workspace: w.id,
+    let standalone_workspace = || {
+        model
+            .workspaces
+            .values()
+            .find(|w| w.cwd == folder)
+            .map(|w| w.id)
+            .or_else(|| {
+                caller
+                    .filter(|c| c.cwd == folder)
+                    .and_then(|c| model.workspace_of(c.id))
+            })
+    };
+    let command = match (detached, last, caller) {
+        (false, Some(last), _) => split(last, SplitDirection::Stacked),
+        (false, None, Some(c)) => split(c.id, SplitDirection::SideBySide),
+        _ => match standalone_workspace() {
+            Some(workspace) => Command::TabNew {
+                workspace,
                 cwd: Some(folder.clone()),
                 argv: Vec::new(),
                 label: None,
@@ -219,7 +237,9 @@ pub(super) fn open_pane(
         | ReplyBody::Workspace { pane, .. } => pane,
         other => return Err(anyhow!("the daemon answered with {other:?}")),
     };
-    workers.insert(machine.clone(), pane);
+    if !detached {
+        workers.insert(machine.clone(), pane);
+    }
     Ok(pane)
 }
 

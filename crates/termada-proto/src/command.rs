@@ -364,8 +364,12 @@ pub enum Command {
     /// runs in it may act on no other pane. It stays limited until it
     /// closes.
     PaneLimit { pane: PaneId },
-    /// Make `lead` the lead of the worker in `pane`, until the pane closes.
+    /// Make `lead` the lead of the worker in `pane`, until the pane closes or
+    /// is detached.
     PaneLead { pane: PaneId, lead: crate::Lead },
+    /// Detach the worker in `pane` from its lead so its turns and requests
+    /// no longer notify the lead.
+    PaneUnlead { pane: PaneId },
     /// Start or stop telling the agent in `pane` when its folder's pull
     /// request changes.
     PaneWatchPr { pane: PaneId, watch: bool },

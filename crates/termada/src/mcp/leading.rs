@@ -40,6 +40,51 @@ impl Caller<'_> {
     }
 }
 
+/// `detach_agent`'s arguments.
+#[derive(Debug, Deserialize)]
+pub(super) struct DetachArgs {
+    #[serde(default)]
+    agent: Option<String>,
+}
+
+/// Detaches a worker from its lead without interrupting or closing it.
+/// Callable by the worker's lead, or by the worker itself (when `agent` is
+/// omitted or names its own pane).
+pub(super) fn detach(
+    client: &mut Client,
+    model: &Model,
+    caller: Caller,
+    args: DetachArgs,
+) -> anyhow::Result<String> {
+    let pane = match args.agent {
+        Some(a) => agent::resolve(model, &a)?,
+        None => caller
+            .pane
+            .ok_or_else(|| anyhow!("name the worker to detach"))?,
+    };
+    let is_self = caller.pane == Some(pane);
+    if !is_self {
+        caller.must_lead(model, pane)?;
+    }
+    let name = agent::name_of(model, pane);
+    if model.panes.get(&pane).is_none_or(|p| p.lead.is_none()) {
+        return Ok(if is_self {
+            "You have no lead to detach from.".to_owned()
+        } else {
+            format!("{name} has no lead to detach from.")
+        });
+    }
+    agent::leads::clear(client, pane)?;
+    Ok(if is_self {
+        "Detached from your lead; your turns and requests will no longer notify it.".to_owned()
+    } else {
+        format!(
+            "Detached {name} from its lead; it keeps running as a standalone thread and will \
+             no longer notify you."
+        )
+    })
+}
+
 /// `stop_agent`'s arguments.
 #[derive(Debug, Deserialize)]
 pub(super) struct StopArgs {

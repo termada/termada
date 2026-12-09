@@ -352,6 +352,13 @@ pub enum AgentCmd {
         #[arg(long, conflicts_with = "name")]
         clear: bool,
     },
+    /// Detach a worker from its lead so it keeps running as a standalone
+    /// thread and stops notifying the lead when turns finish or it asks
+    /// something.
+    Detach {
+        /// The worker's name, pane, or session.
+        target: String,
+    },
 }
 
 /// What an agent is doing, in Herdr's words plus `failed`.
@@ -836,6 +843,17 @@ pub fn run(cmd: AgentCmd) -> anyhow::Result<()> {
                 return Err(anyhow!(reason));
             }
             script::rename(&mut client, pane, name)
+        }
+        AgentCmd::Detach { target } => {
+            let pane = resolve(&model, &target)?;
+            let name = name_of(&model, pane);
+            if model.panes.get(&pane).is_none_or(|p| p.lead.is_none()) {
+                println!("{name} has no lead.");
+                return Ok(());
+            }
+            leads::clear(&mut client, pane)?;
+            println!("Detached {name} from its lead.");
+            Ok(())
         }
     }
 }
