@@ -1361,6 +1361,90 @@ fn turn_reports_make_turns() {
 }
 
 #[test]
+fn background_woken_work_and_summary_ends_record_turns_on_reporting_sessions() {
+    let mut m = Model::default();
+    let (_, _, pane) = new_workspace(&mut m);
+    let session = m.session_in(pane).unwrap().id;
+    let turn_report = |phase, summary: Option<&str>| ReportBody::Turn {
+        agent_session_id: Some("s1".into()),
+        turn_id: None,
+        phase,
+        prompt: None,
+        summary: summary.map(str::to_owned),
+        error: None,
+    };
+
+    // Establish a normal reported turn so `session.reports_turns` is true.
+    send(&mut m, pane, turn_report(TurnPhase::Start, None), 10);
+    send(&mut m, pane, turn_report(TurnPhase::End, Some("first")), 20);
+    assert!(m.sessions[&session].reports_turns);
+    assert_eq!(m.turns_of(session).len(), 1);
+
+    // Background-woken work: hook reports Working without a user prompt, then
+    // ends with a summary. Both start and end timestamps and summary are kept.
+    send(
+        &mut m,
+        pane,
+        ReportBody::Agent {
+            agent: "claude".into(),
+            state: AgentState::Working,
+            message: None,
+            agent_session_id: Some("s1".into()),
+            agent_session_path: None,
+            resume_argv: None,
+            permission_mode: None,
+        },
+        100,
+    );
+    assert!(m.open_turn(session).is_some());
+    send(
+        &mut m,
+        pane,
+        turn_report(
+            TurnPhase::End,
+            Some("Opened https://github.com/acme/app/pull/246"),
+        ),
+        200,
+    );
+    let turns = m.turns_of(session);
+    assert_eq!(turns.len(), 2);
+    assert_eq!((turns[0].started_ms, turns[0].ended_ms), (100, Some(200)));
+    assert_eq!(
+        turns[0].summary.as_deref(),
+        Some("Opened https://github.com/acme/app/pull/246")
+    );
+    assert_eq!(turns[0].outcome, Some(TurnOutcome::Finished));
+
+    // A duplicate End with the exact same summary adds nothing.
+    let dup = send(
+        &mut m,
+        pane,
+        turn_report(
+            TurnPhase::End,
+            Some("Opened https://github.com/acme/app/pull/246"),
+        ),
+        201,
+    );
+    assert!(!dup.iter().any(|e| matches!(e, Event::TurnEnded { .. })));
+
+    // A zero-tool background wake that only sends End with a fresh summary
+    // still records a finished turn so its summary is not lost.
+    send(
+        &mut m,
+        pane,
+        turn_report(TurnPhase::End, Some("Check passed without tools")),
+        300,
+    );
+    let turns = m.turns_of(session);
+    assert_eq!(turns.len(), 3);
+    assert_eq!(
+        turns[0].summary.as_deref(),
+        Some("Check passed without tools")
+    );
+    assert_eq!(turns[0].outcome, Some(TurnOutcome::Finished));
+}
+
+#[test]
 fn a_late_end_for_an_earlier_turn_leaves_the_open_one() {
     // Grok reports a cancelled turn off its command loop, so the report
     // can come after the next turn's prompt.
