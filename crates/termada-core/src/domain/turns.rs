@@ -5,7 +5,8 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use termada_proto::{
-    AgentState, Event, Model, Session, SessionId, Turn, TurnId, TurnOutcome, TurnPhase, TurnSource,
+    AgentState, Event, Model, Session, SessionId, StateSource, Turn, TurnId, TurnOutcome,
+    TurnPhase, TurnSource,
 };
 
 use super::requests::as_left;
@@ -38,7 +39,8 @@ pub(super) fn ends_another_turn(
 
 /// The turn events a turn report makes. A start first ends the open turn as
 /// interrupted, then opens the next, numbered after the newest kept; an end
-/// closes the open turn, and is nothing when no turn is open.
+/// closes the open turn, or records a turn on its own when a fresh non-empty
+/// summary arrives without a prior start (such as a zero-tool background wake).
 pub(super) fn turn_edges(
     model: &Model,
     session: SessionId,
@@ -78,9 +80,30 @@ pub(super) fn turn_edges(
                     .collect()
             }
         },
-        TurnPhase::End => ended(TurnOutcome::Finished, report.closing)
-            .into_iter()
-            .collect(),
+        TurnPhase::End => match ended(TurnOutcome::Finished, report.closing.clone()) {
+            Some(event) => vec![event],
+            None if is_fresh_summary_end(model, session, &report) => {
+                let turn = new_turn(
+                    model,
+                    session,
+                    TurnSource::Report,
+                    None,
+                    report.agent_turn_id,
+                    now_ms,
+                );
+                let id = turn.id;
+                vec![
+                    Event::TurnStarted { turn },
+                    Event::TurnEnded {
+                        turn: id,
+                        outcome: TurnOutcome::Finished,
+                        summary: report.closing,
+                        at_ms: now_ms,
+                    },
+                ]
+            }
+            None => Vec::new(),
+        },
         TurnPhase::Failed => ended(TurnOutcome::Failed, report.closing)
             .into_iter()
             .collect(),
@@ -88,6 +111,21 @@ pub(super) fn turn_edges(
             .into_iter()
             .collect(),
     }
+}
+
+/// True when an `End` report with no open turn carries a fresh non-empty
+/// summary that does not duplicate the session's latest ended turn.
+fn is_fresh_summary_end(model: &Model, session: SessionId, report: &TurnReport) -> bool {
+    let Some(summary) = report.closing.as_deref().filter(|s| !s.trim().is_empty()) else {
+        return false;
+    };
+    let latest = model.turns_of(session).into_iter().next();
+    let same_id = latest
+        .and_then(|t| t.agent_turn_id.as_deref())
+        .zip(report.agent_turn_id.as_deref())
+        .is_some_and(|(a, b)| a == b);
+    let same_summary = latest.and_then(|t| t.summary.as_deref()) == Some(summary);
+    !same_id && !same_summary
 }
 
 /// A new turn of `session`, numbered after the newest kept.
@@ -208,9 +246,14 @@ pub(super) fn turn_session(model: &Model, event: &Event) -> Option<SessionId> {
 /// The turn event a session's agent changing or its activity makes, judged
 /// on `m` as it stands just before `event`.
 fn activity_edge(m: &Model, event: &Event, now_ms: i64) -> Option<Event> {
-    let (session, state) = match event {
-        Event::SessionAgentChanged { session, .. } => (*session, None),
-        Event::SessionActivity { session, state, .. } => (*session, Some(*state)),
+    let (session, state, source) = match event {
+        Event::SessionAgentChanged { session, .. } => (*session, None, None),
+        Event::SessionActivity {
+            session,
+            state,
+            source,
+            ..
+        } => (*session, Some(*state), Some(*source)),
         _ => return None,
     };
     let s = m.sessions.get(&session)?;
@@ -220,12 +263,13 @@ fn activity_edge(m: &Model, event: &Event, now_ms: i64) -> Option<Event> {
     let open = m.open_turn(session);
     let outcome = match state {
         None => TurnOutcome::Interrupted,
-        Some(_) if s.reports_turns => return None,
         Some(AgentState::Working | AgentState::Blocked) => {
-            return open.is_none().then(|| Event::TurnStarted {
-                turn: new_turn(m, session, TurnSource::Activity, None, None, now_ms),
-            });
+            return (open.is_none() && (!s.reports_turns || source == Some(StateSource::Report)))
+                .then(|| Event::TurnStarted {
+                    turn: new_turn(m, session, TurnSource::Activity, None, None, now_ms),
+                });
         }
+        Some(_) if s.reports_turns => return None,
         Some(AgentState::Failed) => TurnOutcome::Failed,
         Some(AgentState::Idle)
             if matches!(s.activity, AgentState::Working | AgentState::Blocked) =>
