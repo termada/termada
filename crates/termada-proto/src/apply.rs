@@ -42,6 +42,7 @@ impl Model {
             | Event::PaneRightClick { .. }
             | Event::PaneLimited { .. }
             | Event::PaneLed { .. }
+            | Event::PaneUnled { .. }
             | Event::PanePrWatched { .. }
             | Event::PaneSizePinned { .. }
             | Event::PaneCwdChanged { .. }

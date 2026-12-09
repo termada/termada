@@ -18,6 +18,18 @@ pub(crate) fn set(client: &mut Client, pane: PaneId, lead: Lead) -> anyhow::Resu
     Ok(())
 }
 
+/// Detaches the worker in `pane` from its lead. Fails on a daemon too old
+/// to clear it.
+pub(crate) fn clear(client: &mut Client, pane: PaneId) -> anyhow::Result<()> {
+    if client.server_minor() < termada_proto::UNLEAD_MINOR {
+        return Err(anyhow!(
+            "that machine's Termada is too old to detach a worker; update it"
+        ));
+    }
+    client.command(Command::PaneUnlead { pane })?;
+    Ok(())
+}
+
 /// Whether the caller, the agent in `mine` here or `far` on another
 /// machine, leads the worker in `pane`.
 pub(crate) fn leads(

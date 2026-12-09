@@ -86,8 +86,8 @@ pub use message::{
     INTERRUPT_MINOR, LEAD_MINOR, LinkDatagram, MachineInfo, NEW_PROJECT_MINOR, NOTIFY_MINOR,
     PR_TRACK_MINOR, PROMPT_MINOR, PROTOCOL_MAJOR, PROTOCOL_MINOR, Query, QueryReply, RELAY_MINOR,
     RELOAD_MINOR, SCOPE_MINOR, SESSIONS_MINOR, SHOWN_MINOR, ServerMsg, Shown, Steer, StoreAsk,
-    StoreReply, UNNAMED_START_MINOR, UNZOOM_MINOR, UiPrompt, UiPromptAnswer, UiPromptKind,
-    VIEW_MINOR,
+    StoreReply, UNLEAD_MINOR, UNNAMED_START_MINOR, UNZOOM_MINOR, UiPrompt, UiPromptAnswer,
+    UiPromptKind, VIEW_MINOR,
 };
 pub use model::{
     AgentState, Direction, ExitReason, Layout, Model, Pane, PaneStatus, Pending, PendingKind,

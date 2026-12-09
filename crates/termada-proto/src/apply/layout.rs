@@ -149,6 +149,11 @@ impl Model {
                     p.lead = Some(lead.clone());
                 }
             }
+            Event::PaneUnled { pane } => {
+                if let Some(p) = self.panes.get_mut(pane) {
+                    p.lead = None;
+                }
+            }
             Event::PanePrWatched { pane, watch } => {
                 if let Some(p) = self.panes.get_mut(pane) {
                     p.watches_pr = *watch;

@@ -433,6 +433,14 @@ pub(super) fn tools() -> Value {
                         "description": "The worktree's branch, implying worktree: an existing \
                             branch is checked out, otherwise it is made from the folder's \
                             current commit. A worktree/… name is made up without it."
+                    },
+                    "detached": {
+                        "type": "boolean",
+                        "description": "Start as a standalone thread instead of one of your \
+                            workers: opens in its own tab (or worktree project), receives any \
+                            prompt directly without a message-from-you header, and never \
+                            notifies you when its turns end or it asks something. Cannot be \
+                            combined with result_schema."
                     }
                 },
                 "required": ["agent"]
@@ -718,6 +726,30 @@ pub(super) fn tools() -> Value {
                     }
                 },
                 "required": ["name"]
+            }
+        },
+        {
+            "name": "detach_agent",
+            "annotations": {
+                "title": "Detach a worker",
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "description": "Detach a worker from its lead without interrupting or closing it, \
+                so it keeps running as a standalone thread and stops notifying its lead when \
+                turns end or it asks something. Callable by the worker's lead (naming the \
+                worker) or by the worker itself (omitting agent or naming itself).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agent": {
+                        "type": "string",
+                        "description": "The worker's name or pane, as list_agents gives it; \
+                            leave it out to detach yourself from your lead."
+                    }
+                }
             }
         },
         {

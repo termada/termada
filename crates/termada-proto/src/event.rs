@@ -160,6 +160,8 @@ pub enum Event {
     },
     /// A pane's worker has `lead` as its lead.
     PaneLed { pane: PaneId, lead: crate::Lead },
+    /// A pane's worker was detached from its lead.
+    PaneUnled { pane: PaneId },
     /// A pane's agent started or stopped hearing of its pull request.
     PanePrWatched { pane: PaneId, watch: bool },
     /// A schedule was kept, in place of any of the same name.
@@ -644,6 +646,7 @@ impl Event {
             | Self::PaneRightClick { pane, .. }
             | Self::PaneLimited { pane, .. }
             | Self::PaneLed { pane, .. }
+            | Self::PaneUnled { pane }
             | Self::PanePrWatched { pane, .. }
             | Self::PaneSizePinned { pane, .. }
             | Self::PaneCwdChanged { pane, .. }
@@ -760,6 +763,7 @@ impl Event {
             Self::PaneRightClick { .. } => "pane.right_click",
             Self::PaneLimited { .. } => "pane.limited",
             Self::PaneLed { .. } => "pane.led",
+            Self::PaneUnled { .. } => "pane.unled",
             Self::PanePrWatched { .. } => "pane.pr_watched",
             Self::ScheduleSet { .. } => "schedule.set",
             Self::ScheduleDeleted { .. } => "schedule.deleted",

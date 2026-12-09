@@ -55,11 +55,38 @@ fn drop_plugin_view(model: &Model, id: &str) -> Option<Event> {
         .map(|_| Event::AgentViewChanged { view: None })
 }
 
+/// Detaches surviving workers whose local lead pane closed in `events`.
+fn unlead_orphans(model: &Model, mut events: Vec<Event>) -> Vec<Event> {
+    let closed: std::collections::HashSet<PaneId> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::PaneClosed { pane } => Some(*pane),
+            _ => None,
+        })
+        .collect();
+    if closed.is_empty() {
+        return events;
+    }
+    let mut orphaned: Vec<PaneId> = model
+        .panes
+        .values()
+        .filter(|p| {
+            !closed.contains(&p.id)
+                && matches!(p.lead, Some(termada_proto::Lead::Pane(lead)) if closed.contains(&lead))
+        })
+        .map(|p| p.id)
+        .collect();
+    orphaned.sort_unstable();
+    events.extend(orphaned.into_iter().map(|pane| Event::PaneUnled { pane }));
+    events
+}
+
 /// Checks `command` against `model` and returns the events it produces.
 pub fn decide(model: &Model, command: &Command, now_ms: i64) -> Result<Decision, CommandError> {
     let d = decide_command(model, command, now_ms)?;
+    let events = cancel_moot_requests(model, d.events, now_ms);
     Ok(Decision {
-        events: cancel_moot_requests(model, d.events, now_ms),
+        events: unlead_orphans(model, events),
         ..d
     })
 }
@@ -86,6 +113,7 @@ fn decide_command(model: &Model, command: &Command, now_ms: i64) -> Result<Decis
         | Command::PaneRename { .. }
         | Command::PaneLimit { .. }
         | Command::PaneLead { .. }
+        | Command::PaneUnlead { .. }
         | Command::PaneWatchPr { .. }
         | Command::SessionReportPr { .. }
         | Command::Within { .. }

@@ -310,6 +310,8 @@ pub enum Action {
     SnoozeSession(Snooze),
     /// Keep the focused pane's size when the window resizes, or stop.
     PinPaneSize,
+    /// Detach the focused worker from its lead so it stops notifying it.
+    DetachWorker,
     /// Let the host terminal handle the mouse, or take it back.
     ToggleMouseCapture,
     /// Choose a tab from a list.
@@ -528,6 +530,7 @@ impl Action {
                 Snooze::Off => "End snooze".into(),
             },
             Self::PinPaneSize => "Pin or unpin pane size".into(),
+            Self::DetachWorker => "Detach worker from its lead".into(),
             Self::ToggleMouseCapture => "Mouse to the terminal, or back".into(),
             Self::TabPicker => "Tab list".into(),
             Self::MovePanePicker => "Move pane to…".into(),

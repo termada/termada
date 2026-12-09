@@ -162,6 +162,7 @@ pub(super) const NAMED: &[(&str, Action, &[&str])] = {
         ("pin_session", A::PinSession, &[]),
         ("settle_session", A::SettleSession, &[]),
         ("pin_pane_size", A::PinPaneSize, &[]),
+        ("detach_worker", A::DetachWorker, &[]),
         ("global_menu", A::GlobalMenu, &[]),
         ("tab_picker", A::TabPicker, &[]),
         ("briefing", A::Briefing, &[]),

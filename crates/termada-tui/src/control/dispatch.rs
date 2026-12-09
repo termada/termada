@@ -286,7 +286,8 @@ pub fn dispatch(view: &mut ClientView, area: Rect, action: Action) -> Vec<Effect
         | Action::SwapWith(..)
         | Action::PlaceTab(..)
         | Action::ClearPane
-        | Action::PinPaneSize => actions::layout::run(view, area, action),
+        | Action::PinPaneSize
+        | Action::DetachWorker => actions::layout::run(view, area, action),
         Action::Triage
         | Action::Forget
         | Action::Undo

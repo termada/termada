@@ -200,6 +200,16 @@ pub(in crate::domain) fn decide(
                 lead: lead.clone(),
             }]))
         }
+        Command::PaneUnlead { pane: id } => {
+            let p = pane(model, *id)?;
+            Ok(done(
+                p.lead
+                    .is_some()
+                    .then_some(Event::PaneUnled { pane: *id })
+                    .into_iter()
+                    .collect(),
+            ))
+        }
         Command::PaneWatchPr { pane: id, watch } => {
             pane(model, *id)?;
             Ok(done(vec![Event::PanePrWatched {

@@ -249,6 +249,10 @@ No parameters.
 
 - `pane_id` (string, required)
 
+### `pane.unlead`
+
+- `pane_id` (string, required)
+
 ### `pane.list`
 
 - `workspace_id` (string or null, optional)

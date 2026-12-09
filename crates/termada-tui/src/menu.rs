@@ -565,6 +565,9 @@ fn pane_items(view: &ClientView, pane: PaneId) -> Vec<MenuItem> {
             )
         }),
         snooze,
+        p.lead
+            .is_some()
+            .then(|| leaf(view, "Detach from lead", Action::DetachWorker)),
         undo,
         agent,
         terminal,

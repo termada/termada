@@ -876,3 +876,37 @@ fn script_prompt_handles_confirm_text_and_choice_answers() {
         }]
     );
 }
+
+#[test]
+fn pane_menu_offers_detach_from_lead_only_for_workers_and_dispatches_unlead() {
+    let mut view = view_at(200);
+    let panes = view.tab().unwrap().layout.panes();
+    let worker = panes[0];
+    let lead = panes[1];
+
+    let without_lead = menu::items(&view, MenuTarget::Pane(worker));
+    assert!(
+        !without_lead
+            .iter()
+            .any(|i| i.action == Some(Action::DetachWorker)),
+        "standalone pane should not offer Detach from lead"
+    );
+
+    view.model.panes.get_mut(&worker).unwrap().lead = Some(termada_proto::Lead::Pane(lead));
+    let with_lead = menu::items(&view, MenuTarget::Pane(worker));
+    assert!(
+        with_lead
+            .iter()
+            .any(|i| i.label == "Detach from lead" && i.action == Some(Action::DetachWorker)),
+        "worker pane should offer Detach from lead"
+    );
+
+    let effects = control::dispatch(&mut view, AREA, Action::DetachWorker);
+    assert_eq!(
+        effects,
+        vec![Effect::Command(
+            Command::PaneUnlead { pane: worker },
+            After::Nothing,
+        )]
+    );
+}

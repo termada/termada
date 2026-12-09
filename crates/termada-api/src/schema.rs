@@ -97,6 +97,7 @@ operations::define_operations! {
     PaneResize(PaneResizeParams) => "pane.resize";
     PaneScroll(PaneScrollParams) => "pane.scroll";
     PaneClear(PaneTarget) => "pane.clear";
+    PaneUnlead(PaneTarget) => "pane.unlead";
     PaneList(PaneListParams) => "pane.list";
     PaneCurrent(PaneCurrentParams) => "pane.current";
     PaneGet(PaneTarget) => "pane.get";

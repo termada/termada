@@ -2929,3 +2929,77 @@ fn working_reports_keep_an_already_working_snoozed_session_snoozed() {
     send(&mut m, pane, working(), 3);
     assert_eq!(m.sessions[&session].snoozed_until_ms, Some(i64::MAX));
 }
+
+#[test]
+fn pane_unlead_clears_a_workers_lead_idempotently() {
+    let mut m = Model::default();
+    let (ws, _, lead) = new_workspace(&mut m);
+    let ReplyBody::Tab { pane: worker, .. } = run(
+        &mut m,
+        Command::TabNew {
+            workspace: ws,
+            cwd: None,
+            argv: vec![],
+            label: None,
+        },
+    )
+    .unwrap() else {
+        panic!("expected Tab");
+    };
+    run(
+        &mut m,
+        Command::PaneLead {
+            pane: worker,
+            lead: termada_proto::Lead::Pane(lead),
+        },
+    )
+    .unwrap();
+    assert_eq!(m.panes[&worker].lead, Some(termada_proto::Lead::Pane(lead)));
+
+    let first = decide(&m, &Command::PaneUnlead { pane: worker }, 10).unwrap();
+    assert_eq!(first.events, vec![Event::PaneUnled { pane: worker }]);
+    for e in &first.events {
+        m.apply(e);
+    }
+    assert_eq!(m.panes[&worker].lead, None);
+
+    let second = decide(&m, &Command::PaneUnlead { pane: worker }, 11).unwrap();
+    assert!(second.events.is_empty());
+}
+
+#[test]
+fn closing_a_lead_pane_detaches_its_surviving_workers() {
+    let mut m = Model::default();
+    let (ws, _, lead) = new_workspace(&mut m);
+    let ReplyBody::Tab { pane: worker, .. } = run(
+        &mut m,
+        Command::TabNew {
+            workspace: ws,
+            cwd: None,
+            argv: vec![],
+            label: None,
+        },
+    )
+    .unwrap() else {
+        panic!("expected Tab");
+    };
+    run(
+        &mut m,
+        Command::PaneLead {
+            pane: worker,
+            lead: termada_proto::Lead::Pane(lead),
+        },
+    )
+    .unwrap();
+
+    let decision = decide(&m, &Command::PaneClose { pane: lead }, 10).unwrap();
+    assert!(
+        decision.events.contains(&Event::PaneUnled { pane: worker }),
+        "expected PaneUnled for surviving worker, got {:?}",
+        decision.events
+    );
+    for e in &decision.events {
+        m.apply(e);
+    }
+    assert_eq!(m.panes[&worker].lead, None);
+}
