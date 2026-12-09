@@ -308,7 +308,151 @@ fn try_rule<'a>(
         return Some(row);
     }
 
+    if total_cols > width {
+        return try_labeled_rule(glyphs, first, last, indent, width, fill_bg);
+    }
+
     None
+}
+
+/// Collapses wide labeled horizontal rules (`──── Title ─`, `── Title ────`,
+/// `──── Title ────`) and labeled box borders (`╭── Title ──╮`) onto one row
+/// at `width` by shrinking their long rule runs.
+fn try_labeled_rule<'a>(
+    glyphs: &[Glyph<'a>],
+    first: usize,
+    last: usize,
+    indent: u16,
+    width: u16,
+    fill_bg: Option<Style>,
+) -> Option<Vec<Glyph<'a>>> {
+    let first_ch = glyph_char(glyphs[first])?;
+    let last_ch = glyph_char(glyphs[last])?;
+    let is_box = matching_right_corner(first_ch) == Some(last_ch) && last >= first + 4;
+    let is_rule_framed = is_rule_char(first_ch) && last_ch == first_ch;
+    if !is_box && !is_rule_framed {
+        return None;
+    }
+
+    let (inner_start, inner_end, rule_ch) = if is_box {
+        let ch = glyphs[first + 1..last]
+            .iter()
+            .filter_map(|g| glyph_char(*g))
+            .find(|c| is_rule_char(*c))?;
+        (first + 1, last, ch)
+    } else {
+        (first, last + 1, first_ch)
+    };
+
+    let mut runs: Vec<(usize, usize, u16)> = Vec::new();
+    let mut i = inner_start;
+    while i < inner_end {
+        if glyph_char(glyphs[i]) == Some(rule_ch) {
+            let start = i;
+            let mut cols = 0u16;
+            while i < inner_end && glyph_char(glyphs[i]) == Some(rule_ch) {
+                cols = cols.saturating_add(glyphs[i].width());
+                i += 1;
+            }
+            if cols >= 4 {
+                runs.push((start, i, cols));
+            }
+        } else {
+            i += 1;
+        }
+    }
+
+    let longest_run = runs.iter().map(|(_, _, c)| *c).max().unwrap_or(0);
+    let total_rule_cols: u16 = runs
+        .iter()
+        .fold(0u16, |acc, (_, _, c)| acc.saturating_add(*c));
+    let span_cols = slice_cols(&glyphs[first..=last]);
+    if longest_run < 8 || u32::from(total_rule_cols) * 2 < u32::from(span_cols) {
+        return None;
+    }
+
+    let cap_indent = indent.min(width / 4);
+    let avail = width.saturating_sub(cap_indent);
+    let non_run_cols = span_cols.saturating_sub(total_rule_cols);
+    let min_runs = u16::try_from(runs.len()).ok()?;
+
+    let mut row = Vec::with_capacity(usize::from(width));
+    row.extend(std::iter::repeat_n(
+        Glyph::Fill(fill_bg.unwrap_or_default()),
+        usize::from(cap_indent),
+    ));
+
+    if non_run_cols.saturating_add(min_runs) <= avail {
+        let extra = avail - non_run_cols - min_runs;
+        let mut allocs: Vec<u16> = runs
+            .iter()
+            .map(|(_, _, c)| {
+                let share = (u32::from(extra) * u32::from(*c)) / u32::from(total_rule_cols);
+                1 + u16::try_from(share).unwrap_or(0)
+            })
+            .collect();
+        let used: u16 = allocs.iter().copied().sum();
+        let rem = (avail - non_run_cols).saturating_sub(used);
+        if rem > 0
+            && let Some((best, _)) = runs.iter().enumerate().max_by_key(|(_, (_, _, c))| *c)
+        {
+            allocs[best] = allocs[best].saturating_add(rem);
+        }
+
+        let mut pos = first;
+        for ((r_start, r_end, _), count) in runs.iter().zip(allocs) {
+            row.extend_from_slice(&glyphs[pos..*r_start]);
+            row.extend(std::iter::repeat_n(glyphs[*r_start], usize::from(count)));
+            pos = *r_end;
+        }
+        row.extend_from_slice(&glyphs[pos..=last]);
+        return Some(row);
+    }
+
+    // Label itself exceeds `avail`: keep framing endpoints and clip middle cleanly.
+    let end_cols = glyphs[first].width().saturating_add(glyphs[last].width());
+    if avail < end_cols {
+        return None;
+    }
+    let mut mid_budget = avail - end_cols;
+    row.push(glyphs[first]);
+    let mut pos = first + 1;
+    for &(r_start, r_end, _) in &runs {
+        if r_start > pos {
+            for &g in &glyphs[pos..r_start.min(last)] {
+                let w = g.width();
+                if w > mid_budget {
+                    mid_budget = 0;
+                    break;
+                }
+                row.push(g);
+                mid_budget -= w;
+            }
+        }
+        if mid_budget == 0 {
+            break;
+        }
+        if r_start > first && r_end <= last {
+            let rw = glyphs[r_start].width();
+            if rw <= mid_budget {
+                row.push(glyphs[r_start]);
+                mid_budget -= rw;
+            }
+        }
+        pos = r_end.max(pos);
+    }
+    if mid_budget > 0 && pos < last {
+        for &g in &glyphs[pos..last] {
+            let w = g.width();
+            if w > mid_budget {
+                break;
+            }
+            row.push(g);
+            mid_budget -= w;
+        }
+    }
+    row.push(glyphs[last]);
+    Some(row)
 }
 
 /// Re-right-aligns right-aligned footer/status lines that fit within `width`.
@@ -645,5 +789,56 @@ mod tests {
         assert!(rendered[5].ends_with("auto · default · ready"));
         assert_eq!(rendered[5].chars().count(), 40);
         assert_eq!(r.cursor, Some((9, 3)));
+    }
+
+    #[test]
+    fn collapses_labeled_rules_and_box_borders_to_one_row() {
+        let right = format!("{} Session topic ─", "─".repeat(100));
+        let left = format!("── Section {}", "─".repeat(100));
+        let centered = format!("{} Title {}", "─".repeat(50), "─".repeat(50));
+        let box_top = format!("╭── Box {}╮", "─".repeat(100));
+        let overwide = format!(
+            "{} A very long label that exceeds the narrow phone viewport ─",
+            "─".repeat(60)
+        );
+        let lines = [
+            right.as_str(),
+            left.as_str(),
+            centered.as_str(),
+            box_top.as_str(),
+            overwide.as_str(),
+        ];
+        let s = screen_of(&lines, &[false; 5], 120, (0, 0));
+        // Put cursor off-screen by testing layout at 46 cols with 5 rows.
+        let mut s = s;
+        s.cursor = None;
+
+        let r = layout(&s, Rect::new(0, 0, 46, 10));
+        let rendered: Vec<String> = r.rows.iter().map(|row| text_of(row)).collect();
+        assert_eq!(
+            rendered.len(),
+            5,
+            "each labeled rule should stay one row: {rendered:?}"
+        );
+        assert_eq!(rendered[0].chars().count(), 46);
+        assert!(rendered[0].starts_with("──"));
+        assert!(rendered[0].ends_with(" Session topic ─"));
+
+        assert_eq!(rendered[1].chars().count(), 46);
+        assert!(rendered[1].starts_with("── Section "));
+        assert!(rendered[1].ends_with("──"));
+
+        assert_eq!(rendered[2].chars().count(), 46);
+        assert!(rendered[2].starts_with("──"));
+        assert!(rendered[2].contains(" Title "));
+        assert!(rendered[2].ends_with("──"));
+
+        assert_eq!(rendered[3].chars().count(), 46);
+        assert!(rendered[3].starts_with("╭── Box "));
+        assert!(rendered[3].ends_with("──╮"));
+
+        assert!(rendered[4].chars().count() <= 46);
+        assert!(rendered[4].starts_with('─'));
+        assert!(rendered[4].ends_with('─'));
     }
 }
