@@ -576,6 +576,7 @@ fn wrap_line<'a>(
         let mut i = start;
         let mut seen_non_blank = false;
         let mut last_space: Option<usize> = None;
+        let mut early_space: Option<usize> = None;
 
         while i < glyphs.len() {
             let g = glyphs[i];
@@ -585,8 +586,12 @@ fn wrap_line<'a>(
             }
             if !glyph_is_blank(g) {
                 seen_non_blank = true;
-            } else if seen_non_blank && col >= min_break_col {
-                last_space = Some(i);
+            } else if seen_non_blank {
+                if col >= min_break_col {
+                    last_space = Some(i);
+                } else {
+                    early_space = Some(i);
+                }
             }
             col = col.saturating_add(w);
             i += 1;
@@ -597,13 +602,17 @@ fn wrap_line<'a>(
             i += 1;
         }
 
-        let (end, next_start) = if i < glyphs.len()
-            && let Some(sp) = last_space
-            && cursor_idx != Some(sp)
-        {
-            (sp, sp + 1)
+        let break_at = if i < glyphs.len() {
+            last_space.filter(|&sp| cursor_idx != Some(sp)).or_else(|| {
+                early_space
+                    .filter(|&sp| cursor_idx != Some(sp) && next_token_fits(glyphs, sp + 1, width))
+            })
         } else {
-            (i, i)
+            None
+        };
+        let (end, next_start) = match break_at {
+            Some(sp) => (sp, sp + 1),
+            None => (i, i),
         };
 
         let row_idx = out.len();
@@ -621,6 +630,21 @@ fn wrap_line<'a>(
 
         start = next_start;
     }
+}
+
+/// True when the non-blank token beginning at `start` fits within `width` cols.
+fn next_token_fits(glyphs: &[Glyph<'_>], start: usize, width: u16) -> bool {
+    let mut cols = 0u16;
+    for &g in &glyphs[start..] {
+        if glyph_is_blank(g) {
+            break;
+        }
+        cols = cols.saturating_add(g.width());
+        if cols > width {
+            return false;
+        }
+    }
+    cols > 0
 }
 
 fn pad_fill(row: &mut Vec<Glyph<'_>>, used_cols: u16, width: u16, fill_bg: Option<Style>) {
@@ -840,5 +864,25 @@ mod tests {
         assert!(rendered[4].chars().count() <= 46);
         assert!(rendered[4].starts_with('─'));
         assert!(rendered[4].ends_with('─'));
+    }
+
+    #[test]
+    fn breaks_before_short_prefix_token_that_fits_on_one_row() {
+        let line = "● Here it is: ⧉ https://example.com/artifact/NBkseiyhxW1YBCTDpKbgbA";
+        let s = screen_of(&[line], &[false], 120, (0, 0));
+        let mut s = s;
+        s.cursor = None;
+
+        // URL is 51 cols and fits cleanly on a 54-col viewport even though the
+        // space before it falls before width / 3 (col 18).
+        let r = layout(&s, Rect::new(0, 0, 54, 6));
+        let rendered: Vec<String> = r.rows.iter().map(|row| text_of(row)).collect();
+        assert_eq!(
+            rendered,
+            vec![
+                "● Here it is: ⧉",
+                "https://example.com/artifact/NBkseiyhxW1YBCTDpKbgbA",
+            ]
+        );
     }
 }
