@@ -73,6 +73,7 @@ impl Model {
             | Event::SessionBackground { .. }
             | Event::SessionPlanned { .. }
             | Event::SessionPrUpdated { .. }
+            | Event::SessionPrRedirected { .. }
             | Event::SessionNoticeDelivered { .. }
             | Event::SessionArchived { .. }
             | Event::SessionUnarchived { .. }

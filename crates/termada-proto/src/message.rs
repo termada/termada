@@ -24,7 +24,7 @@ use crate::search::TextMatch;
 /// Protocol major version. A different major is refused.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// Protocol minor version. Adding a field or message raises it.
-pub const PROTOCOL_MINOR: u16 = 36;
+pub const PROTOCOL_MINOR: u16 = 37;
 
 /// What kind of program is connecting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -251,6 +251,29 @@ pub(in crate::domain) fn decide(
                 pr,
             }]))
         }
+        Command::SessionPrRedirected {
+            pane: id,
+            from_url,
+            pr,
+        } => {
+            let p = pane(model, *id)?;
+            let mut pr = (**pr).clone();
+            if pr.updated_ms == 0 {
+                pr.updated_ms = now_ms;
+            }
+            let has_old = model
+                .sessions
+                .get(&p.session)
+                .is_some_and(|s| s.prs.iter().any(|existing| existing.url == *from_url));
+            if !has_old {
+                return decide_command(model, &Command::SessionReportPr { pane: *id, pr }, now_ms);
+            }
+            Ok(done(vec![Event::SessionPrRedirected {
+                session: p.session,
+                from_url: from_url.clone(),
+                pr: Box::new(pr),
+            }]))
+        }
         Command::Within { scopes, command } => {
             if matches!(**command, Command::Within { .. }) {
                 return Err(invalid("a command is wrapped once"));

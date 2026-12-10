@@ -220,6 +220,21 @@ impl Model {
                     }
                 }
             }
+            Event::SessionPrRedirected {
+                session,
+                from_url,
+                pr,
+            } => {
+                if let Some(s) = self.sessions.get_mut(session) {
+                    if *from_url != pr.url {
+                        s.prs.retain(|known| known.url != *from_url);
+                    }
+                    match s.prs.iter_mut().find(|known| known.url == pr.url) {
+                        Some(known) => known.merge_from(pr),
+                        None => s.prs.push((**pr).clone()),
+                    }
+                }
+            }
             Event::SessionNoticeDelivered { session, .. } => {
                 if let Some(s) = self.sessions.get_mut(session) {
                     s.notice = None;
