@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 
 use termada_proto::{
     AgentState, Event, EventEnvelope, Model, Pane, PaneId, PaneStatus, Session, SessionId,
-    TurnEdge, parse_github_pr_urls,
+    TurnEdge, parse_github_pr_urls, parse_pr_numbers,
 };
 
-use super::PrInspection;
+use super::{PrInspection, ViewerPr};
 
 /// Symmetric grace window around a turn's start and end when verifying that a
 /// PR URL mentioned in the turn's summary was created or merged for that turn.
@@ -48,6 +48,15 @@ pub(crate) enum PrVerify {
     TurnUrl {
         pane: PaneId,
         url: String,
+        window_start_ms: i64,
+        window_end_ms: i64,
+    },
+    /// Resolve PR numbers (`#156`, `PR 156`) appearing in a turn's `summary`
+    /// against the signed-in GitHub viewer's recent PRs, attaching only
+    /// unambiguous matches created or merged within the turn's time window.
+    TurnPrNumbers {
+        pane: PaneId,
+        numbers: Vec<u64>,
         window_start_ms: i64,
         window_end_ms: i64,
     },
@@ -154,7 +163,9 @@ pub(crate) fn branch_discovery_for_events(
                     .as_deref()
                     .or(turn.summary.as_deref())
                     .unwrap_or_default();
+                let mut url_numbers: HashSet<u64> = HashSet::new();
                 for pr in parse_github_pr_urls(text, 0) {
+                    url_numbers.insert(pr.number);
                     if session
                         .prs
                         .iter()
@@ -165,6 +176,27 @@ pub(crate) fn branch_discovery_for_events(
                     let work = PrVerify::TurnUrl {
                         pane: pane.id,
                         url: pr.url,
+                        window_start_ms: turn.started_ms,
+                        window_end_ms,
+                    };
+                    if !extra.contains(&work) {
+                        extra.push(work);
+                    }
+                }
+                let numbers: Vec<u64> = parse_pr_numbers(text)
+                    .into_iter()
+                    .filter(|n| !url_numbers.contains(n))
+                    .filter(|n| {
+                        !session
+                            .prs
+                            .iter()
+                            .any(|known| known.state.is_some() && known.number == *n)
+                    })
+                    .collect();
+                if !numbers.is_empty() {
+                    let work = PrVerify::TurnPrNumbers {
+                        pane: pane.id,
+                        numbers,
                         window_start_ms: turn.started_ms,
                         window_end_ms,
                     };
@@ -300,7 +332,9 @@ pub(crate) fn startup_backfill(model: &Model, now_ms: i64) -> Vec<PrVerify> {
                 }
             }
             if let Some(summary) = turn.summary.as_deref() {
+                let mut url_numbers: HashSet<u64> = HashSet::new();
                 for pr in parse_github_pr_urls(summary, 0) {
+                    url_numbers.insert(pr.number);
                     if seen_urls.insert(pr.url.clone()) {
                         out.push(PrVerify::TurnUrl {
                             pane: pane.id,
@@ -309,6 +343,24 @@ pub(crate) fn startup_backfill(model: &Model, now_ms: i64) -> Vec<PrVerify> {
                             window_end_ms,
                         });
                     }
+                }
+                let numbers: Vec<u64> = parse_pr_numbers(summary)
+                    .into_iter()
+                    .filter(|n| !url_numbers.contains(n))
+                    .filter(|n| {
+                        !session
+                            .prs
+                            .iter()
+                            .any(|known| known.state.is_some() && known.number == *n)
+                    })
+                    .collect();
+                if !numbers.is_empty() {
+                    out.push(PrVerify::TurnPrNumbers {
+                        pane: pane.id,
+                        numbers,
+                        window_start_ms: turn.started_ms,
+                        window_end_ms,
+                    });
                 }
             }
         }
@@ -338,6 +390,31 @@ pub(crate) fn turn_pr_matches(
     let hi = window_end_ms.saturating_add(TURN_GRACE_MS);
     let in_window = |ts: Option<i64>| ts.is_some_and(|t| t >= lo && t <= hi);
     in_window(inspection.created_ms) || in_window(inspection.merged_ms)
+}
+
+/// Resolves PR numbers from a turn summary against `candidates` (the signed-in
+/// GitHub viewer's recent PRs), returning each unambiguous PR URL created or
+/// merged within [`TURN_GRACE_MS`] of the turn.
+pub(crate) fn match_viewer_prs(
+    numbers: &[u64],
+    candidates: &[ViewerPr],
+    window_start_ms: i64,
+    window_end_ms: i64,
+) -> Vec<String> {
+    let lo = window_start_ms.saturating_sub(TURN_GRACE_MS);
+    let hi = window_end_ms.saturating_add(TURN_GRACE_MS);
+    let in_window = |ts: Option<i64>| ts.is_some_and(|t| t >= lo && t <= hi);
+    let mut urls: Vec<String> = Vec::new();
+    for &number in numbers {
+        let hits: Vec<&ViewerPr> = candidates
+            .iter()
+            .filter(|c| c.number == number && (in_window(c.created_ms) || in_window(c.merged_ms)))
+            .collect();
+        if hits.len() == 1 && !urls.contains(&hits[0].url) {
+            urls.push(hits[0].url.clone());
+        }
+    }
+    urls
 }
 
 /// True when a running pane is eligible for folder branch polling: either
@@ -528,7 +605,10 @@ mod tests {
             .iter()
             .filter_map(|w| match w {
                 PrVerify::Branch { pane, .. } => Some(*pane),
-                PrVerify::Url { .. } | PrVerify::Commit { .. } | PrVerify::TurnUrl { .. } => None,
+                PrVerify::Url { .. }
+                | PrVerify::Commit { .. }
+                | PrVerify::TurnUrl { .. }
+                | PrVerify::TurnPrNumbers { .. } => None,
             })
             .collect();
         // Active pane and sole-in-folder pane are checked; idle neighbour in shared folder is not.
@@ -785,7 +865,155 @@ mod tests {
             PrVerify::Url { pane, .. }
             | PrVerify::Branch { pane, .. }
             | PrVerify::Commit { pane, .. }
-            | PrVerify::TurnUrl { pane, .. } => *pane == pane_a,
+            | PrVerify::TurnUrl { pane, .. }
+            | PrVerify::TurnPrNumbers { pane, .. } => *pane == pane_a,
         }));
+    }
+
+    #[test]
+    fn turn_ended_queues_pr_numbers_and_skips_tracked_ones() {
+        let mut model = Model::default();
+        let ws = WorkspaceId::new();
+        let tab = TabId::new();
+        let pane = PaneId::new();
+        let session = SessionId::new();
+        let dir = PathBuf::from("/home/me/app");
+        model.workspaces.insert(
+            ws,
+            Workspace {
+                id: ws,
+                label: "app".into(),
+                cwd: dir.clone(),
+                tabs: vec![tab],
+                tokens: Default::default(),
+            },
+        );
+        model.tabs.insert(
+            tab,
+            Tab {
+                id: tab,
+                workspace: ws,
+                label: None,
+                layout: Layout::Pane(pane),
+            },
+        );
+        model.panes.insert(
+            pane,
+            Pane {
+                id: pane,
+                tab,
+                label: None,
+                cwd: dir,
+                argv: Vec::new(),
+                status: PaneStatus::Running { child_pid: 1 },
+                session,
+                temporary: false,
+                pinned_size: None,
+                right_click_to_program: false,
+                scopes: Vec::new(),
+                lead: None,
+                watches_pr: false,
+            },
+        );
+        let mut sess = Session::new(session, pane, 1);
+        let mut tracked =
+            termada_proto::TrackedPr::from_url("https://github.com/acme/services/pull/159", 100)
+                .unwrap();
+        tracked.state = Some("MERGED".into());
+        sess.prs.push(tracked);
+        model.sessions.insert(session, sess);
+
+        let turn_id = TurnId::new();
+        model.turns.insert(
+            turn_id,
+            Turn {
+                id: turn_id,
+                session,
+                number: 1,
+                agent_turn_id: None,
+                prompt: None,
+                started_ms: 10_000,
+                ended_ms: Some(20_000),
+                outcome: Some(TurnOutcome::Finished),
+                summary: Some(
+                    "Both PRs are merged (#159 as `abc`, #161 as `def`) and PR 156 is open.".into(),
+                ),
+                places: Vec::new(),
+                authored: Vec::new(),
+                checks: Vec::new(),
+                restored: None,
+                source: Default::default(),
+            },
+        );
+        let env = EventEnvelope {
+            seq: 1,
+            at_ms: 20_000,
+            command_id: None,
+            event: Event::TurnEnded {
+                turn: turn_id,
+                outcome: TurnOutcome::Finished,
+                summary: None,
+                at_ms: 20_000,
+            },
+        };
+
+        let work = branch_discovery_for_events(&model, &[env]);
+        assert!(
+            work.contains(&PrVerify::TurnPrNumbers {
+                pane,
+                numbers: vec![161, 156],
+                window_start_ms: 10_000,
+                window_end_ms: 20_000,
+            }),
+            "expected TurnPrNumbers for 161 and 156 (skipping tracked 159), got {work:?}"
+        );
+    }
+
+    #[test]
+    fn match_viewer_prs_resolves_unambiguous_in_window_numbers_only() {
+        let base = 1_700_000_000_000i64;
+        let candidates = vec![
+            ViewerPr {
+                number: 156,
+                url: "https://github.com/acme/web-services/pull/156".into(),
+                created_ms: Some(base + 5_000),
+                merged_ms: None,
+            },
+            ViewerPr {
+                number: 161,
+                url: "https://github.com/acme/web-services/pull/161".into(),
+                created_ms: Some(base - 86_400_000),
+                merged_ms: Some(base + 8_000),
+            },
+            ViewerPr {
+                number: 99,
+                url: "https://github.com/acme/repo-a/pull/99".into(),
+                created_ms: Some(base + 1_000),
+                merged_ms: None,
+            },
+            ViewerPr {
+                number: 99,
+                url: "https://github.com/acme/repo-b/pull/99".into(),
+                created_ms: Some(base + 2_000),
+                merged_ms: None,
+            },
+            ViewerPr {
+                number: 12,
+                url: "https://github.com/acme/old/pull/12".into(),
+                created_ms: Some(base - TURN_GRACE_MS - 60_000),
+                merged_ms: None,
+            },
+        ];
+
+        // Created in window (156) and merged in window (161) match; colliding
+        // number (99) and out-of-window PR (12) are skipped.
+        let matched = match_viewer_prs(&[156, 161, 99, 12], &candidates, base, base + 10_000);
+        assert_eq!(
+            matched,
+            vec![
+                "https://github.com/acme/web-services/pull/156",
+                "https://github.com/acme/web-services/pull/161",
+            ]
+        );
     }
 }
