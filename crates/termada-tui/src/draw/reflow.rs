@@ -15,20 +15,21 @@ use crate::view::PaneView;
 pub(crate) enum Glyph<'a> {
     Orig { cell: &'a Cell, pos: (u16, u16) },
     Fill(Style),
+    Lit(&'static str, Style),
 }
 
 impl<'a> Glyph<'a> {
     pub(crate) fn width(self) -> u16 {
         match self {
             Self::Orig { cell, .. } => u16::from(cell.width.max(1)),
-            Self::Fill(_) => 1,
+            Self::Fill(_) | Self::Lit(_, _) => 1,
         }
     }
 
     pub(crate) fn orig(self) -> Option<(u16, u16)> {
         match self {
             Self::Orig { pos, .. } => Some(pos),
-            Self::Fill(_) => None,
+            Self::Fill(_) | Self::Lit(_, _) => None,
         }
     }
 }
@@ -74,14 +75,20 @@ pub(crate) fn layout<'a>(screen: &'a PaneView, rect: Rect) -> Reflowed<'a> {
     let mut out_rows: Vec<Vec<Glyph<'a>>> = Vec::with_capacity(lines.len());
     let mut mapped_cursor: Option<(u16, usize)> = None;
 
-    for line in lines {
+    let mut i = 0;
+    while i < lines.len() {
+        if let Some(consumed) = super::reflow_table::try_table(&lines, i, width, &mut out_rows) {
+            i += consumed;
+            continue;
+        }
         emit_line(
-            line,
+            &lines[i],
             screen.size.cols,
             width,
             &mut out_rows,
             &mut mapped_cursor,
         );
+        i += 1;
     }
 
     let content_end = out_rows
@@ -117,10 +124,10 @@ pub(crate) fn layout<'a>(screen: &'a PaneView, rect: Rect) -> Reflowed<'a> {
     }
 }
 
-struct LogicalLine<'a> {
-    glyphs: Vec<Glyph<'a>>,
-    cursor_idx: Option<usize>,
-    fill_bg: Option<Style>,
+pub(super) struct LogicalLine<'a> {
+    pub(super) glyphs: Vec<Glyph<'a>>,
+    pub(super) cursor_idx: Option<usize>,
+    pub(super) fill_bg: Option<Style>,
 }
 
 /// Joins soft-wrapped physical rows into logical lines and trims trailing
@@ -204,17 +211,15 @@ fn logical_lines<'a>(screen: &'a PaneView, cursor: Option<(u16, u16)>) -> Vec<Lo
 }
 
 fn emit_line<'a>(
-    line: LogicalLine<'a>,
+    line: &LogicalLine<'a>,
     src_cols: u16,
     width: u16,
     out: &mut Vec<Vec<Glyph<'a>>>,
     mapped_cursor: &mut Option<(u16, usize)>,
 ) {
-    let LogicalLine {
-        glyphs,
-        cursor_idx,
-        fill_bg,
-    } = line;
+    let glyphs = &line.glyphs;
+    let cursor_idx = line.cursor_idx;
+    let fill_bg = line.fill_bg;
 
     if glyphs.is_empty() {
         let mut row = Vec::new();
@@ -224,13 +229,13 @@ fn emit_line<'a>(
     }
 
     if cursor_idx.is_none()
-        && let Some(row) = try_rule(&glyphs, src_cols, width, fill_bg)
+        && let Some(row) = try_rule(glyphs, src_cols, width, fill_bg)
     {
         out.push(row);
         return;
     }
 
-    if let Some((row, cur_col)) = try_right_align(&glyphs, cursor_idx, width, fill_bg) {
+    if let Some((row, cur_col)) = try_right_align(glyphs, cursor_idx, width, fill_bg) {
         if let Some(col) = cur_col {
             *mapped_cursor = Some((col, out.len()));
         }
@@ -239,13 +244,13 @@ fn emit_line<'a>(
     }
 
     if cursor_idx.is_none()
-        && let Some(row) = try_split_bar(&glyphs, width, fill_bg)
+        && let Some(row) = try_split_bar(glyphs, width, fill_bg)
     {
         out.push(row);
         return;
     }
 
-    wrap_line(&glyphs, cursor_idx, width, fill_bg, out, mapped_cursor);
+    wrap_line(glyphs, cursor_idx, width, fill_bg, out, mapped_cursor);
 }
 
 /// Collapses full-width horizontal rules (`─────`) and box borders (`╭───╮`)
@@ -560,7 +565,7 @@ fn try_split_bar<'a>(
 }
 
 /// Word-aware soft-wrap for normal text, prompts, code, and diffs.
-fn wrap_line<'a>(
+pub(super) fn wrap_line<'a>(
     glyphs: &[Glyph<'a>],
     cursor_idx: Option<usize>,
     width: u16,
@@ -658,27 +663,28 @@ fn pad_fill(row: &mut Vec<Glyph<'_>>, used_cols: u16, width: u16, fill_bg: Optio
     }
 }
 
-fn slice_cols(glyphs: &[Glyph<'_>]) -> u16 {
+pub(super) fn slice_cols(glyphs: &[Glyph<'_>]) -> u16 {
     glyphs
         .iter()
         .fold(0u16, |acc, g| acc.saturating_add(g.width()))
 }
 
-fn glyph_is_blank(g: Glyph<'_>) -> bool {
+pub(super) fn glyph_is_blank(g: Glyph<'_>) -> bool {
     match g {
         Glyph::Orig { cell, .. } => cell.text.is_empty() || cell.text == " ",
         Glyph::Fill(_) => true,
+        Glyph::Lit(text, _) => text.is_empty() || text == " ",
     }
 }
 
-fn glyph_style(g: Glyph<'_>) -> Style {
+pub(super) fn glyph_style(g: Glyph<'_>) -> Style {
     match g {
         Glyph::Orig { cell, .. } => cell.style,
-        Glyph::Fill(style) => style,
+        Glyph::Fill(style) | Glyph::Lit(_, style) => style,
     }
 }
 
-fn glyph_char(g: Glyph<'_>) -> Option<char> {
+pub(super) fn glyph_char(g: Glyph<'_>) -> Option<char> {
     match g {
         Glyph::Orig { cell, .. } => {
             let mut chars = cell.text.chars();
@@ -686,6 +692,11 @@ fn glyph_char(g: Glyph<'_>) -> Option<char> {
             chars.next().is_none().then_some(ch)
         }
         Glyph::Fill(_) => None,
+        Glyph::Lit(text, _) => {
+            let mut chars = text.chars();
+            let ch = chars.next()?;
+            chars.next().is_none().then_some(ch)
+        }
     }
 }
 
@@ -694,7 +705,7 @@ fn row_is_blank(row: &[Glyph<'_>]) -> bool {
         .all(|g| glyph_is_blank(*g) && glyph_style(*g).bg == Color::Default)
 }
 
-fn is_rule_char(ch: char) -> bool {
+pub(super) fn is_rule_char(ch: char) -> bool {
     matches!(
         ch,
         '─' | '━' | '═' | '╌' | '╍' | '┄' | '┅' | '┈' | '┉' | '⎯' | '▔' | '▁'
@@ -743,6 +754,7 @@ mod tests {
                     }
                 }
                 Glyph::Fill(_) => s.push(' '),
+                Glyph::Lit(text, _) => s.push_str(text),
             }
         }
         s.trim_end().to_owned()
@@ -884,5 +896,103 @@ mod tests {
                 "https://example.com/artifact/NBkseiyhxW1YBCTDpKbgbA",
             ]
         );
+    }
+
+    #[test]
+    fn reflows_wide_box_table_into_aligned_columns_when_columns_fit() {
+        let lines = [
+            "  ┌──────────────────────┬──────────────────────────────────────────┬────────────────────────────────────────┐",
+            "  │         Mode         │               What we sent               │                 Result                 │",
+            "  ├──────────────────────┼──────────────────────────────────────────┼────────────────────────────────────────┤",
+            "  │ Fields left          │ No amounts, no breakdown,                │ Rejected: \"SqlException (Foreign       │",
+            "  │ out                  │ no group on the line                     │ key constraint violation)\"             │",
+            "  ├──────────────────────┼──────────────────────────────────────────┼────────────────────────────────────────┤",
+            "  │ Value set to 0       │ Zero with the server's own               │ Rejected: \"Sum does not match total\"   │",
+            "  │ (legacy way)         │ breakdown beside it                      │                                        │",
+            "  └──────────────────────┴──────────────────────────────────────────┴────────────────────────────────────────┘",
+        ];
+        let mut s = screen_of(&lines, &[false; 9], 120, (0, 0));
+        s.cursor = None;
+
+        let r = layout(&s, Rect::new(0, 0, 74, 30));
+        let rendered: Vec<String> = r.rows.iter().map(|row| text_of(row)).collect();
+
+        // Top and bottom borders stay single lines fitting within 74 cols.
+        assert!(rendered.first().unwrap().starts_with('┌'), "{rendered:?}");
+        assert!(rendered.first().unwrap().ends_with('┐'), "{rendered:?}");
+        assert!(rendered.last().unwrap().starts_with('└'), "{rendered:?}");
+        assert!(rendered.last().unwrap().ends_with('┘'), "{rendered:?}");
+
+        let expected_w = rendered[0].chars().count();
+        assert!(
+            expected_w <= 74,
+            "width {expected_w} > 74:\n{}",
+            rendered.join("\n")
+        );
+
+        // Every row has the exact same width and aligned vertical pipe columns.
+        let pipe_cols: Vec<usize> = rendered[0]
+            .chars()
+            .enumerate()
+            .filter_map(|(idx, ch)| matches!(ch, '┌' | '┬' | '┐').then_some(idx))
+            .collect();
+        assert_eq!(pipe_cols.len(), 4);
+        for row in &rendered {
+            assert_eq!(row.chars().count(), expected_w, "misaligned row: {row:?}");
+            for &col in &pipe_cols {
+                let ch = row.chars().nth(col).unwrap();
+                assert!(
+                    matches!(
+                        ch,
+                        '┌' | '┬' | '┐' | '├' | '┼' | '┤' | '└' | '┴' | '┘' | '│'
+                    ),
+                    "expected border char at col {col} in {row:?}"
+                );
+            }
+        }
+
+        // All cell content is preserved without scrambling across columns.
+        let joined = rendered.join("\n");
+        assert!(joined.contains("SqlException"), "{joined}");
+        assert!(joined.contains("constraint"), "{joined}");
+        assert!(joined.contains("breakdown"), "{joined}");
+        assert!(joined.contains("legacy way"), "{joined}");
+    }
+
+    #[test]
+    fn stacks_wide_multi_column_table_into_cards_on_narrow_phone_viewport() {
+        let lines = [
+            "┌──────────────────────┬────────────────────┬───────────────────────────┬───────────────────────────────┐",
+            "│         Line         │        When        │      What changed         │              Why              │",
+            "├──────────────────────┼────────────────────┼───────────────────────────┼───────────────────────────────┤",
+            "│ Series A             │ May 2020           │ $4.9T -> $16.3T in        │ Definitions moved savings     │",
+            "│                      │                    │ one month                 │ deposits into Series A        │",
+            "├──────────────────────┼────────────────────┼───────────────────────────┼───────────────────────────────┤",
+            "│ Series B             │ Jan 2015           │ -7% in one week           │ Categories were regrouped     │",
+            "└──────────────────────┴────────────────────┴───────────────────────────┴───────────────────────────────┘",
+        ];
+        let mut s = screen_of(&lines, &[false; 8], 110, (0, 0));
+        s.cursor = None;
+
+        // 4 columns at 46 cols cannot fit >= 10 chars/col -> stacked cards.
+        let r = layout(&s, Rect::new(0, 0, 46, 30));
+        let rendered: Vec<String> = r.rows.iter().map(|row| text_of(row)).collect();
+        for row in &rendered {
+            assert!(row.chars().count() <= 46, "row exceeds 46 cols: {row:?}");
+        }
+        let joined = rendered.join("\n");
+        assert!(joined.contains("Line: Series A"), "{joined}");
+        assert!(joined.contains("When: May 2020"), "{joined}");
+        assert!(joined.contains("What changed: $4.9T -> $16.3T"), "{joined}");
+        assert!(
+            joined.contains("Why: Definitions moved savings"),
+            "{joined}"
+        );
+        assert!(joined.contains("Line: Series B"), "{joined}");
+        assert!(
+            joined.contains("Why: Categories were regrouped"),
+            "{joined}"
+        );
+        assert!(rendered[0].chars().all(|c| c == '─'), "{rendered:?}");
     }
 }

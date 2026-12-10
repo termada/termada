@@ -29,6 +29,7 @@ pub mod pr_feedback;
 pub(crate) mod processes;
 pub mod prompt;
 pub(crate) mod reflow;
+mod reflow_table;
 pub mod saving;
 mod search;
 pub mod settings;

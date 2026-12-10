@@ -215,6 +215,7 @@ fn pane_in(
                         &cell.style,
                     ),
                     super::reflow::Glyph::Fill(ref style) => (" ", style),
+                    super::reflow::Glyph::Lit(text, ref style) => (text, style),
                 };
                 let mut cell_style = style_for(raw_style, view.term_caps.color_depth);
                 if faint {
