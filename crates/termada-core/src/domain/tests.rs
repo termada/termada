@@ -3003,3 +3003,67 @@ fn closing_a_lead_pane_detaches_its_surviving_workers() {
     }
     assert_eq!(m.panes[&worker].lead, None);
 }
+
+#[test]
+fn redirecting_a_pr_url_replaces_the_old_entry_and_deduplicates_without_duplicating() {
+    let mut m = Model::default();
+    let (_, _, pane) = new_workspace(&mut m);
+    let session = m.session_in(pane).unwrap().id;
+
+    let mut old_pr =
+        termada_proto::TrackedPr::from_url("https://github.com/old-org/app/pull/235", 100).unwrap();
+    old_pr.state = Some("OPEN".into());
+    old_pr.checks_failed = 7;
+    run(&mut m, Command::SessionReportPr { pane, pr: old_pr }).unwrap();
+
+    // Simulate an existing duplicate already stored under the new org URL.
+    let mut new_pr =
+        termada_proto::TrackedPr::from_url("https://github.com/new-org/app/pull/235", 200).unwrap();
+    new_pr.state = Some("OPEN".into());
+    new_pr.checks_pending = 1;
+    run(
+        &mut m,
+        Command::SessionReportPr {
+            pane,
+            pr: new_pr.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(m.sessions[&session].prs.len(), 2);
+
+    // Refreshing the old URL returns the canonical new-org URL -> removes old
+    // entry and merges into the single canonical PR.
+    let mut refreshed = new_pr;
+    refreshed.checks_pending = 0;
+    refreshed.checks_passed = 8;
+    refreshed.updated_ms = 300;
+    run(
+        &mut m,
+        Command::SessionPrRedirected {
+            pane,
+            from_url: "https://github.com/old-org/app/pull/235".into(),
+            pr: Box::new(refreshed.clone()),
+        },
+    )
+    .unwrap();
+
+    let prs = &m.sessions[&session].prs;
+    assert_eq!(prs.len(), 1);
+    assert_eq!(prs[0].url, "https://github.com/new-org/app/pull/235");
+    assert_eq!(prs[0].repo, "new-org/app");
+    assert_eq!(prs[0].checks_passed, 8);
+    assert_eq!(prs[0].checks_failed, 0);
+
+    // Repeating the redirect after the old entry is gone emits no events.
+    let again = decide(
+        &m,
+        &Command::SessionPrRedirected {
+            pane,
+            from_url: "https://github.com/old-org/app/pull/235".into(),
+            pr: Box::new(refreshed),
+        },
+        400,
+    )
+    .unwrap();
+    assert!(again.events.is_empty());
+}

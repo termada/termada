@@ -438,17 +438,19 @@ fn refresh_url_bg(url: String, panes: Vec<PaneId>, record_failure: bool, bg: BgS
         .and_then(Result::ok);
         if let Some(updated) = fetched {
             for pane in panes {
-                let _ = bg
-                    .core
-                    .submit(
-                        CommandId::new(),
-                        Command::SessionReportPr {
-                            pane,
-                            pr: updated.clone(),
-                        },
-                    )
-                    .await
-                    .await;
+                let cmd = if updated.url != url {
+                    Command::SessionPrRedirected {
+                        pane,
+                        from_url: url.clone(),
+                        pr: Box::new(updated.clone()),
+                    }
+                } else {
+                    Command::SessionReportPr {
+                        pane,
+                        pr: updated.clone(),
+                    }
+                };
+                let _ = bg.core.submit(CommandId::new(), cmd).await.await;
             }
         } else if record_failure {
             bg.failed

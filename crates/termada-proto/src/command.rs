@@ -379,6 +379,16 @@ pub enum Command {
         /// Pull request metadata (at minimum URL, repo, and number).
         pr: crate::TrackedPr,
     },
+    /// Replace a redirected pull request URL (`from_url`) with its canonical
+    /// `pr` record on `pane`'s session (for example after a repository transfer
+    /// or rename).
+    SessionPrRedirected {
+        pane: PaneId,
+        /// The old pull request URL that redirected.
+        from_url: String,
+        /// The canonical pull request record returned by GitHub.
+        pr: Box<crate::TrackedPr>,
+    },
     /// Keep `schedule`, in place of any of the same name.
     ScheduleSet { schedule: crate::Schedule },
     /// Drop the schedule called `name`.

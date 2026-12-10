@@ -428,6 +428,15 @@ pub enum Event {
         /// The pull request record (merged by canonical URL).
         pr: crate::TrackedPr,
     },
+    /// A tracked pull request URL redirected to a new canonical URL (for
+    /// example after a repository transfer or rename).
+    SessionPrRedirected {
+        session: SessionId,
+        /// The old pull request URL to remove.
+        from_url: String,
+        /// The canonical pull request record (merged by canonical URL).
+        pr: Box<crate::TrackedPr>,
+    },
     /// The agent ran test or lint commands during a turn.
     TurnChecked {
         turn: TurnId,
@@ -736,7 +745,9 @@ impl Event {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(","),
-            Self::SessionPrUpdated { session, .. } => session.to_string(),
+            Self::SessionPrUpdated { session, .. } | Self::SessionPrRedirected { session, .. } => {
+                session.to_string()
+            }
         }
     }
 
@@ -805,6 +816,7 @@ impl Event {
             Self::SessionNoticeDelivered { .. } => "session.notice_delivered",
             Self::SessionPlanned { .. } => "session.planned",
             Self::SessionPrUpdated { .. } => "session.pr_updated",
+            Self::SessionPrRedirected { .. } => "session.pr_redirected",
             Self::SubagentSeen { .. } => "session.subagent_seen",
             Self::SubagentEnded { .. } => "session.subagent_ended",
             Self::SessionBackground { .. } => "session.background",
