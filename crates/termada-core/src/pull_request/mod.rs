@@ -214,6 +214,76 @@ pub fn gh_login(gh: &OsStr, limit: Duration) -> Option<String> {
     (!login.is_empty()).then_some(login)
 }
 
+/// Summary of a pull request authored by the signed-in GitHub viewer, used to
+/// resolve short PR numbers (`#156`, `PR 156`) mentioned in a turn summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewerPr {
+    /// Pull request number.
+    pub number: u64,
+    /// Canonical `https://github.com/owner/repo/pull/N` URL.
+    pub url: String,
+    /// Creation timestamp (Unix milliseconds).
+    pub created_ms: Option<i64>,
+    /// Merge timestamp (Unix milliseconds), if merged.
+    pub merged_ms: Option<i64>,
+}
+
+const VIEWER_PRS_QUERY: &str = "query { \
+    viewer { \
+        created: pullRequests(first: 30, orderBy: {field: CREATED_AT, direction: DESC}) { \
+            nodes { number url createdAt mergedAt } \
+        } \
+        updated: pullRequests(first: 30, orderBy: {field: UPDATED_AT, direction: DESC}) { \
+            nodes { number url createdAt mergedAt } \
+        } \
+    } \
+}";
+
+/// Lists recent pull requests authored by the signed-in GitHub user across all
+/// accessible repositories (combining recently created and recently updated).
+pub fn viewer_recent_prs(gh: &OsStr, limit: Duration) -> Result<Vec<ViewerPr>, String> {
+    let dir = std::env::temp_dir();
+    let raw = run(
+        &dir,
+        gh,
+        &["api", "graphql", "-f", &format!("query={VIEWER_PRS_QUERY}")],
+        Instant::now() + limit,
+        limit,
+    )?;
+    parse_viewer_prs(&raw)
+}
+
+fn parse_viewer_prs(raw: &str) -> Result<Vec<ViewerPr>, String> {
+    let reply: ViewerPrsReply = serde_json::from_str(raw)
+        .map_err(|e| format!("reading viewer pull requests failed: {e}"))?;
+    let Some(viewer) = reply.data.and_then(|d| d.viewer) else {
+        return Ok(Vec::new());
+    };
+    let mut out: Vec<ViewerPr> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for node in viewer
+        .created
+        .nodes
+        .into_iter()
+        .chain(viewer.updated.nodes)
+        .flatten()
+    {
+        let Some(canonical) = TrackedPr::from_url(&node.url, 0) else {
+            continue;
+        };
+        if !seen.insert(canonical.url.clone()) {
+            continue;
+        }
+        out.push(ViewerPr {
+            number: node.number,
+            url: canonical.url,
+            created_ms: node.created_at.as_deref().map(millis).filter(|&ms| ms > 0),
+            merged_ms: node.merged_at.as_deref().map(millis).filter(|&ms| ms > 0),
+        });
+    }
+    Ok(out)
+}
+
 /// Maximum number of first-parent commits inspected for one turn when `HEAD`
 /// moved across multiple commits.
 const MAX_TURN_COMMITS: usize = 20;
@@ -821,6 +891,42 @@ struct TypedAuthor {
     typename: String,
     #[serde(default)]
     login: String,
+}
+
+#[derive(Deserialize)]
+struct ViewerPrsReply {
+    #[serde(default)]
+    data: Option<ViewerPrsData>,
+}
+
+#[derive(Deserialize)]
+struct ViewerPrsData {
+    #[serde(default)]
+    viewer: Option<ViewerPrsViewer>,
+}
+
+#[derive(Deserialize, Default)]
+struct ViewerPrsViewer {
+    #[serde(default)]
+    created: ViewerPrConnection,
+    #[serde(default)]
+    updated: ViewerPrConnection,
+}
+
+#[derive(Deserialize, Default)]
+struct ViewerPrConnection {
+    #[serde(default)]
+    nodes: Vec<Option<ViewerPrNode>>,
+}
+
+#[derive(Deserialize)]
+struct ViewerPrNode {
+    number: u64,
+    url: String,
+    #[serde(rename = "createdAt", default)]
+    created_at: Option<String>,
+    #[serde(rename = "mergedAt", default)]
+    merged_at: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1606,5 +1712,51 @@ fi"#
             .map(|c| c.body.as_str())
             .collect();
         assert_eq!(automated, vec!["Linked ticket", "Summary table"]);
+    }
+
+    #[test]
+    fn parse_viewer_prs_merges_created_and_updated_without_duplicates() {
+        let raw = r#"{
+            "data": {
+                "viewer": {
+                    "created": {
+                        "nodes": [
+                            {
+                                "number": 156,
+                                "url": "https://github.com/acme/services/pull/156",
+                                "createdAt": "2026-01-01T00:00:00Z",
+                                "mergedAt": null,
+                                "repository": {"nameWithOwner": "acme/services"}
+                            }
+                        ]
+                    },
+                    "updated": {
+                        "nodes": [
+                            {
+                                "number": 156,
+                                "url": "https://github.com/acme/services/pull/156",
+                                "createdAt": "2026-01-01T00:00:00Z",
+                                "mergedAt": null,
+                                "repository": {"nameWithOwner": "acme/services"}
+                            },
+                            {
+                                "number": 161,
+                                "url": "https://github.com/acme/services/pull/161",
+                                "createdAt": "2025-12-30T00:00:00Z",
+                                "mergedAt": "2026-01-01T00:05:00Z",
+                                "repository": {"nameWithOwner": "acme/services"}
+                            }
+                        ]
+                    }
+                }
+            }
+        }"#;
+        let prs = parse_viewer_prs(raw).unwrap();
+        assert_eq!(prs.len(), 2);
+        assert_eq!(prs[0].number, 156);
+        assert!(prs[0].created_ms.is_some());
+        assert_eq!(prs[0].merged_ms, None);
+        assert_eq!(prs[1].number, 161);
+        assert!(prs[1].merged_ms.is_some());
     }
 }

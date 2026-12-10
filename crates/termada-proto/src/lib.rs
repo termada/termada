@@ -100,7 +100,7 @@ pub use popup_size::PopupSize;
 pub use processes::{Port, ProcessesReply, RunningProcess, WebPage};
 pub use pull_request::{
     PrCheck, PrCheckState, PrComment, PrMissing, PullRequest, PullRequestReply, TrackedPr,
-    parse_github_pr_urls,
+    parse_github_pr_urls, parse_pr_numbers,
 };
 pub use report::{
     PaneReport, ReportAck, ReportBody, ResolvedHow, STATUS_SOURCE, TurnPhase, Unplaced,

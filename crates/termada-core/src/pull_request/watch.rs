@@ -9,11 +9,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use termada_proto::{Command, CommandId, PaneId, PaneStatus};
-use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc, oneshot};
 
-use super::discover::{PrVerify, active_branch_candidates, startup_backfill, turn_pr_matches};
+use super::discover::{
+    PrVerify, active_branch_candidates, match_viewer_prs, startup_backfill, turn_pr_matches,
+};
 use super::{
-    discover_branch_pr, discover_commit_range_prs, gh_login, inspect_by_url, refresh_by_url,
+    ViewerPr, discover_branch_pr, discover_commit_range_prs, gh_login, inspect_by_url,
+    refresh_by_url, viewer_recent_prs,
 };
 
 /// How often open tracked PRs are refreshed and active non-main branches are
@@ -23,6 +26,8 @@ const REFRESH_EVERY: Duration = Duration::from_secs(45);
 /// How long one background `gh` call may take.
 pub(crate) const BG_LIMIT: Duration = Duration::from_secs(12);
 
+type ViewerPrCache = Arc<AsyncMutex<Option<(i64, Vec<ViewerPr>)>>>;
+
 /// Shared state for background PR refresher tasks.
 #[derive(Clone)]
 struct BgState {
@@ -30,6 +35,7 @@ struct BgState {
     in_flight: Arc<Mutex<HashSet<String>>>,
     failed: Arc<Mutex<HashSet<String>>>,
     gh_user: Arc<Mutex<Option<String>>>,
+    viewer_prs: ViewerPrCache,
     limit: Arc<Semaphore>,
 }
 
@@ -40,6 +46,7 @@ impl BgState {
             in_flight: Arc::new(Mutex::new(HashSet::new())),
             failed: Arc::new(Mutex::new(HashSet::new())),
             gh_user: Arc::new(Mutex::new(None)),
+            viewer_prs: Arc::new(AsyncMutex::new(None)),
             limit: Arc::new(Semaphore::new(4)),
         }
     }
@@ -198,6 +205,14 @@ async fn dispatch_verify(store: &crate::store::Store, bg: &BgState, work: PrVeri
             }
             verify_turn_url_bg(pane, url, window_start_ms, window_end_ms, bg.clone());
         }
+        PrVerify::TurnPrNumbers {
+            pane,
+            numbers,
+            window_start_ms,
+            window_end_ms,
+        } => {
+            verify_turn_numbers_bg(pane, numbers, window_start_ms, window_end_ms, bg.clone());
+        }
     }
 }
 
@@ -338,6 +353,61 @@ fn verify_turn_url_bg(
                     )
                     .await
                     .await;
+            }
+        }
+        bg.in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&key);
+    });
+}
+
+fn verify_turn_numbers_bg(
+    pane: PaneId,
+    numbers: Vec<u64>,
+    window_start_ms: i64,
+    window_end_ms: i64,
+    bg: BgState,
+) {
+    let nums: Vec<String> = numbers.iter().map(ToString::to_string).collect();
+    let key = format!("turn-nums:{pane}:{window_end_ms}:{}", nums.join(","));
+    {
+        let mut guard = bg
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !guard.insert(key.clone()) {
+            return;
+        }
+    }
+    tokio::spawn(async move {
+        let candidates = {
+            let mut cache = bg.viewer_prs.lock().await;
+            let fresh = cache
+                .as_ref()
+                .filter(|(fetched_ms, _)| *fetched_ms >= window_end_ms)
+                .map(|(_, prs)| prs.clone());
+            if let Some(prs) = fresh {
+                Some(prs)
+            } else {
+                let _permit = bg.limit.clone().acquire_owned().await.ok();
+                let fetched = tokio::task::spawn_blocking(move || {
+                    viewer_recent_prs(OsStr::new("gh"), BG_LIMIT).ok()
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some(prs) = fetched {
+                    *cache = Some((termada_proto::now_ms(), prs.clone()));
+                    Some(prs)
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(candidates) = candidates {
+            for url in match_viewer_prs(&numbers, &candidates, window_start_ms, window_end_ms) {
+                refresh_url_bg(url, vec![pane], false, bg.clone());
             }
         }
         bg.in_flight
