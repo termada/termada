@@ -154,6 +154,25 @@ pub fn layout(view: &ClientView, screen: Rect) -> Option<PromptBox> {
                 .collect();
             (title, width, body, labels, "y · n")
         }
+        Prompt::PrMerge { number, title, .. } => {
+            let heading = format!("Merge pull request #{number}");
+            let msg = format!("{title}\nChoose how to merge on GitHub:");
+            let width = (layout::cols(&heading) + 4)
+                .max(layout::cols(title) + 4)
+                .max(WIDTHS.0)
+                .min(room);
+            let body = wrap_paragraphs(&msg, usize::from(width.saturating_sub(4)))
+                .into_iter()
+                .map(|l| BodyRow::Plain(Line::raw(l)))
+                .collect();
+            (
+                heading,
+                width,
+                body,
+                ("squash (s)".into(), "merge (m)".into()),
+                "s squash · m merge · esc cancel",
+            )
+        }
         Prompt::Script {
             title,
             message,

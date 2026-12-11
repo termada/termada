@@ -288,7 +288,9 @@ pub fn check_job(model: &Model, scopes: &[ScopeRoot], job: &Job) -> Result<(), C
         | Job::Tools { .. }
         | Job::PluginListings => Acts::Nothing,
         Job::WorktreeRemove { workspace, .. } => Acts::Panes(workspace_panes(model, *workspace)),
-        Job::PutAttachment { pane, .. } | Job::Triage { pane } => Acts::Panes(vec![*pane]),
+        Job::PutAttachment { pane, .. } | Job::Triage { pane } | Job::PrMerge { pane, .. } => {
+            Acts::Panes(vec![*pane])
+        }
         Job::PluginAction(_) => Acts::Machine("a plugin's action"),
         Job::Invite { .. } => Acts::Machine("pairing"),
         Job::InstallPart(_) | Job::ReadBuild { .. } | Job::Update => {

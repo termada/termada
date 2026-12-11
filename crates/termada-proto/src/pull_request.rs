@@ -31,8 +31,17 @@ pub enum PrMissing {
     NoGh,
 }
 
+/// How a pull request is merged on GitHub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrMergeMethod {
+    /// Squash and merge all commits into one.
+    Squash,
+    /// Create a merge commit.
+    Merge,
+}
+
 /// A pull request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullRequest {
     /// Its number.
     pub number: u64,
@@ -56,6 +65,30 @@ pub struct PullRequest {
     pub comments: Vec<PrComment>,
     /// True when only the newest inline comments were kept.
     pub comments_capped: bool,
+    /// Its Markdown description body; empty when absent.
+    #[serde(default)]
+    pub body: String,
+    /// GitHub login of the pull request's author, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// When the pull request was last updated (Unix milliseconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_ms: Option<i64>,
+    /// Requested and participating reviewers (GitHub logins or team names).
+    #[serde(default)]
+    pub reviewers: Vec<String>,
+    /// Label names on the pull request.
+    #[serde(default)]
+    pub labels: Vec<String>,
+    /// Lines added across the pull request.
+    #[serde(default)]
+    pub additions: u32,
+    /// Lines removed across the pull request.
+    #[serde(default)]
+    pub deletions: u32,
+    /// Files changed by the pull request.
+    #[serde(default)]
+    pub changed_files: u32,
 }
 
 /// One check on a pull request.

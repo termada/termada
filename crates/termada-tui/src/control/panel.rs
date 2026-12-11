@@ -691,8 +691,8 @@ pub fn panel_tick(view: &mut ClientView, area: Rect) -> Vec<Effect> {
     match panel.tab {
         PanelTab::Diff => {}
         PanelTab::Files => return super::files::tick(view),
-        // The chat card's tick keeps the list fresh.
-        PanelTab::Processes => return Vec::new(),
+        // The chat card's tick keeps the list and PR facts fresh.
+        PanelTab::Processes | PanelTab::PullRequest => return Vec::new(),
     }
     let since = view.now_ms - panel.asked_ms;
     // An ended turn's snapshots do not change, nor do the session's while

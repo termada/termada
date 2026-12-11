@@ -177,6 +177,17 @@ pub enum Job {
         /// Where the piece starts in the file.
         offset: u64,
     },
+    /// Merge a pull request through `gh pr merge` on the pane's machine;
+    /// answered by `JobDone::Notice`. Daemons from [`crate::PR_PREVIEW_MINOR`]
+    /// take it.
+    PrMerge {
+        /// The pane associated with the pull request.
+        pane: PaneId,
+        /// The pull request's canonical URL.
+        url: String,
+        /// Whether to squash or create a merge commit.
+        method: crate::PrMergeMethod,
+    },
 }
 
 /// The most bytes of a build a single job carries.

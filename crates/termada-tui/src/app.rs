@@ -945,6 +945,8 @@ enum JobFor {
     },
     /// The bell's update of a machine's agents.
     ToolUpdate,
+    /// Merging a pull request on `pane`'s machine.
+    PrMerge { pane: PaneId, url: String },
     /// New chat's listing of folder `dir` on `machine`.
     Folders {
         /// The machine, by name.

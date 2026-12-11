@@ -163,6 +163,43 @@ pub async fn run(hub: Hub, job: Job) -> Result<JobDone, String> {
             let binary = hub.binary.clone();
             crate::blocking(move || binary.read_piece(offset)).await
         }
+        Job::PrMerge { pane, url, method } => {
+            let cwd = hub
+                .store
+                .model()
+                .await
+                .ok()
+                .and_then(|m| m.panes.get(&pane).map(|p| p.cwd.clone()))
+                .unwrap_or_else(std::env::temp_dir);
+            let url_merge = url.clone();
+            let notice = crate::blocking(move || {
+                crate::pull_request::merge_pull_request(
+                    &cwd,
+                    &url_merge,
+                    method,
+                    std::ffi::OsStr::new("gh"),
+                    std::time::Duration::from_secs(30),
+                )
+            })
+            .await?;
+            // Immediately refresh the tracked PR record so the session updates to MERGED.
+            let url_refresh = url.clone();
+            if let Ok(pr) = crate::blocking(move || {
+                crate::pull_request::refresh_by_url(
+                    &url_refresh,
+                    std::ffi::OsStr::new("gh"),
+                    std::time::Duration::from_secs(15),
+                )
+            })
+            .await
+            {
+                let _ = hub
+                    .core
+                    .execute(CommandId::new(), Command::SessionReportPr { pane, pr })
+                    .await;
+            }
+            Ok(JobDone::Notice(notice))
+        }
         Job::Update => {
             let binary = hub.binary.clone();
             let log = hub.paths.logs.join("daemon.log");

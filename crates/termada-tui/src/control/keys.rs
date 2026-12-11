@@ -104,7 +104,6 @@ pub(super) fn overlay_key(
         Overlay::Comment { target, text } => return panel::comment_key(view, target, text, key),
         Overlay::NewChat(nc) => return new_chat::key(view, *nc, key),
         Overlay::Plugins(page) => return plugins::key(view, *page, key),
-        Overlay::PrFeedback(state) => return pr_feedback::key(view, area, *state, key),
         Overlay::RecoveryKey { key: text, then } => {
             return archive::recovery_key_key(view, text, then, key);
         }
@@ -287,6 +286,37 @@ pub(super) fn prompt_key(view: &mut ClientView, prompt: Prompt, key: &KeyInput) 
             if !matches!(key.code, KeyCode::Esc | KeyCode::Char('n')) {
                 // Any other key keeps asking.
                 view.prompt = Some(Prompt::Confirm { question, on_yes });
+            }
+        }
+        Prompt::PrMerge {
+            pane,
+            url,
+            number,
+            title,
+        } => {
+            let method = match key.code {
+                KeyCode::Char('s' | 'S') | KeyCode::Enter => {
+                    Some(termada_proto::PrMergeMethod::Squash)
+                }
+                KeyCode::Char('m' | 'M') => Some(termada_proto::PrMergeMethod::Merge),
+                KeyCode::Esc | KeyCode::Char('n' | 'N') => return Vec::new(),
+                _ => {
+                    view.prompt = Some(Prompt::PrMerge {
+                        pane,
+                        url,
+                        number,
+                        title,
+                    });
+                    return Vec::new();
+                }
+            };
+            if let Some(method) = method {
+                if let Some(panel) = view.panel_on(pane)
+                    && let Some(pr_tab) = panel.pr.as_mut()
+                {
+                    pr_tab.merging = true;
+                }
+                return vec![Effect::PrMerge { pane, url, method }];
             }
         }
         Prompt::Text {

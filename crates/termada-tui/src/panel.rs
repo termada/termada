@@ -4,6 +4,7 @@
 
 mod diff_rows;
 mod files_tab;
+mod pr;
 mod tones;
 
 use std::collections::{BTreeSet, HashMap};
@@ -21,6 +22,7 @@ use crate::file_tree::{self, Row};
 pub use diff_rows::{Gap, gap_above, rows, same_place, starts_folded, wanted};
 use diff_rows::{gap_key, in_file, keep_lines};
 pub use files_tab::{FilesTab, OpenFile};
+pub use pr::{FeedbackItem, FeedbackKind, PrSubTab, PrTab, build_items};
 pub use tones::{CACHE_BYTES, ToneCache, fingerprint, tones_size};
 
 /// The most viewed marks a panel keeps; the oldest go first.
@@ -87,35 +89,43 @@ impl DiffMode {
 #[serde(rename_all = "snake_case")]
 pub enum PanelTab {
     /// Changes for a turn, uncommitted, or the branch. A window saved with
-    /// the plan or pull request tab, which are gone, opens here.
+    /// the plan tab, which is gone, opens here.
     #[default]
-    #[serde(alias = "plan", alias = "pull_request")]
+    #[serde(alias = "plan")]
     Diff,
     /// The repository at any turn or commit.
     Files,
     /// The commands running in the chat, with their web pages.
     #[serde(alias = "preview")]
     Processes,
+    /// Inline pull request preview; only shown while inspecting a PR.
+    PullRequest,
 }
 
 impl PanelTab {
-    /// Every tab, in order.
+    /// Always-visible tabs, in order.
     pub const ALL: [Self; 3] = [Self::Diff, Self::Files, Self::Processes];
 
-    /// The tab's name on the tab line.
+    /// The tab's default name on the tab line.
     pub fn label(self) -> &'static str {
         match self {
             Self::Diff => "Diff",
             Self::Files => "Files",
             Self::Processes => "Processes",
+            Self::PullRequest => "PR",
         }
     }
 
-    /// The tab `step` places along, wrapping around.
+    /// The tab `step` places along among `tabs`, wrapping around.
+    pub fn step_in(self, tabs: &[Self], step: isize) -> Self {
+        let at = tabs.iter().position(|t| *t == self).unwrap_or(0);
+        let len = tabs.len().cast_signed();
+        tabs[(at.cast_signed() + step).rem_euclid(len).cast_unsigned()]
+    }
+
+    /// The tab `step` places along among [`Self::ALL`], wrapping around.
     pub fn step(self, step: isize) -> Self {
-        let at = Self::ALL.iter().position(|t| *t == self).unwrap_or(0);
-        let len = Self::ALL.len().cast_signed();
-        Self::ALL[(at.cast_signed() + step).rem_euclid(len).cast_unsigned()]
+        self.step_in(&Self::ALL, step)
     }
 }
 
@@ -239,6 +249,8 @@ pub struct Panel {
     pub files: FilesTab,
     /// The Processes tab.
     pub processes: ProcessesTab,
+    /// The PR Preview tab, present only while inspecting a pull request.
+    pub pr: Option<PrTab>,
     /// What it compares.
     pub scope: DiffScope,
     /// The worktree picked, by its top folder; `None` follows the agent
@@ -336,6 +348,27 @@ impl Panel {
         self.relayout();
     }
 
+    /// Tabs currently shown on this panel's tab bar (`PR #N` appears only
+    /// while inspecting a pull request).
+    pub fn tabs(&self) -> Vec<PanelTab> {
+        let mut tabs = PanelTab::ALL.to_vec();
+        if self.pr.is_some() {
+            tabs.push(PanelTab::PullRequest);
+        }
+        tabs
+    }
+
+    /// Label shown on the tab bar for `tab`.
+    pub fn tab_label(&self, tab: PanelTab) -> String {
+        match tab {
+            PanelTab::PullRequest => self
+                .pr
+                .as_ref()
+                .map_or_else(|| "PR".to_owned(), PrTab::tab_label),
+            other => other.label().to_owned(),
+        }
+    }
+
     /// A panel on `pane` comparing `scope`, waiting for its first answer.
     pub fn new(pane: PaneId, scope: DiffScope) -> Self {
         Self {
@@ -343,6 +376,7 @@ impl Panel {
             tab: PanelTab::Diff,
             files: FilesTab::default(),
             processes: ProcessesTab::default(),
+            pr: None,
             scope,
             place: None,
             reply: None,

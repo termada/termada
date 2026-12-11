@@ -231,7 +231,10 @@ impl SavedPanel {
         Self {
             tab,
             pane: panel.pane,
-            panel_tab: panel.tab,
+            panel_tab: match panel.tab {
+                PanelTab::PullRequest => PanelTab::Diff,
+                other => other,
+            },
             scope,
             place: panel.place.clone(),
             viewed: panel
@@ -269,7 +272,10 @@ impl SavedPanel {
         let mut panel = Panel::new(self.pane, scope);
         panel.place = self.place.clone();
         panel.follow = kept.is_none() && latest.is_some();
-        panel.tab = self.panel_tab;
+        panel.tab = match self.panel_tab {
+            PanelTab::PullRequest => PanelTab::Diff,
+            other => other,
+        };
         panel.mode = DiffMode::of_split(view.review_split);
         panel.wrap = view.review_wrap;
         panel.all_open = view.review_all_open;

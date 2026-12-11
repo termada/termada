@@ -16,13 +16,15 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use termada_proto::{
-    PrCheck, PrCheckState, PrComment, PrMissing, PullRequest, PullRequestReply, TrackedPr,
+    PrCheck, PrCheckState, PrComment, PrMergeMethod, PrMissing, PullRequest, PullRequestReply,
+    TrackedPr,
 };
 use termada_review::git::GitError;
 
 /// The fields `gh pr view` is asked for.
 const VIEW_FIELDS: &str = "number,title,url,state,isDraft,baseRefName,headRefName,\
-reviewDecision,statusCheckRollup,reviews,comments";
+reviewDecision,statusCheckRollup,reviews,comments,body,author,updatedAt,\
+reviewRequests,labels,additions,deletions,changedFiles";
 
 /// Lighter fields used when refreshing tracked PRs by URL (no comment bodies).
 const TRACK_FIELDS: &str = "number,title,url,state,isDraft,baseRefName,headRefName,\
@@ -105,6 +107,38 @@ pub fn pull_request_by_url(
         },
         Err(why) => problem(top, why),
     }
+}
+
+/// Merges the pull request at `url` through `gh pr merge`, giving up after
+/// `limit`. Returns a short notice on success or the reason it failed.
+pub fn merge_pull_request(
+    dir: &Path,
+    url: &str,
+    method: PrMergeMethod,
+    gh: &OsStr,
+    limit: Duration,
+) -> Result<String, String> {
+    let dir = if dir.is_dir() {
+        dir.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    };
+    let (flag, verb) = match method {
+        PrMergeMethod::Squash => ("--squash", "squash-merged"),
+        PrMergeMethod::Merge => ("--merge", "merged"),
+    };
+    run(
+        &dir,
+        gh,
+        &["pr", "merge", url, flag],
+        Instant::now() + limit,
+        limit,
+    )?;
+    let num = TrackedPr::from_url(url, 0).map(|t| t.number);
+    Ok(match num {
+        Some(n) => format!("{verb} pull request #{n}"),
+        None => format!("{verb} pull request"),
+    })
 }
 
 /// True when the pull request of the branch checked out at `dir` merged,
@@ -772,13 +806,27 @@ struct View {
     base_ref_name: String,
     head_ref_name: String,
     #[serde(default)]
+    body: String,
+    #[serde(default)]
     review_decision: Option<String>,
     #[serde(default)]
     author: Option<Author>,
     #[serde(default)]
     created_at: Option<String>,
     #[serde(default)]
+    updated_at: Option<String>,
+    #[serde(default)]
     merged_at: Option<String>,
+    #[serde(default)]
+    review_requests: Vec<ReviewRequest>,
+    #[serde(default)]
+    labels: Vec<Label>,
+    #[serde(default)]
+    additions: u32,
+    #[serde(default)]
+    deletions: u32,
+    #[serde(default)]
+    changed_files: u32,
     #[serde(default)]
     status_check_rollup: Vec<Rollup>,
     #[serde(default)]
@@ -786,6 +834,33 @@ struct View {
     /// The conversation's comments, not on a line.
     #[serde(default)]
     comments: Vec<Talk>,
+}
+
+#[derive(Deserialize)]
+struct ReviewRequest {
+    #[serde(default)]
+    login: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    slug: Option<String>,
+}
+
+impl ReviewRequest {
+    fn display_name(&self) -> Option<String> {
+        self.login
+            .as_deref()
+            .or(self.name.as_deref())
+            .or(self.slug.as_deref())
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    }
+}
+
+#[derive(Deserialize)]
+struct Label {
+    #[serde(default)]
+    name: String,
 }
 
 /// One entry of `statusCheckRollup`: a check run or a commit status.
@@ -999,6 +1074,39 @@ fn assemble(view: View, gql: GraphqlPr) -> PullRequest {
         bot_logins.contains(&author.to_ascii_lowercase()) || body.trim_start().starts_with("<!--")
     };
     let comments_capped = threads.page_info.has_previous_page || threads.nodes.len() >= INLINE_PAGE;
+    let mut reviewers: Vec<String> = Vec::new();
+    let mut push_reviewer = |name: String| {
+        if !name.is_empty() && !reviewers.iter().any(|r| r.eq_ignore_ascii_case(&name)) {
+            reviewers.push(name);
+        }
+    };
+    for req in &view.review_requests {
+        if let Some(name) = req.display_name() {
+            push_reviewer(name);
+        }
+    }
+    let author_login = view
+        .author
+        .as_ref()
+        .map(|a| a.login.as_str())
+        .filter(|s| !s.is_empty());
+    for rev in &view.reviews {
+        if let Some(a) = &rev.author
+            && !a.login.is_empty()
+            && Some(a.login.as_str()) != author_login
+            && !bot_logins.contains(&a.login.to_ascii_lowercase())
+        {
+            push_reviewer(a.login.clone());
+        }
+    }
+    let labels: Vec<String> = view
+        .labels
+        .into_iter()
+        .map(|l| l.name)
+        .filter(|n| !n.is_empty())
+        .collect();
+    let author = view.author.map(|a| a.login).filter(|s| !s.is_empty());
+    let updated_ms = view.updated_at.as_deref().map(millis).filter(|&ms| ms > 0);
     let reviews = view
         .reviews
         .into_iter()
@@ -1078,6 +1186,14 @@ fn assemble(view: View, gql: GraphqlPr) -> PullRequest {
         checks: view.status_check_rollup.into_iter().map(check).collect(),
         comments,
         comments_capped,
+        body: view.body,
+        author,
+        updated_ms,
+        reviewers,
+        labels,
+        additions: view.additions,
+        deletions: view.deletions,
+        changed_files: view.changed_files,
     }
 }
 
@@ -1758,5 +1874,88 @@ fi"#
         assert_eq!(prs[0].merged_ms, None);
         assert_eq!(prs[1].number, 161);
         assert!(prs[1].merged_ms.is_some());
+    }
+
+    #[test]
+    fn pr_preview_metadata_fields_parse_from_view() {
+        let s = Setup::new();
+        let view = r###"{
+            "number": 42,
+            "title": "Add PR preview",
+            "url": "https://github.com/acme/app/pull/42",
+            "state": "OPEN",
+            "isDraft": false,
+            "baseRefName": "main",
+            "headRefName": "feat/preview",
+            "body": "## Summary\n\nPreview PRs inline.",
+            "author": {"login": "alice"},
+            "updatedAt": "2026-01-02T03:04:05Z",
+            "reviewRequests": [
+                {"login": "bob"},
+                {"name": "core-team"}
+            ],
+            "labels": [
+                {"name": "ui"},
+                {"name": "enhancement"}
+            ],
+            "additions": 120,
+            "deletions": 14,
+            "changedFiles": 5,
+            "reviewDecision": "APPROVED",
+            "statusCheckRollup": [],
+            "reviews": [
+                {"author": {"login": "carol"}, "state": "APPROVED", "body": "", "submittedAt": "2026-01-02T02:00:00Z"}
+            ],
+            "comments": []
+        }"###;
+        let graphql = r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasPreviousPage":false},"nodes":[]},"comments":{"nodes":[]},"reviews":{"nodes":[]}}}}}"#;
+        let pr = pr(s.run(&s.gh(view, graphql), LIMIT));
+        assert_eq!(pr.body, "## Summary\n\nPreview PRs inline.");
+        assert_eq!(pr.author.as_deref(), Some("alice"));
+        assert!(pr.updated_ms.is_some());
+        assert_eq!(pr.reviewers, vec!["bob", "core-team", "carol"]);
+        assert_eq!(pr.labels, vec!["ui", "enhancement"]);
+        assert_eq!(pr.additions, 120);
+        assert_eq!(pr.deletions, 14);
+        assert_eq!(pr.changed_files, 5);
+    }
+
+    #[test]
+    fn merge_pull_request_invokes_gh_with_selected_method() {
+        let s = Setup::new();
+        let script = s.bin.path().join("fake-gh");
+        let log = s.bin.path().join("args.txt");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\n", log.display()),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perm = std::fs::metadata(&script).unwrap().permissions();
+            perm.set_mode(0o755);
+            std::fs::set_permissions(&script, perm).unwrap();
+        }
+        let notice = merge_pull_request(
+            s.repo.path(),
+            "https://github.com/acme/app/pull/42",
+            PrMergeMethod::Squash,
+            script.as_os_str(),
+            LIMIT,
+        )
+        .unwrap();
+        assert_eq!(notice, "squash-merged pull request #42");
+        let recorded = std::fs::read_to_string(&log).unwrap();
+        let args: Vec<&str> = recorded.lines().collect();
+        assert_eq!(
+            args,
+            vec![
+                "pr",
+                "merge",
+                "https://github.com/acme/app/pull/42",
+                "--squash"
+            ]
+        );
     }
 }

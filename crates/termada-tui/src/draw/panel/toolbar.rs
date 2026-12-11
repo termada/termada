@@ -9,9 +9,10 @@ pub(in crate::draw) fn tab_line(buf: &mut Buffer, area: Rect, p: &Palette, panel
         Style::new().add_modifier(Modifier::BOLD)
     };
     let mut end = 0;
-    for (tab, from, _) in tab_columns() {
+    for (tab, from, _) in tab_columns_for(panel) {
         let style = if tab == panel.tab { style } else { dim() };
-        end = put(buf, area, from, &format!(" {} ", tab.label()), style);
+        let label = panel.tab_label(tab);
+        end = put(buf, area, from, &format!(" {label} "), style);
     }
     if panel.tab == PanelTab::Diff && panel.loading && panel.reply.is_some() {
         put(buf, area, end + 1, "refreshing…", dim());
@@ -32,8 +33,25 @@ pub fn close_columns(area: Rect) -> (u16, u16) {
     (area.width.saturating_sub(3), area.width)
 }
 
-/// Each tab's columns on the tab line, from the panel's left edge: its
-/// first column and the one after its label.
+/// Each tab's columns on the tab line for `panel`, from the panel's left
+/// edge: its first column and the one after its label. `PR #N` is included
+/// only while inspecting a pull request.
+pub fn tab_columns_for(panel: &Panel) -> Vec<(PanelTab, u16, u16)> {
+    let mut col = 1u16;
+    panel
+        .tabs()
+        .into_iter()
+        .map(|tab| {
+            let label = panel.tab_label(tab);
+            let width = layout::cells(label.width() + 2);
+            let span = (tab, col, col + width);
+            col += width + 1;
+            span
+        })
+        .collect()
+}
+
+/// Columns of the always-visible tabs (`Diff`, `Files`, `Processes`).
 pub fn tab_columns() -> Vec<(PanelTab, u16, u16)> {
     let mut col = 1u16;
     PanelTab::ALL

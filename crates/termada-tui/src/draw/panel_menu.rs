@@ -86,6 +86,21 @@ fn keys_of(tab: PanelTab) -> &'static [(&'static str, &'static str)] {
             ("x", "stop the command"),
             ("r", "refresh"),
         ],
+        PanelTab::PullRequest => &[
+            ("h l ← →", "switch Summary / Timeline"),
+            ("[ ]", "previous, next PR"),
+            ("j k ↓ ↑", "scroll or move"),
+            ("J K", "scroll comment detail"),
+            ("space x", "toggle feedback item"),
+            ("A", "toggle all visible items"),
+            ("a", "show or hide resolved and bots"),
+            ("e", "expand or collapse details"),
+            ("s ⏎", "send selected feedback to agent"),
+            ("Q", "queue selected feedback in Diff"),
+            ("m", "merge pull request"),
+            ("o", "open on GitHub"),
+            ("r", "refresh"),
+        ],
     }
 }
 
@@ -132,6 +147,21 @@ pub fn key_hints(view: &ClientView, panel: &Panel) -> Vec<(String, &'static str)
         PanelTab::Diff if panel.all_open => &[("⏎", "close"), ("v", "viewed"), ("c", "comment")],
         PanelTab::Diff => &[("⏎", "open"), ("v", "viewed"), ("c", "comment")],
         PanelTab::Processes => &[("⏎", "open"), ("x", "stop")],
+        PanelTab::PullRequest => match panel.pr.as_ref().map(|p| p.sub_tab) {
+            Some(crate::panel::PrSubTab::Timeline) => &[
+                ("h/l", "tab"),
+                ("space", "toggle"),
+                ("s", "send"),
+                ("m", "merge"),
+                ("o", "github"),
+            ],
+            _ => &[
+                ("h/l", "tab"),
+                ("m", "merge"),
+                ("o", "github"),
+                ("r", "refresh"),
+            ],
+        },
     };
     own.iter()
         .copied()

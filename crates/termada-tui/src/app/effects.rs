@@ -78,6 +78,19 @@ impl App {
                 Effect::BriefingSeen => self.briefing_seen(),
                 Effect::SearchText { query, workspace } => self.search(query, workspace),
                 Effect::NewChat(job) => self.new_chat(job),
+                Effect::PrMerge { pane, url, method } => {
+                    if let Some(at) = crate::machines::of_pane(&self.machines, pane) {
+                        self.run_job_on(
+                            at,
+                            Job::PrMerge {
+                                pane,
+                                url: url.clone(),
+                                method,
+                            },
+                            JobFor::PrMerge { pane, url },
+                        );
+                    }
+                }
                 Effect::PromptAnswer {
                     machine,
                     id,
@@ -170,6 +183,16 @@ impl App {
             }
             JobFor::ToolUpdate => return self.agents_updated(at, result),
             JobFor::PluginListings => return self.plugins_found(result),
+            JobFor::PrMerge { pane, url } => {
+                let res = match result {
+                    Ok(JobDone::Notice(msg)) => Ok(msg),
+                    Ok(_) => Ok("merged pull request".to_owned()),
+                    Err(e) => Err(e),
+                };
+                let effects = control::pr_merge_done(&mut self.view, pane, url, res);
+                self.run_effects(effects);
+                return;
+            }
             _ => {}
         }
         match (what, result) {

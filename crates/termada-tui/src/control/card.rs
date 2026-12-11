@@ -246,6 +246,7 @@ pub(super) fn on_reply(
                     ..Default::default()
                 }),
             };
+            super::pr::on_reply(view, pane);
         }
         QueryFor::TrackedPullRequest { pane, url } => {
             let f = view.facts.entry(pane).or_default();
@@ -259,6 +260,7 @@ pub(super) fn on_reply(
                     ..Default::default()
                 }),
             };
+            super::pr::on_reply(view, pane);
         }
         _ => {}
     }
@@ -395,9 +397,13 @@ pub fn act_on(view: &mut ClientView, pane: PaneId, act: Act) -> Vec<Effect> {
             view.overlay = None;
             vec![Effect::Open(url)]
         }
+        Act::PreviewPr(url) => {
+            view.overlay = None;
+            super::pr::open(view, pane, url, crate::panel::PrSubTab::Summary)
+        }
         Act::ReviewFeedback(url) => {
-            super::pr_feedback::open(view, pane, url.as_deref());
-            Vec::new()
+            view.overlay = None;
+            super::pr::open(view, pane, url, crate::panel::PrSubTab::Timeline)
         }
         Act::SignIn => {
             view.overlay = None;

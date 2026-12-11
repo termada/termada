@@ -12,7 +12,7 @@ use termada_proto::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::{bars, dim, fill, popup, put};
+use super::{bars, dim, fill, popup, put, truncate};
 use crate::control::comment_note;
 use crate::layout;
 use crate::navigator::shorten_middle;
@@ -22,6 +22,9 @@ use crate::view::{ClientView, CommentTarget, Overlay};
 
 mod diff;
 pub use diff::*;
+
+pub mod pr;
+mod pr_format;
 
 mod tree;
 pub use tree::*;
@@ -152,6 +155,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, view: &ClientView, panel: &Panel, besi
         PanelTab::Processes => {
             return super::processes::draw(buf, at.body, view, panel, cursor);
         }
+        PanelTab::PullRequest => return pr::draw(buf, at.body, view, panel, cursor),
     }
     header(buf, at.header, view, panel);
     let reply = match &panel.reply {

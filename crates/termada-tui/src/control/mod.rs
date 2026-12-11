@@ -20,7 +20,7 @@ mod navigator;
 mod new_chat;
 mod panel;
 mod plugins;
-mod pr_feedback;
+mod pr;
 mod processes;
 mod saving;
 mod scope;
@@ -58,6 +58,7 @@ pub use panel::{
     REFRESH_MS, comment_note, panel_event, panel_tick, put_back_prompt, refresh_panel,
     restore_question,
 };
+pub use pr::{on_merge_done as pr_merge_done, pr_list};
 pub use scope::{AUTOMATIC, MenuRow, base_rows, latest_turn, menu_rows};
 pub use search::{asked as search_asked, lost as search_lost};
 pub use storage::storage_done;
@@ -373,6 +374,15 @@ pub enum Effect {
     /// Ask the focused machine for the plugins on GitHub, for the Plugins
     /// page's Browse.
     BrowsePlugins,
+    /// Merge a pull request on `pane`'s machine via `gh pr merge`.
+    PrMerge {
+        /// The pane associated with the pull request.
+        pane: PaneId,
+        /// Canonical PR URL.
+        url: String,
+        /// Merge method (`Squash` or `Merge`).
+        method: termada_proto::PrMergeMethod,
+    },
 }
 
 /// Git work for a worktree workspace.
@@ -505,7 +515,9 @@ pub fn paste(view: &mut ClientView, text: String) -> Vec<Effect> {
             typed.push_str(&one_line(&text));
             return Vec::new();
         }
-        Some(Prompt::Confirm { .. } | Prompt::Script { .. }) => return refuse(view),
+        Some(Prompt::Confirm { .. } | Prompt::PrMerge { .. } | Prompt::Script { .. }) => {
+            return refuse(view);
+        }
         None => {}
     }
     if view.panel().is_some_and(|p| p.focused) {

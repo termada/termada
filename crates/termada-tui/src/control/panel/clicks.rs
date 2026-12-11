@@ -47,7 +47,8 @@ pub(in crate::control) fn panel_mouse(
             return Vec::new();
         }
         panel.focused = true;
-        return panel_draw::tab_columns()
+        let tab_cols = panel_draw::tab_columns_for(panel);
+        return tab_cols
             .into_iter()
             .find(|(_, from, to)| (*from..*to).contains(&x))
             .map_or_else(Vec::new, |(tab, ..)| set_tab(view, tab));
@@ -57,6 +58,9 @@ pub(in crate::control) fn panel_mouse(
     }
     if panel.tab == PanelTab::Processes {
         return super::super::processes::mouse(view, parts.body, at, kind);
+    }
+    if panel.tab == PanelTab::PullRequest {
+        return super::super::pr::mouse(view, parts.body, at, kind);
     }
     if panel.tab != PanelTab::Diff {
         if kind == MouseKind::Down(MouseButton::Left) {

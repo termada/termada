@@ -24,15 +24,6 @@ pub(super) fn popup_mouse(
     if let Overlay::Settings(page) = &overlay {
         return Some(settings_mouse(view, area, (**page).clone(), at, kind));
     }
-    if let Overlay::PrFeedback(state) = &overlay {
-        return Some(super::super::pr_feedback::mouse(
-            view,
-            area,
-            (**state).clone(),
-            at,
-            kind,
-        ));
-    }
     let list = matches!(
         overlay,
         Overlay::Picker(_)
@@ -123,6 +114,7 @@ pub(super) fn prompt_mouse(
     }
     let (yes, no) = match &view.prompt {
         Some(crate::view::Prompt::Confirm { .. }) => (KeyCode::Char('y'), KeyCode::Esc),
+        Some(crate::view::Prompt::PrMerge { .. }) => (KeyCode::Char('s'), KeyCode::Char('m')),
         Some(crate::view::Prompt::Script {
             kind: termada_proto::UiPromptKind::Confirm,
             ..

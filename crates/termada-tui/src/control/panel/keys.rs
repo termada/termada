@@ -40,14 +40,16 @@ pub(in crate::control) fn panel_key(
         }
         KeyCode::Char(c @ '1'..='9') => {
             let at = usize::from(u8::try_from(c).unwrap_or(b'1') - b'1');
-            return PanelTab::ALL
+            let tabs = panel.tabs();
+            return tabs
                 .get(at)
                 .map_or_else(Vec::new, |tab| set_tab(view, *tab));
         }
         KeyCode::Tab | KeyCode::BackTab => {
+            let tabs = panel.tabs();
             let tab = panel
                 .tab
-                .step(if key.code == KeyCode::Tab { 1 } else { -1 });
+                .step_in(&tabs, if key.code == KeyCode::Tab { 1 } else { -1 });
             return set_tab(view, tab);
         }
         _ => {}
@@ -64,6 +66,12 @@ pub(in crate::control) fn panel_key(
         }
         PanelTab::Processes => {
             return super::super::processes::key(view, key).unwrap_or_else(|| {
+                leave(view, narrow);
+                Vec::new()
+            });
+        }
+        PanelTab::PullRequest => {
+            return super::super::pr::key(view, body.unwrap_or(area), key).unwrap_or_else(|| {
                 leave(view, narrow);
                 Vec::new()
             });
@@ -271,7 +279,7 @@ pub(in crate::control) fn set_tab(view: &mut ClientView, tab: PanelTab) -> Vec<E
     match tab {
         PanelTab::Diff => ask(view),
         PanelTab::Files => super::super::files::shown(view),
-        PanelTab::Processes => Vec::new(),
+        PanelTab::Processes | PanelTab::PullRequest => Vec::new(),
     }
 }
 
