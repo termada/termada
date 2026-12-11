@@ -22,7 +22,7 @@ use crate::file_tree::{self, Row};
 pub use diff_rows::{Gap, gap_above, rows, same_place, starts_folded, wanted};
 use diff_rows::{gap_key, in_file, keep_lines};
 pub use files_tab::{FilesTab, OpenFile};
-pub use pr::{FeedbackItem, FeedbackKind, PrSubTab, PrTab, build_items};
+pub use pr::{FeedbackItem, FeedbackKind, PrCodeRow, PrCodeState, PrSubTab, PrTab, build_items};
 pub use tones::{CACHE_BYTES, ToneCache, fingerprint, tones_size};
 
 /// The most viewed marks a panel keeps; the oldest go first.

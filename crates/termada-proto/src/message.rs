@@ -281,6 +281,9 @@ pub enum Query {
     PullRequest { pane: PaneId },
     /// One pull request looked up by its canonical URL, through `gh`.
     PullRequestByUrl { pane: PaneId, url: String },
+    /// The unified diff of a pull request fetched by URL through `gh pr diff`,
+    /// answered by `QueryReply::Diff`. Daemons from [`PR_PREVIEW_MINOR`] take it.
+    PullRequestDiff { pane: PaneId, url: String },
     /// Archived sessions, newest first.
     Archived,
     /// What freeing local transcripts would remove: the dry run.

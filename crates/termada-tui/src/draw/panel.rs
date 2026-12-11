@@ -24,6 +24,7 @@ mod diff;
 pub use diff::*;
 
 pub mod pr;
+mod pr_code;
 mod pr_format;
 
 mod tree;

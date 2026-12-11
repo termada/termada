@@ -7,6 +7,8 @@ use ratatui::style::{Modifier, Style};
 use termada_proto::{PaneId, PrCheckState, PullRequest, PullRequestReply};
 use unicode_width::UnicodeWidthStr;
 
+use super::pr_code;
+pub use super::pr_code::CodeHit;
 use super::pr_format::{
     StyledLine, detail_heading, detail_lines, format_loc, markdown_lines, single_line,
 };
@@ -42,6 +44,8 @@ pub enum PrHit {
     Queue,
     /// Show/hide resolved, outdated, and automated comments.
     ToggleAll,
+    /// Click inside the Code diff sub-tab (file list or diff row).
+    Code(CodeHit),
     /// Inside the panel, off any interactive target.
     Inside,
 }
@@ -52,6 +56,7 @@ pub enum PrScrollTarget {
     Summary,
     List,
     Detail,
+    Code,
 }
 
 /// One laid-out visible row in the Timeline triage list.
@@ -209,7 +214,7 @@ fn compute_layout(
     };
     let refresh_w = 5u16; // " [↻] "
     let can_merge = pr.is_some_and(|p| p.state == "OPEN") && !pr_tab.merging;
-    let merge_label = if narrow { " Merge " } else { " Merge " };
+    let merge_label = " Merge ";
     let merge_w = if can_merge {
         layout::cells(merge_label.width())
     } else {
@@ -270,12 +275,15 @@ fn compute_layout(
     // Row 3 sub-tab hitboxes.
     let mut sx = r3.x + 1;
     let timeline_count = pr_tab.items.iter().filter(|i| !i.is_settled()).count();
+    let code_count = pr_tab
+        .code
+        .reply
+        .as_ref()
+        .map(|r| r.view.files.len())
+        .or_else(|| pr.map(|p| usize::try_from(p.changed_files).unwrap_or(0)))
+        .unwrap_or(0);
     for tab in PrSubTab::ALL {
-        let text = match tab {
-            PrSubTab::Summary => " Summary ".to_owned(),
-            PrSubTab::Timeline if timeline_count > 0 => format!(" Timeline ({timeline_count}) "),
-            PrSubTab::Timeline => " Timeline ".to_owned(),
-        };
+        let text = sub_tab_label(tab, timeline_count, code_count);
         let w = layout::cells(text.width());
         if sx + w <= r3.right() {
             l.sub_tabs.push((
@@ -403,6 +411,23 @@ fn compute_layout(
     }
 
     l
+}
+
+fn sub_tab_label(tab: PrSubTab, timeline_count: usize, code_count: usize) -> String {
+    match tab {
+        PrSubTab::Summary => " Summary ".to_owned(),
+        PrSubTab::Timeline if timeline_count > 0 => format!(" Timeline ({timeline_count}) "),
+        PrSubTab::Timeline => " Timeline ".to_owned(),
+        PrSubTab::Code if code_count > 0 => format!(" Code ({code_count}) "),
+        PrSubTab::Code => " Code ".to_owned(),
+    }
+}
+
+/// Returns the height in rows of the Code content area inside `area`.
+pub fn code_page_height(view: &ClientView, area: Rect, panel: &Panel, pr_tab: &PrTab) -> usize {
+    let pr = current_reply(view, panel).and_then(|r| r.pr.as_ref());
+    let l = compute_layout(view, area, panel, pr_tab, pr);
+    usize::from(l.content.height.max(1))
 }
 
 fn toggle_all_label(pr_tab: &PrTab, narrow: bool) -> String {
@@ -548,6 +573,9 @@ pub fn hit(view: &ClientView, area: Rect, panel: &Panel, pr_tab: &PrTab, at: Pos
             }
         }
     }
+    if pr_tab.sub_tab == PrSubTab::Code && l.content.contains(at) {
+        return PrHit::Code(pr_code::hit(l.content, &pr_tab.code, at));
+    }
     PrHit::Inside
 }
 
@@ -561,6 +589,9 @@ pub fn scroll_target(
 ) -> PrScrollTarget {
     if pr_tab.sub_tab == PrSubTab::Summary {
         return PrScrollTarget::Summary;
+    }
+    if pr_tab.sub_tab == PrSubTab::Code {
+        return PrScrollTarget::Code;
     }
     let pr = current_reply(view, panel).and_then(|r| r.pr.as_ref());
     let l = compute_layout(view, area, panel, pr_tab, pr);
@@ -602,6 +633,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, view: &ClientView, panel: &Panel, curs
     match pr_tab.sub_tab {
         PrSubTab::Summary => draw_summary(buf, l.content, pr, pr_tab, p),
         PrSubTab::Timeline => draw_timeline(buf, &l, view, panel, pr, pr_tab, cursor_style),
+        PrSubTab::Code => pr_code::draw(buf, l.content, view, &pr_tab.code, cursor_style),
     }
 }
 
@@ -771,15 +803,18 @@ fn draw_header(
         }
     }
 
-    // Row 3: Sub-tabs (`Summary`, `Timeline`)
+    // Row 3: Sub-tabs (`Summary`, `Timeline`, `Code`)
+    let timeline_count = pr_tab.items.iter().filter(|i| !i.is_settled()).count();
+    let code_count = pr_tab
+        .code
+        .reply
+        .as_ref()
+        .map(|r| r.view.files.len())
+        .or_else(|| pr.map(|p| usize::try_from(p.changed_files).unwrap_or(0)))
+        .unwrap_or(0);
     for (tab, rect) in &l.sub_tabs {
         let active = *tab == pr_tab.sub_tab;
-        let timeline_count = pr_tab.items.iter().filter(|i| !i.is_settled()).count();
-        let label = match tab {
-            PrSubTab::Summary => " Summary ".to_owned(),
-            PrSubTab::Timeline if timeline_count > 0 => format!(" Timeline ({timeline_count}) "),
-            PrSubTab::Timeline => " Timeline ".to_owned(),
-        };
+        let label = sub_tab_label(*tab, timeline_count, code_count);
         let style = if active {
             Style::new()
                 .fg(p.accent)

@@ -208,6 +208,8 @@ pub enum QueryFor {
     PullRequest { pane: PaneId },
     /// Full pull request details fetched by URL for an open tracked PR.
     TrackedPullRequest { pane: PaneId, url: String },
+    /// Full pull request diff for the PR Preview `Code` sub-tab.
+    PullRequestDiff { pane: PaneId, url: String },
     /// Open the review base picker.
     Branches { pane: PaneId },
     /// Open the link under a ctrl+click.
@@ -236,6 +238,7 @@ impl QueryFor {
                 | Self::Processes { .. }
                 | Self::PullRequest { .. }
                 | Self::TrackedPullRequest { .. }
+                | Self::PullRequestDiff { .. }
                 | Self::Branches { .. }
         )
     }
@@ -589,6 +592,9 @@ pub fn on_query(
             result,
         ) => {
             card::on_reply(view, purpose, result);
+        }
+        (QueryFor::PullRequestDiff { pane, url }, result) => {
+            pr::on_diff_reply(view, pane, &url, result);
         }
         (QueryFor::Branches { pane }, Ok(QueryReply::Branches(branches))) => {
             scope::on_branches(view, pane, branches);

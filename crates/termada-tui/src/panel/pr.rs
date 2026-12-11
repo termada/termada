@@ -2,9 +2,10 @@
 //! which sub-tab is active, scroll positions, and the timeline's feedback
 //! triage checkboxes.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use termada_proto::{PrCheckState, PullRequest, TrackedPr};
+use termada_proto::{DiffReply, PrCheckState, PullRequest, TrackedPr};
 
 /// Sub-tabs inside the PR Preview panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -14,17 +15,20 @@ pub enum PrSubTab {
     Summary,
     /// Checks, open review threads, conversation comments, and send-to-agent triage.
     Timeline,
+    /// Unified diff of the pull request fetched via `gh pr diff`.
+    Code,
 }
 
 impl PrSubTab {
     /// Every sub-tab, in display order.
-    pub const ALL: [Self; 2] = [Self::Summary, Self::Timeline];
+    pub const ALL: [Self; 3] = [Self::Summary, Self::Timeline, Self::Code];
 
     /// Sub-tab display name.
     pub fn label(self) -> &'static str {
         match self {
             Self::Summary => "Summary",
             Self::Timeline => "Timeline",
+            Self::Code => "Code",
         }
     }
 
@@ -33,6 +37,135 @@ impl PrSubTab {
         let at = Self::ALL.iter().position(|t| *t == self).unwrap_or(0);
         let len = Self::ALL.len().cast_signed();
         Self::ALL[(at.cast_signed() + step).rem_euclid(len).cast_unsigned()]
+    }
+}
+
+/// One row in the PR Preview `Code` diff view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrCodeRow {
+    File(usize),
+    Note(usize),
+    Hunk {
+        file: usize,
+        hunk: usize,
+    },
+    Line {
+        file: usize,
+        hunk: usize,
+        line: usize,
+    },
+}
+
+impl PrCodeRow {
+    /// The file index this row belongs to.
+    pub fn file(self) -> usize {
+        match self {
+            Self::File(f) | Self::Note(f) => f,
+            Self::Hunk { file, .. } | Self::Line { file, .. } => file,
+        }
+    }
+}
+
+/// Diff viewer state for the PR Preview `Code` sub-tab.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrCodeState {
+    /// Parsed PR diff reply from `Query::PullRequestDiff`.
+    pub reply: Option<DiffReply>,
+    /// True while a `Query::PullRequestDiff` is in flight.
+    pub loading: bool,
+    /// Files folded to their heading, by path.
+    pub folded: BTreeSet<PathBuf>,
+    /// Flattened body rows built from `reply` and `folded`.
+    pub rows: Vec<PrCodeRow>,
+    /// Highlighted row index in `rows`.
+    pub cursor: usize,
+    /// First visible row index in `rows`.
+    pub scroll: usize,
+    /// Active file index for the file tree.
+    pub file: usize,
+}
+
+impl PrCodeState {
+    /// Applies a loaded [`DiffReply`] and rebuilds flattened rows.
+    pub fn show(&mut self, reply: DiffReply) {
+        self.loading = false;
+        self.reply = Some(reply);
+        self.relayout();
+    }
+
+    /// Rebuilds [`Self::rows`] from [`Self::reply`] and [`Self::folded`].
+    pub fn relayout(&mut self) {
+        self.rows.clear();
+        if let Some(reply) = self.reply.as_ref().filter(|r| r.problem.is_none()) {
+            for (fi, file) in reply.view.files.iter().enumerate() {
+                self.rows.push(PrCodeRow::File(fi));
+                if self.folded.contains(&file.path) {
+                    continue;
+                }
+                if file.binary || file.hunks.is_empty() {
+                    self.rows.push(PrCodeRow::Note(fi));
+                    continue;
+                }
+                for (hi, hunk) in file.hunks.iter().enumerate() {
+                    self.rows.push(PrCodeRow::Hunk { file: fi, hunk: hi });
+                    for li in 0..hunk.lines.len() {
+                        self.rows.push(PrCodeRow::Line {
+                            file: fi,
+                            hunk: hi,
+                            line: li,
+                        });
+                    }
+                }
+            }
+        }
+        let max_row = self.rows.len().saturating_sub(1);
+        self.cursor = self.cursor.min(max_row);
+        self.scroll = self.scroll.min(max_row);
+        if let Some(row) = self.rows.get(self.cursor) {
+            self.file = row.file();
+        } else {
+            self.file = 0;
+        }
+    }
+
+    /// Folds or unfolds file `fi` and rebuilds rows.
+    pub fn toggle_fold(&mut self, fi: usize) {
+        let Some(path) = self
+            .reply
+            .as_ref()
+            .and_then(|r| r.view.files.get(fi))
+            .map(|f| f.path.clone())
+        else {
+            return;
+        };
+        if !self.folded.remove(&path) {
+            self.folded.insert(path);
+        }
+        self.relayout();
+        self.jump_to_file(fi);
+    }
+
+    /// Moves cursor to `row`, adjusting `scroll` within `page` rows.
+    pub fn move_to(&mut self, row: usize, page: usize) {
+        let row = row.min(self.rows.len().saturating_sub(1));
+        self.cursor = row;
+        if row < self.scroll {
+            self.scroll = row;
+        } else if row >= self.scroll + page.max(1) {
+            self.scroll = row + 1 - page.max(1);
+        }
+        if let Some(r) = self.rows.get(row) {
+            self.file = r.file();
+        }
+    }
+
+    /// Jumps cursor and scroll to file `fi`'s heading.
+    pub fn jump_to_file(&mut self, fi: usize) {
+        if let Some(pos) = self.rows.iter().position(|r| *r == PrCodeRow::File(fi)) {
+            self.cursor = pos;
+            self.scroll = pos;
+            self.file = fi;
+        }
     }
 }
 
@@ -108,6 +241,8 @@ pub struct PrTab {
     pub detail_scroll: usize,
     /// True while a `Job::PrMerge` is running for this PR.
     pub merging: bool,
+    /// Full PR diff state for the `Code` sub-tab.
+    pub code: PrCodeState,
     /// Signature `(url, failed_checks, comments_len)` of the last synced PR
     /// so background refreshes preserve checkbox selections when unchanged.
     synced: Option<(String, usize, usize)>,
@@ -128,6 +263,7 @@ impl PrTab {
             show_all: false,
             detail_scroll: 0,
             merging: false,
+            code: PrCodeState::default(),
             synced: None,
         }
     }

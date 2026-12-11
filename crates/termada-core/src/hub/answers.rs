@@ -192,6 +192,24 @@ pub(super) async fn answer(hub: &Hub, query: Query) -> Result<QueryReply, Comman
             report_loaded_pr(hub, pane, &reply);
             Ok(QueryReply::PullRequest(reply))
         }
+        Query::PullRequestDiff { pane, url } => {
+            let model = read_model(hub).await?;
+            blocking(move || {
+                let dir = model
+                    .panes
+                    .get(&pane)
+                    .map(|p| p.cwd.clone())
+                    .unwrap_or_else(std::env::temp_dir);
+                Ok(crate::pull_request::pull_request_diff(
+                    &dir,
+                    &url,
+                    OsStr::new("gh"),
+                    GH_LIMIT,
+                ))
+            })
+            .await
+            .map(QueryReply::Diff)
+        }
         Query::Archived => {
             let model = read_model(hub).await?;
             let newest = model.archived_newest().into_iter().cloned().collect();

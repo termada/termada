@@ -1198,3 +1198,87 @@ fn card_pr_arrow_opens_browser_and_sidebar_shows_open_pr_pill_with_room() {
     );
     assert!(view.panel().is_none());
 }
+
+#[test]
+fn pr_preview_code_subtab_lazily_fetches_and_renders_pr_diff() {
+    use termada_proto::{DiffFile, DiffLine, DiffReply, DiffView, FileStatus, Hunk, LineKind};
+
+    let mut view = view_at(200);
+    card_with(&mut view, pr());
+    choose(&mut view, &Act::PreviewPr(None));
+    press(&mut view, KeyCode::Enter);
+
+    // Step from Summary -> Timeline -> Code; Code lazily queries PullRequestDiff.
+    assert!(press(&mut view, KeyCode::Char('l')).is_empty());
+    let asked = press(&mut view, KeyCode::Char('l'));
+    let p = pane(&view);
+    assert_eq!(
+        asked,
+        vec![Effect::Query(
+            Query::PullRequestDiff {
+                pane: p,
+                url: "https://example.com/pull/12".into(),
+            },
+            QueryFor::PullRequestDiff {
+                pane: p,
+                url: "https://example.com/pull/12".into(),
+            },
+        )]
+    );
+
+    let reply = DiffReply {
+        view: DiffView {
+            files: vec![DiffFile {
+                path: PathBuf::from("src/store.rs"),
+                status: FileStatus::Modified,
+                binary: false,
+                added: 1,
+                removed: 1,
+                also: false,
+                hunks: vec![Hunk {
+                    header: "fn limit()".into(),
+                    lines: vec![
+                        DiffLine {
+                            kind: LineKind::Removed,
+                            old: Some(10),
+                            new: None,
+                            text: "    100".into(),
+                            words: Vec::new(),
+                            no_newline: false,
+                        },
+                        DiffLine {
+                            kind: LineKind::Added,
+                            old: None,
+                            new: Some(10),
+                            text: "    250".into(),
+                            words: Vec::new(),
+                            no_newline: false,
+                        },
+                    ],
+                }],
+                id: String::new(),
+                withheld: None,
+            }],
+        },
+        ..Default::default()
+    };
+    control::on_query(
+        &mut view,
+        QueryFor::PullRequestDiff {
+            pane: p,
+            url: "https://example.com/pull/12".into(),
+        },
+        Ok(QueryReply::Diff(reply)),
+    );
+
+    let desktop = render(&view, 200, 40);
+    for want in ["Code (1)", "src/store.rs", "-    100", "+    250"] {
+        assert!(desktop.contains(want), "missing {want:?}\n{desktop}");
+    }
+
+    // Enter folds the file heading cleanly, hiding its diff lines.
+    press(&mut view, KeyCode::Enter);
+    let folded = render(&view, 200, 40);
+    assert!(folded.contains("▸ M src/store.rs"), "{folded}");
+    assert!(!folded.contains("+    250"), "{folded}");
+}

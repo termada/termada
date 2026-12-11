@@ -7,14 +7,14 @@ use std::path::PathBuf;
 
 use ratatui::layout::{Position, Rect};
 use termada_proto::{
-    Command, DiffScope, DiffSide, KeyCode, KeyInput, LineRange, Mods, MouseButton, MouseKind,
-    PaneId, Query, TrackedPr,
+    Command, CommandError, DiffReply, DiffScope, DiffSide, KeyCode, KeyInput, LineRange, Mods,
+    MouseButton, MouseKind, PaneId, Query, QueryReply, TrackedPr,
 };
 
 use super::panel::WHEEL;
 use super::{After, Effect, QueryFor};
 use crate::draw::panel::pr::{self as pr_draw, PrHit, PrScrollTarget, current_reply, same_pr_url};
-use crate::panel::{FeedbackItem, FeedbackKind, PanelTab, PrSubTab, PrTab};
+use crate::panel::{FeedbackItem, FeedbackKind, PanelTab, PrCodeRow, PrSubTab, PrTab};
 use crate::view::{ClientView, Prompt};
 
 /// Returns all known PRs for `pane` as `(canonical_url, number, repo)`,
@@ -104,6 +104,9 @@ pub fn open(
     }
 
     effects.extend(fetch_pr(view, pane, canonical_url));
+    if sub_tab == PrSubTab::Code {
+        effects.extend(ensure_diff(view, pane));
+    }
     effects
 }
 
@@ -166,6 +169,73 @@ pub fn on_reply(view: &mut ClientView, pane: PaneId) {
     }
 }
 
+/// Handles a `Query::PullRequestDiff` answer for `pane` and `url`.
+pub fn on_diff_reply(
+    view: &mut ClientView,
+    pane: PaneId,
+    url: &str,
+    result: Result<QueryReply, CommandError>,
+) {
+    let Some(panel) = view.panel_on(pane) else {
+        return;
+    };
+    let Some(pr_tab) = panel.pr.as_mut() else {
+        return;
+    };
+    if !same_pr_url(&pr_tab.url, url) {
+        return;
+    }
+    let reply = match result {
+        Ok(QueryReply::Diff(reply)) => reply,
+        Ok(_) => return,
+        Err(e) => DiffReply {
+            problem: Some(e.to_string()),
+            ..Default::default()
+        },
+    };
+    pr_tab.code.show(reply);
+}
+
+/// Fetches `Query::PullRequestDiff` when the `Code` sub-tab has not loaded yet.
+fn ensure_diff(view: &mut ClientView, pane: PaneId) -> Vec<Effect> {
+    let url = view
+        .panel()
+        .filter(|p| p.pane == pane)
+        .and_then(|p| {
+            let t = p.pr.as_ref()?;
+            if t.code.reply.is_some() || t.code.loading {
+                return None;
+            }
+            if !t.url.is_empty() {
+                Some(t.url.clone())
+            } else {
+                current_reply(view, p).and_then(|r| r.pr.as_ref().map(|pr| pr.url.clone()))
+            }
+        })
+        .filter(|u| !u.is_empty());
+    let Some(url) = url else {
+        return Vec::new();
+    };
+    fetch_diff(view, pane, url)
+}
+
+/// Unconditionally fetches `Query::PullRequestDiff` for `url`.
+fn fetch_diff(view: &mut ClientView, pane: PaneId, url: String) -> Vec<Effect> {
+    if url.is_empty() {
+        return Vec::new();
+    }
+    if let Some(t) = view.panel_on(pane).and_then(|p| p.pr.as_mut()) {
+        t.code.loading = true;
+    }
+    vec![Effect::Query(
+        Query::PullRequestDiff {
+            pane,
+            url: url.clone(),
+        },
+        QueryFor::PullRequestDiff { pane, url },
+    )]
+}
+
 /// Handles completion of `Job::PrMerge`: clears the merging indicator,
 /// displays the result, and refreshes the PR state immediately.
 pub fn on_merge_done(
@@ -205,16 +275,31 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
     match key.code {
         KeyCode::Esc => return None,
         KeyCode::Left | KeyCode::Char('h') if !ctrl => {
-            set_sub_tab(view, sub_tab.step(-1));
-            return Some(Vec::new());
+            return Some(set_sub_tab(view, pane, sub_tab.step(-1)));
         }
         KeyCode::Right | KeyCode::Char('l') if !ctrl => {
-            set_sub_tab(view, sub_tab.step(1));
-            return Some(Vec::new());
+            return Some(set_sub_tab(view, pane, sub_tab.step(1)));
         }
         KeyCode::Char('[') => return Some(step_pr(view, pane, -1)),
         KeyCode::Char(']') => return Some(step_pr(view, pane, 1)),
-        KeyCode::Char('r') if !ctrl => return Some(fetch_pr(view, pane, pr_tab.url)),
+        KeyCode::Char('r') if !ctrl => {
+            let diff_url = if sub_tab == PrSubTab::Code {
+                if !pr_tab.url.is_empty() {
+                    pr_tab.url.clone()
+                } else {
+                    current_reply(view, panel)
+                        .and_then(|r| r.pr.as_ref().map(|pr| pr.url.clone()))
+                        .unwrap_or_default()
+                }
+            } else {
+                String::new()
+            };
+            let mut effects = fetch_pr(view, pane, pr_tab.url);
+            if sub_tab == PrSubTab::Code {
+                effects.extend(fetch_diff(view, pane, diff_url));
+            }
+            return Some(effects);
+        }
         KeyCode::Char('m') if !ctrl => {
             ask_merge(view, pane);
             return Some(Vec::new());
@@ -343,6 +428,55 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
             }
             Some(Vec::new())
         }
+        PrSubTab::Code => {
+            let page = pr_draw::code_page_height(view, area, panel, &pr_tab);
+            let last = pr_tab.code.rows.len().saturating_sub(1);
+            if let Some(code) = view
+                .panel_mut()
+                .and_then(|p| p.pr.as_mut())
+                .map(|t| &mut t.code)
+            {
+                match key.code {
+                    KeyCode::Down | KeyCode::Char('j') if !ctrl => {
+                        code.move_to(code.cursor + 1, page);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') if !ctrl => {
+                        code.move_to(code.cursor.saturating_sub(1), page);
+                    }
+                    KeyCode::PageDown | KeyCode::Char('d')
+                        if key.code == KeyCode::PageDown || ctrl =>
+                    {
+                        code.move_to(code.cursor + page, page);
+                    }
+                    KeyCode::PageUp | KeyCode::Char('u') if key.code == KeyCode::PageUp || ctrl => {
+                        code.move_to(code.cursor.saturating_sub(page), page);
+                    }
+                    KeyCode::Char('g') | KeyCode::Home if !ctrl => code.move_to(0, page),
+                    KeyCode::Char('G') | KeyCode::End => code.move_to(last, page),
+                    KeyCode::Char('n') => {
+                        if let Some(next) = (code.cursor + 1..code.rows.len())
+                            .find(|&i| matches!(code.rows[i], PrCodeRow::File(_)))
+                        {
+                            code.move_to(next, page);
+                        }
+                    }
+                    KeyCode::Char('N') => {
+                        if let Some(prev) = (0..code.cursor)
+                            .rev()
+                            .find(|&i| matches!(code.rows[i], PrCodeRow::File(_)))
+                        {
+                            code.move_to(prev, page);
+                        }
+                    }
+                    KeyCode::Enter => {
+                        let file = code.rows.get(code.cursor).map_or(code.file, |r| r.file());
+                        code.toggle_fold(file);
+                    }
+                    _ => {}
+                }
+            }
+            Some(Vec::new())
+        }
     }
 }
 
@@ -392,6 +526,22 @@ pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -
                         scroll_value(&mut t.detail_scroll, step, max_scroll);
                     }
                 }
+                PrScrollTarget::Code => {
+                    let page = pr_draw::code_page_height(view, area, &panel, &pr_tab);
+                    if let Some(code) = view
+                        .panel_mut()
+                        .and_then(|p| p.pr.as_mut())
+                        .map(|t| &mut t.code)
+                    {
+                        let max_scroll = code.rows.len().saturating_sub(page);
+                        scroll_value(&mut code.scroll, step, max_scroll);
+                        if code.cursor < code.scroll {
+                            code.move_to(code.scroll, page);
+                        } else if code.cursor >= code.scroll + page {
+                            code.move_to(code.scroll + page - 1, page);
+                        }
+                    }
+                }
             }
             Vec::new()
         }
@@ -407,11 +557,21 @@ pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -
                     ask_merge(view, pane);
                     Vec::new()
                 }
-                PrHit::Refresh => fetch_pr(view, pane, pr_tab.url),
-                PrHit::SubTab(sub) => {
-                    set_sub_tab(view, sub);
-                    Vec::new()
+                PrHit::Refresh => {
+                    let mut effects = fetch_pr(view, pane, pr_tab.url.clone());
+                    if pr_tab.sub_tab == PrSubTab::Code {
+                        let url = if !pr_tab.url.is_empty() {
+                            pr_tab.url
+                        } else {
+                            current_reply(view, &panel)
+                                .and_then(|r| r.pr.as_ref().map(|pr| pr.url.clone()))
+                                .unwrap_or_default()
+                        };
+                        effects.extend(fetch_diff(view, pane, url));
+                    }
+                    effects
                 }
+                PrHit::SubTab(sub) => set_sub_tab(view, pane, sub),
                 PrHit::Checkbox(i) => {
                     if let Some(t) = view.panel_mut().and_then(|p| p.pr.as_mut()) {
                         if t.cursor != i {
@@ -441,6 +601,28 @@ pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -
                     }
                     Vec::new()
                 }
+                PrHit::Code(hit) => {
+                    let page = pr_draw::code_page_height(view, area, &panel, &pr_tab);
+                    if let Some(code) = view
+                        .panel_mut()
+                        .and_then(|p| p.pr.as_mut())
+                        .map(|t| &mut t.code)
+                    {
+                        match hit {
+                            pr_draw::CodeHit::TreeFile(fi) => {
+                                code.jump_to_file(fi);
+                            }
+                            pr_draw::CodeHit::BodyRow(row) => {
+                                code.move_to(row, page);
+                                if let Some(PrCodeRow::File(fi)) = code.rows.get(row).copied() {
+                                    code.toggle_fold(fi);
+                                }
+                            }
+                            pr_draw::CodeHit::Inside => {}
+                        }
+                    }
+                    Vec::new()
+                }
                 PrHit::Inside => Vec::new(),
             }
         }
@@ -448,9 +630,14 @@ pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -
     }
 }
 
-fn set_sub_tab(view: &mut ClientView, sub: PrSubTab) {
+fn set_sub_tab(view: &mut ClientView, pane: PaneId, sub: PrSubTab) -> Vec<Effect> {
     if let Some(t) = view.panel_mut().and_then(|p| p.pr.as_mut()) {
         t.sub_tab = sub;
+    }
+    if sub == PrSubTab::Code {
+        ensure_diff(view, pane)
+    } else {
+        Vec::new()
     }
 }
 

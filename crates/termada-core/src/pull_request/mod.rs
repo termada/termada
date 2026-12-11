@@ -109,6 +109,50 @@ pub fn pull_request_by_url(
     }
 }
 
+/// Maximum diff bytes read from `gh pr diff` before truncating cleanly so a
+/// huge PR cannot exceed protocol frame limits.
+const PR_DIFF_MAX_BYTES: usize = 4 << 20;
+
+/// Fetches and parses a pull request's unified diff via `gh pr diff <url>`.
+/// Works even for cross-repo or merged PRs whose local worktree is gone.
+pub fn pull_request_diff(
+    dir: &Path,
+    url: &str,
+    gh: &OsStr,
+    limit: Duration,
+) -> termada_proto::DiffReply {
+    let dir = if dir.is_dir() {
+        dir.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    };
+    let raw = match run(
+        &dir,
+        gh,
+        &["pr", "diff", url],
+        Instant::now() + limit,
+        limit,
+    ) {
+        Ok(out) => out,
+        Err(why) => {
+            return termada_proto::DiffReply {
+                problem: Some(why),
+                ..Default::default()
+            };
+        }
+    };
+    let bytes = if raw.len() > PR_DIFF_MAX_BYTES {
+        &raw.as_bytes()[..PR_DIFF_MAX_BYTES]
+    } else {
+        raw.as_bytes()
+    };
+    let view = termada_review::diff::parse(bytes);
+    termada_proto::DiffReply {
+        view,
+        ..Default::default()
+    }
+}
+
 /// Merges the pull request at `url` through `gh pr merge`, giving up after
 /// `limit`. Returns a short notice on success or the reason it failed.
 pub fn merge_pull_request(
@@ -1957,5 +2001,34 @@ fi"#
                 "--squash"
             ]
         );
+    }
+
+    #[test]
+    fn pull_request_diff_parses_unified_diff_output() {
+        let s = Setup::new();
+        let script = s.bin.path().join("fake-gh-diff");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncat <<'EOF'\ndiff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,3 @@\n pub fn limit() -> usize {\n-    100\n+    250\n }\nEOF\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perm = std::fs::metadata(&script).unwrap().permissions();
+            perm.set_mode(0o755);
+            std::fs::set_permissions(&script, perm).unwrap();
+        }
+        let reply = pull_request_diff(
+            s.repo.path(),
+            "https://github.com/acme/app/pull/42",
+            script.as_os_str(),
+            LIMIT,
+        );
+        assert!(reply.problem.is_none(), "{:?}", reply.problem);
+        assert_eq!(reply.view.files.len(), 1);
+        assert_eq!(reply.view.files[0].path, PathBuf::from("src/lib.rs"));
+        assert_eq!(reply.view.files[0].added, 1);
+        assert_eq!(reply.view.files[0].removed, 1);
     }
 }
