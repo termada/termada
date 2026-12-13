@@ -279,6 +279,22 @@ pub(super) fn prompt_key(view: &mut ClientView, prompt: Prompt, key: &KeyInput) 
                     Confirmed::Git(pane, action) => {
                         return vec![card::run_git(view, pane, action, None)];
                     }
+                    Confirmed::PrReady { pane, url } => {
+                        if let Some(panel) = view.panel_on(pane)
+                            && let Some(pr_tab) = panel.pr.as_mut()
+                        {
+                            pr_tab.merging = true;
+                        }
+                        return vec![Effect::PrReady { pane, url }];
+                    }
+                    Confirmed::PrDisableAutoMerge { pane, url } => {
+                        if let Some(panel) = view.panel_on(pane)
+                            && let Some(pr_tab) = panel.pr.as_mut()
+                        {
+                            pr_tab.merging = true;
+                        }
+                        return vec![Effect::PrDisableAutoMerge { pane, url }];
+                    }
                     _ => {}
                 }
                 return confirmed(on_yes);
@@ -293,31 +309,90 @@ pub(super) fn prompt_key(view: &mut ClientView, prompt: Prompt, key: &KeyInput) 
             url,
             number,
             title,
+            methods,
+            mut cursor,
+            mut auto,
+            auto_allowed,
+            head_oid,
+            warning,
         } => {
-            let method = match key.code {
-                KeyCode::Char('s' | 'S') | KeyCode::Enter => {
-                    Some(termada_proto::PrMergeMethod::Squash)
-                }
-                KeyCode::Char('m' | 'M') => Some(termada_proto::PrMergeMethod::Merge),
+            let mut confirm = false;
+            match key.code {
                 KeyCode::Esc | KeyCode::Char('n' | 'N') => return Vec::new(),
-                _ => {
-                    view.prompt = Some(Prompt::PrMerge {
-                        pane,
-                        url,
-                        number,
-                        title,
-                    });
-                    return Vec::new();
+                KeyCode::Up | KeyCode::Char('k') => {
+                    cursor = cursor.saturating_sub(1);
                 }
-            };
-            if let Some(method) = method {
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if cursor + 1 < methods.len() {
+                        cursor += 1;
+                    }
+                }
+                KeyCode::Char('a' | 'A') if auto_allowed => {
+                    auto = !auto;
+                }
+                KeyCode::Char('s' | 'S') => {
+                    if let Some(i) = methods
+                        .iter()
+                        .position(|m| *m == termada_proto::PrMergeMethod::Squash)
+                    {
+                        cursor = i;
+                    }
+                }
+                KeyCode::Char('m' | 'M') => {
+                    if let Some(i) = methods
+                        .iter()
+                        .position(|m| *m == termada_proto::PrMergeMethod::Merge)
+                    {
+                        cursor = i;
+                    }
+                }
+                KeyCode::Char('b' | 'B') => {
+                    if let Some(i) = methods
+                        .iter()
+                        .position(|m| *m == termada_proto::PrMergeMethod::Rebase)
+                    {
+                        cursor = i;
+                    }
+                }
+                KeyCode::Char(c @ '1'..='3') => {
+                    let i = usize::from(c as u8 - b'1');
+                    if i < methods.len() {
+                        cursor = i;
+                    }
+                }
+                KeyCode::Enter => {
+                    confirm = true;
+                }
+                _ => {}
+            }
+            if confirm && let Some(&method) = methods.get(cursor) {
+                view.last_pr_merge_method = Some(method);
                 if let Some(panel) = view.panel_on(pane)
                     && let Some(pr_tab) = panel.pr.as_mut()
                 {
                     pr_tab.merging = true;
                 }
-                return vec![Effect::PrMerge { pane, url, method }];
+                return vec![Effect::PrMerge {
+                    pane,
+                    url,
+                    method,
+                    auto,
+                    expected_head_oid: head_oid,
+                }];
             }
+            view.prompt = Some(Prompt::PrMerge {
+                pane,
+                url,
+                number,
+                title,
+                methods,
+                cursor,
+                auto,
+                auto_allowed,
+                head_oid,
+                warning,
+            });
+            return Vec::new();
         }
         Prompt::Text {
             target,
@@ -652,7 +727,9 @@ pub(super) fn confirmed(what: Confirmed) -> Vec<Effect> {
         Confirmed::UndoRestore(turn) => Command::TurnRestoreUndo { turn },
         Confirmed::StopProcess(pane, pid) => Command::ProcessStop { pane, pid },
         // Run with the view, in `prompt_key`.
-        Confirmed::Git(..) => return Vec::new(),
+        Confirmed::Git(..) | Confirmed::PrReady { .. } | Confirmed::PrDisableAutoMerge { .. } => {
+            return Vec::new();
+        }
         Confirmed::ArchiveSession(session) => Command::SessionArchive { session },
         Confirmed::DeleteArchived(session) => Command::SessionDelete { session },
         Confirmed::RemoveStore(name) => return vec![Effect::Storage(StorageJob::Remove(name))],

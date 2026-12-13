@@ -78,7 +78,13 @@ impl App {
                 Effect::BriefingSeen => self.briefing_seen(),
                 Effect::SearchText { query, workspace } => self.search(query, workspace),
                 Effect::NewChat(job) => self.new_chat(job),
-                Effect::PrMerge { pane, url, method } => {
+                Effect::PrMerge {
+                    pane,
+                    url,
+                    method,
+                    auto,
+                    expected_head_oid,
+                } => {
                     if let Some(at) = crate::machines::of_pane(&self.machines, pane) {
                         self.run_job_on(
                             at,
@@ -86,6 +92,32 @@ impl App {
                                 pane,
                                 url: url.clone(),
                                 method,
+                                auto,
+                                expected_head_oid,
+                            },
+                            JobFor::PrMerge { pane, url },
+                        );
+                    }
+                }
+                Effect::PrReady { pane, url } => {
+                    if let Some(at) = crate::machines::of_pane(&self.machines, pane) {
+                        self.run_job_on(
+                            at,
+                            Job::PrReady {
+                                pane,
+                                url: url.clone(),
+                            },
+                            JobFor::PrMerge { pane, url },
+                        );
+                    }
+                }
+                Effect::PrDisableAutoMerge { pane, url } => {
+                    if let Some(at) = crate::machines::of_pane(&self.machines, pane) {
+                        self.run_job_on(
+                            at,
+                            Job::PrDisableAutoMerge {
+                                pane,
+                                url: url.clone(),
                             },
                             JobFor::PrMerge { pane, url },
                         );

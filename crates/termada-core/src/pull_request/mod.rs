@@ -24,7 +24,8 @@ use termada_review::git::GitError;
 /// The fields `gh pr view` is asked for.
 const VIEW_FIELDS: &str = "number,title,url,state,isDraft,baseRefName,headRefName,\
 reviewDecision,statusCheckRollup,reviews,comments,body,author,updatedAt,\
-reviewRequests,labels,additions,deletions,changedFiles";
+reviewRequests,labels,additions,deletions,changedFiles,\
+headRefOid,mergeable,mergeStateStatus,autoMergeRequest";
 
 /// Lighter fields used when refreshing tracked PRs by URL (no comment bodies).
 const TRACK_FIELDS: &str = "number,title,url,state,isDraft,baseRefName,headRefName,\
@@ -48,10 +49,12 @@ const NO_GH: &str = "gh is not installed: install the GitHub CLI to see pull req
 const INLINE_PAGE: usize = 100;
 
 /// GraphQL query for a pull request's inline review threads (including
-/// resolved and outdated status) plus author types on timeline comments and
-/// reviews so bot summaries can be separated from code review feedback.
+/// resolved and outdated status), timeline author types (so bot summaries can
+/// be separated from code review feedback), and the repository's allowed merge
+/// methods / auto-merge setting — all in one round trip.
 const REVIEW_THREADS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { \
 repository(owner: $owner, name: $name) { \
+mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed \
 pullRequest(number: $number) { \
 reviewThreads(last: 100) { \
 pageInfo { hasPreviousPage } \
@@ -153,12 +156,15 @@ pub fn pull_request_diff(
     }
 }
 
-/// Merges the pull request at `url` through `gh pr merge`, giving up after
-/// `limit`. Returns a short notice on success or the reason it failed.
+/// Merges (or arms auto-merge on) the pull request at `url` through
+/// `gh pr merge`, giving up after `limit`. When `expected_head_oid` is given,
+/// passes `--match-head-commit` so a late push cannot be silently merged.
 pub fn merge_pull_request(
     dir: &Path,
     url: &str,
     method: PrMergeMethod,
+    auto: bool,
+    expected_head_oid: Option<&str>,
     gh: &OsStr,
     limit: Duration,
 ) -> Result<String, String> {
@@ -170,18 +176,79 @@ pub fn merge_pull_request(
     let (flag, verb) = match method {
         PrMergeMethod::Squash => ("--squash", "squash-merged"),
         PrMergeMethod::Merge => ("--merge", "merged"),
+        PrMergeMethod::Rebase => ("--rebase", "rebased and merged"),
+    };
+    let mut args = vec!["pr", "merge", url, flag];
+    if auto {
+        args.push("--auto");
+    }
+    if let Some(oid) = expected_head_oid.filter(|s| !s.is_empty()) {
+        args.push("--match-head-commit");
+        args.push(oid);
+    }
+    run(&dir, gh, &args, Instant::now() + limit, limit)?;
+    let num = TrackedPr::from_url(url, 0).map(|t| t.number);
+    Ok(if auto {
+        match num {
+            Some(n) => format!(
+                "enabled auto-merge ({}) on pull request #{n}",
+                method.short()
+            ),
+            None => format!("enabled auto-merge ({}) on pull request", method.short()),
+        }
+    } else {
+        match num {
+            Some(n) => format!("{verb} pull request #{n}"),
+            None => format!("{verb} pull request"),
+        }
+    })
+}
+
+/// Marks the draft pull request at `url` ready for review through `gh pr ready`.
+pub fn mark_pr_ready(dir: &Path, url: &str, gh: &OsStr, limit: Duration) -> Result<String, String> {
+    let dir = if dir.is_dir() {
+        dir.to_path_buf()
+    } else {
+        std::env::temp_dir()
     };
     run(
         &dir,
         gh,
-        &["pr", "merge", url, flag],
+        &["pr", "ready", url],
         Instant::now() + limit,
         limit,
     )?;
     let num = TrackedPr::from_url(url, 0).map(|t| t.number);
     Ok(match num {
-        Some(n) => format!("{verb} pull request #{n}"),
-        None => format!("{verb} pull request"),
+        Some(n) => format!("marked pull request #{n} ready for review"),
+        None => "marked pull request ready for review".to_owned(),
+    })
+}
+
+/// Disables GitHub auto-merge on the pull request at `url` through
+/// `gh pr merge --disable-auto`.
+pub fn disable_pr_auto_merge(
+    dir: &Path,
+    url: &str,
+    gh: &OsStr,
+    limit: Duration,
+) -> Result<String, String> {
+    let dir = if dir.is_dir() {
+        dir.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    };
+    run(
+        &dir,
+        gh,
+        &["pr", "merge", url, "--disable-auto"],
+        Instant::now() + limit,
+        limit,
+    )?;
+    let num = TrackedPr::from_url(url, 0).map(|t| t.number);
+    Ok(match num {
+        Some(n) => format!("disabled auto-merge on pull request #{n}"),
+        None => "disabled auto-merge on pull request".to_owned(),
     })
 }
 
@@ -245,7 +312,7 @@ pub fn refresh_by_url(url: &str, gh: &OsStr, limit: Duration) -> Result<TrackedP
         limit,
     )?;
     let view: View = parse(&raw)?;
-    let pr = assemble(view, GraphqlPr::default());
+    let pr = assemble(view, GraphqlRepo::default());
     Ok(TrackedPr::from_pull_request(&pr, termada_proto::now_ms()))
 }
 
@@ -268,7 +335,7 @@ pub fn inspect_by_url(url: &str, gh: &OsStr, limit: Duration) -> Result<PrInspec
         .filter(|s| !s.is_empty());
     let created_ms = view.created_at.as_deref().map(millis).filter(|&ms| ms > 0);
     let merged_ms = view.merged_at.as_deref().map(millis).filter(|&ms| ms > 0);
-    let pr = assemble(view, GraphqlPr::default());
+    let pr = assemble(view, GraphqlRepo::default());
     Ok(PrInspection {
         pr: TrackedPr::from_pull_request(&pr, termada_proto::now_ms()),
         author,
@@ -526,7 +593,7 @@ pub fn discover_branch_pr(
         Err(why) => return Err(why),
     };
     let view: View = parse(&raw)?;
-    let pr = assemble(view, GraphqlPr::default());
+    let pr = assemble(view, GraphqlRepo::default());
     Ok(Some(TrackedPr::from_pull_request(
         &pr,
         termada_proto::now_ms(),
@@ -669,15 +736,15 @@ fn read_url(
     Ok(assemble(view, gql))
 }
 
-/// Fetches inline review threads (with resolved/outdated state) and timeline
-/// author types (`Bot` vs `User`) for `view`.
+/// Fetches inline review threads (with resolved/outdated state), timeline
+/// author types (`Bot` vs `User`), and repository merge settings for `view`.
 fn read_graphql(
     dir: &Path,
     view: &View,
     gh: &OsStr,
     deadline: Instant,
     limit: Duration,
-) -> Result<GraphqlPr, String> {
+) -> Result<GraphqlRepo, String> {
     let (owner_flag, owner_arg, name_flag, name_arg) = match pr_owner_repo(&view.url) {
         Some((owner, repo)) => ("-f", format!("owner={owner}"), "-f", format!("name={repo}")),
         None => (
@@ -710,7 +777,6 @@ fn read_graphql(
     Ok(parse::<GraphqlThreads>(&threads_raw)?
         .data
         .and_then(|d| d.repository)
-        .and_then(|r| r.pull_request)
         .unwrap_or_default())
 }
 
@@ -872,12 +938,27 @@ struct View {
     #[serde(default)]
     changed_files: u32,
     #[serde(default)]
+    head_ref_oid: Option<String>,
+    #[serde(default)]
+    mergeable: Option<String>,
+    #[serde(default)]
+    merge_state_status: Option<String>,
+    #[serde(default)]
+    auto_merge_request: Option<AutoMergeRequest>,
+    #[serde(default)]
     status_check_rollup: Vec<Rollup>,
     #[serde(default)]
     reviews: Vec<Review>,
     /// The conversation's comments, not on a line.
     #[serde(default)]
     comments: Vec<Talk>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoMergeRequest {
+    #[serde(default)]
+    merge_method: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -977,8 +1058,17 @@ struct GraphqlData {
 }
 
 #[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 struct GraphqlRepo {
-    #[serde(rename = "pullRequest", default)]
+    #[serde(default)]
+    merge_commit_allowed: Option<bool>,
+    #[serde(default)]
+    squash_merge_allowed: Option<bool>,
+    #[serde(default)]
+    rebase_merge_allowed: Option<bool>,
+    #[serde(default)]
+    auto_merge_allowed: Option<bool>,
+    #[serde(default)]
     pull_request: Option<GraphqlPr>,
 }
 
@@ -1102,7 +1192,19 @@ struct ThreadComment {
 }
 
 /// The reply's pull request from the two answers.
-fn assemble(view: View, gql: GraphqlPr) -> PullRequest {
+fn assemble(view: View, repo: GraphqlRepo) -> PullRequest {
+    let mut allowed_merge_methods = Vec::new();
+    if repo.squash_merge_allowed == Some(true) {
+        allowed_merge_methods.push(PrMergeMethod::Squash);
+    }
+    if repo.merge_commit_allowed == Some(true) {
+        allowed_merge_methods.push(PrMergeMethod::Merge);
+    }
+    if repo.rebase_merge_allowed == Some(true) {
+        allowed_merge_methods.push(PrMergeMethod::Rebase);
+    }
+    let auto_merge_allowed = repo.auto_merge_allowed == Some(true);
+    let gql = repo.pull_request.unwrap_or_default();
     let threads = gql.review_threads;
     let bot_logins: std::collections::HashSet<String> = gql
         .comments
@@ -1218,6 +1320,13 @@ fn assemble(view: View, gql: GraphqlPr) -> PullRequest {
         });
     let mut comments: Vec<PrComment> = reviews.chain(talk).chain(inline).collect();
     comments.sort_by_key(|c| c.at_ms);
+    let head_oid = view.head_ref_oid.filter(|s| !s.is_empty());
+    let mergeable = view.mergeable.filter(|s| !s.is_empty());
+    let merge_state = view.merge_state_status.filter(|s| !s.is_empty());
+    let auto_merge = view
+        .auto_merge_request
+        .and_then(|r| r.merge_method)
+        .and_then(|m| PrMergeMethod::from_github(&m));
     PullRequest {
         number: view.number,
         title: view.title,
@@ -1238,6 +1347,12 @@ fn assemble(view: View, gql: GraphqlPr) -> PullRequest {
         additions: view.additions,
         deletions: view.deletions,
         changed_files: view.changed_files,
+        head_oid,
+        mergeable,
+        merge_state,
+        auto_merge,
+        allowed_merge_methods,
+        auto_merge_allowed,
     }
 }
 
@@ -1945,6 +2060,10 @@ fi"#
             "additions": 120,
             "deletions": 14,
             "changedFiles": 5,
+            "headRefOid": "abc123def456",
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN",
+            "autoMergeRequest": {"mergeMethod": "SQUASH"},
             "reviewDecision": "APPROVED",
             "statusCheckRollup": [],
             "reviews": [
@@ -1952,7 +2071,7 @@ fi"#
             ],
             "comments": []
         }"###;
-        let graphql = r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasPreviousPage":false},"nodes":[]},"comments":{"nodes":[]},"reviews":{"nodes":[]}}}}}"#;
+        let graphql = r#"{"data":{"repository":{"mergeCommitAllowed":false,"squashMergeAllowed":true,"rebaseMergeAllowed":true,"autoMergeAllowed":true,"pullRequest":{"reviewThreads":{"pageInfo":{"hasPreviousPage":false},"nodes":[]},"comments":{"nodes":[]},"reviews":{"nodes":[]}}}}}"#;
         let pr = pr(s.run(&s.gh(view, graphql), LIMIT));
         assert_eq!(pr.body, "## Summary\n\nPreview PRs inline.");
         assert_eq!(pr.author.as_deref(), Some("alice"));
@@ -1962,10 +2081,19 @@ fi"#
         assert_eq!(pr.additions, 120);
         assert_eq!(pr.deletions, 14);
         assert_eq!(pr.changed_files, 5);
+        assert_eq!(pr.head_oid.as_deref(), Some("abc123def456"));
+        assert_eq!(pr.mergeable.as_deref(), Some("MERGEABLE"));
+        assert_eq!(pr.merge_state.as_deref(), Some("CLEAN"));
+        assert_eq!(pr.auto_merge, Some(PrMergeMethod::Squash));
+        assert_eq!(
+            pr.allowed_merge_methods,
+            vec![PrMergeMethod::Squash, PrMergeMethod::Rebase]
+        );
+        assert!(pr.auto_merge_allowed);
     }
 
     #[test]
-    fn merge_pull_request_invokes_gh_with_selected_method() {
+    fn merge_and_lifecycle_actions_invoke_gh_with_expected_flags() {
         let s = Setup::new();
         let script = s.bin.path().join("fake-gh");
         let log = s.bin.path().join("args.txt");
@@ -1985,6 +2113,8 @@ fi"#
             s.repo.path(),
             "https://github.com/acme/app/pull/42",
             PrMergeMethod::Squash,
+            false,
+            Some("deadbeef"),
             script.as_os_str(),
             LIMIT,
         )
@@ -1998,7 +2128,68 @@ fi"#
                 "pr",
                 "merge",
                 "https://github.com/acme/app/pull/42",
-                "--squash"
+                "--squash",
+                "--match-head-commit",
+                "deadbeef",
+            ]
+        );
+
+        let notice = merge_pull_request(
+            s.repo.path(),
+            "https://github.com/acme/app/pull/42",
+            PrMergeMethod::Rebase,
+            true,
+            Some("deadbeef"),
+            script.as_os_str(),
+            LIMIT,
+        )
+        .unwrap();
+        assert_eq!(notice, "enabled auto-merge (rebase) on pull request #42");
+        let recorded = std::fs::read_to_string(&log).unwrap();
+        let args: Vec<&str> = recorded.lines().collect();
+        assert_eq!(
+            args,
+            vec![
+                "pr",
+                "merge",
+                "https://github.com/acme/app/pull/42",
+                "--rebase",
+                "--auto",
+                "--match-head-commit",
+                "deadbeef",
+            ]
+        );
+
+        let notice = mark_pr_ready(
+            s.repo.path(),
+            "https://github.com/acme/app/pull/42",
+            script.as_os_str(),
+            LIMIT,
+        )
+        .unwrap();
+        assert_eq!(notice, "marked pull request #42 ready for review");
+        let recorded = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            recorded.lines().collect::<Vec<_>>(),
+            vec!["pr", "ready", "https://github.com/acme/app/pull/42"]
+        );
+
+        let notice = disable_pr_auto_merge(
+            s.repo.path(),
+            "https://github.com/acme/app/pull/42",
+            script.as_os_str(),
+            LIMIT,
+        )
+        .unwrap();
+        assert_eq!(notice, "disabled auto-merge on pull request #42");
+        let recorded = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            recorded.lines().collect::<Vec<_>>(),
+            vec![
+                "pr",
+                "merge",
+                "https://github.com/acme/app/pull/42",
+                "--disable-auto",
             ]
         );
     }

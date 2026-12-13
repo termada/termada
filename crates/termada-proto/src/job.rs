@@ -185,8 +185,31 @@ pub enum Job {
         pane: PaneId,
         /// The pull request's canonical URL.
         url: String,
-        /// Whether to squash or create a merge commit.
+        /// Whether to squash, create a merge commit, or rebase.
         method: crate::PrMergeMethod,
+        /// Enable GitHub auto-merge (`--auto`) instead of merging immediately.
+        #[serde(default)]
+        auto: bool,
+        /// Expected head commit SHA (`--match-head-commit`), rejecting the
+        /// merge if new commits landed after the preview loaded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_head_oid: Option<String>,
+    },
+    /// Mark a draft pull request ready for review (`gh pr ready`) on the
+    /// pane's machine; answered by `JobDone::Notice`.
+    PrReady {
+        /// The pane associated with the pull request.
+        pane: PaneId,
+        /// The pull request's canonical URL.
+        url: String,
+    },
+    /// Disable GitHub auto-merge (`gh pr merge --disable-auto`) on the
+    /// pane's machine; answered by `JobDone::Notice`.
+    PrDisableAutoMerge {
+        /// The pane associated with the pull request.
+        pane: PaneId,
+        /// The pull request's canonical URL.
+        url: String,
     },
 }
 

@@ -14,8 +14,11 @@ use termada_proto::{
 use super::panel::WHEEL;
 use super::{After, Effect, QueryFor};
 use crate::draw::panel::pr::{self as pr_draw, PrHit, PrScrollTarget, current_reply, same_pr_url};
-use crate::panel::{FeedbackItem, FeedbackKind, PanelTab, PrCodeRow, PrSubTab, PrTab};
-use crate::view::{ClientView, Prompt};
+use crate::panel::{
+    FeedbackItem, FeedbackKind, PanelTab, PrCodeRow, PrPrimaryControl, PrSubTab, PrTab,
+    allowed_methods, initial_method_index, merge_warning, primary_control,
+};
+use crate::view::{ClientView, Confirmed, Prompt};
 
 /// Returns all known PRs for `pane` as `(canonical_url, number, repo)`,
 /// open PRs first, deduplicated by URL.
@@ -236,8 +239,9 @@ fn fetch_diff(view: &mut ClientView, pane: PaneId, url: String) -> Vec<Effect> {
     )]
 }
 
-/// Handles completion of `Job::PrMerge`: clears the merging indicator,
-/// displays the result, and refreshes the PR state immediately.
+/// Handles completion of a PR lifecycle job (`PrMerge`, `PrReady`,
+/// `PrDisableAutoMerge`): clears the busy indicator, displays the result,
+/// and refreshes the PR state immediately.
 pub fn on_merge_done(
     view: &mut ClientView,
     pane: PaneId,
@@ -246,7 +250,7 @@ pub fn on_merge_done(
 ) -> Vec<Effect> {
     if let Some(panel) = view.panel_on(pane)
         && let Some(pr_tab) = panel.pr.as_mut()
-        && same_pr_url(&pr_tab.url, &url)
+        && (pr_tab.url.is_empty() || same_pr_url(&pr_tab.url, &url))
     {
         pr_tab.merging = false;
     }
@@ -673,23 +677,64 @@ fn ask_merge(view: &mut ClientView, pane: PaneId) {
     if pr_tab.merging {
         return;
     }
-    let Some(pr) = current_reply(view, panel).and_then(|r| r.pr.as_ref()) else {
+    let Some(pr) = current_reply(view, panel).and_then(|r| r.pr.clone()) else {
         return;
     };
-    if pr.state != "OPEN" {
-        view.message = Some(format!(
-            "pull request #{} is already {}",
-            pr.number,
-            pr.state.to_lowercase()
-        ));
-        return;
+    match primary_control(&pr) {
+        PrPrimaryControl::Merged | PrPrimaryControl::Closed => {
+            view.message = Some(format!(
+                "pull request #{} is already {}",
+                pr.number,
+                pr.state.to_lowercase()
+            ));
+        }
+        PrPrimaryControl::Conflicts => {
+            view.message = Some(format!(
+                "pull request #{} has merge conflicts; resolve them before merging",
+                pr.number
+            ));
+        }
+        PrPrimaryControl::Ready => {
+            view.prompt = Some(Prompt::Confirm {
+                question: format!(
+                    "Mark pull request #{} ready for review?\n{}",
+                    pr.number, pr.title
+                ),
+                on_yes: Confirmed::PrReady { pane, url: pr.url },
+            });
+        }
+        PrPrimaryControl::AutoMergeArmed(method) => {
+            view.prompt = Some(Prompt::Confirm {
+                question: format!(
+                    "Disable auto-merge ({}) on pull request #{}?\n{}",
+                    method.short(),
+                    pr.number,
+                    pr.title
+                ),
+                on_yes: Confirmed::PrDisableAutoMerge { pane, url: pr.url },
+            });
+        }
+        ctrl @ (PrPrimaryControl::Merge
+        | PrPrimaryControl::EnableAutoMerge
+        | PrPrimaryControl::BlockedMerge) => {
+            let methods = allowed_methods(&pr);
+            let cursor = initial_method_index(&methods, view.last_pr_merge_method);
+            let auto = ctrl == PrPrimaryControl::EnableAutoMerge;
+            let warning = merge_warning(&pr);
+            view.prompt = Some(Prompt::PrMerge {
+                pane,
+                url: pr.url,
+                number: pr.number,
+                title: pr.title,
+                methods,
+                cursor,
+                auto,
+                auto_allowed: pr.auto_merge_allowed,
+                head_oid: pr.head_oid,
+                warning,
+            });
+        }
     }
-    view.prompt = Some(Prompt::PrMerge {
-        pane,
-        url: pr.url.clone(),
-        number: pr.number,
-        title: pr.title.clone(),
-    });
 }
 
 fn open_browser(view: &ClientView) -> Option<Effect> {

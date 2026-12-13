@@ -154,23 +154,68 @@ pub fn layout(view: &ClientView, screen: Rect) -> Option<PromptBox> {
                 .collect();
             (title, width, body, labels, "y · n")
         }
-        Prompt::PrMerge { number, title, .. } => {
-            let heading = format!("Merge pull request #{number}");
-            let msg = format!("{title}\nChoose how to merge on GitHub:");
-            let width = (layout::cols(&heading) + 4)
+        Prompt::PrMerge {
+            number,
+            title,
+            methods,
+            cursor,
+            auto,
+            auto_allowed,
+            warning,
+            ..
+        } => {
+            let heading = if *auto {
+                format!("Auto-merge pull request #{number}")
+            } else {
+                format!("Merge pull request #{number}")
+            };
+            let mut wanted = (layout::cols(&heading) + 4)
                 .max(layout::cols(title) + 4)
-                .max(WIDTHS.0)
-                .min(room);
-            let body = wrap_paragraphs(&msg, usize::from(width.saturating_sub(4)))
+                .max(WIDTHS.0);
+            if let Some(warn) = warning {
+                wanted = wanted.max(layout::cols(warn) + 4);
+            }
+            for (i, m) in methods.iter().enumerate() {
+                let row = format!("{}. {}", i + 1, m.label());
+                wanted = wanted.max(layout::cols(&row) + 6);
+            }
+            let width = wanted.min(room);
+            let inner_cols = usize::from(width.saturating_sub(4));
+            let mut body: Vec<BodyRow> = wrap_paragraphs(title, inner_cols)
                 .into_iter()
                 .map(|l| BodyRow::Plain(Line::raw(l)))
                 .collect();
+            if let Some(warn) = warning {
+                body.extend(
+                    wrap_paragraphs(warn, inner_cols)
+                        .into_iter()
+                        .map(BodyRow::Dim),
+                );
+            }
+            for (i, m) in methods.iter().enumerate() {
+                let key_hint = match m {
+                    termada_proto::PrMergeMethod::Squash => "s",
+                    termada_proto::PrMergeMethod::Merge => "m",
+                    termada_proto::PrMergeMethod::Rebase => "b",
+                };
+                body.push(BodyRow::Choice {
+                    index: i,
+                    label: format!("{}. {} ({key_hint})", i + 1, m.label()),
+                    selected: i == *cursor,
+                });
+            }
+            let yes_label = if *auto { "auto-merge" } else { "merge" };
+            let hint = if *auto_allowed {
+                "↑↓ · enter confirm · a auto-merge · esc cancel"
+            } else {
+                "↑↓ · enter confirm · esc cancel"
+            };
             (
                 heading,
                 width,
                 body,
-                ("squash (s)".into(), "merge (m)".into()),
-                "s squash · m merge · esc cancel",
+                (yes_label.into(), "cancel".into()),
+                hint,
             )
         }
         Prompt::Script {

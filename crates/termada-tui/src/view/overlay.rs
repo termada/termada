@@ -46,7 +46,7 @@ pub enum Prompt {
         /// What happens on yes.
         on_yes: Confirmed,
     },
-    /// Confirmation before merging a pull request on GitHub (`s` squash, `m` merge).
+    /// Chooser before merging (or enabling auto-merge on) a pull request on GitHub.
     PrMerge {
         /// The pane associated with the pull request.
         pane: PaneId,
@@ -56,6 +56,18 @@ pub enum Prompt {
         number: u64,
         /// Pull request title.
         title: String,
+        /// Repository-allowed merge methods in display order.
+        methods: Vec<termada_proto::PrMergeMethod>,
+        /// Highlighted index in `methods`.
+        cursor: usize,
+        /// True when enabling GitHub auto-merge instead of merging immediately.
+        auto: bool,
+        /// True when the repository permits toggling auto-merge.
+        auto_allowed: bool,
+        /// Expected head commit SHA (`--match-head-commit`), when known.
+        head_oid: Option<String>,
+        /// Optional warning when checks/reviews/rules are not clean.
+        warning: Option<String>,
     },
     /// A scriptable native UI prompt (`termada prompt`).
     Script {
@@ -173,6 +185,20 @@ pub enum Confirmed {
     /// Get these agents, which save no transcript, to save their
     /// conversations.
     SaveNotSaving(Vec<PaneId>),
+    /// Mark a draft pull request ready for review on GitHub.
+    PrReady {
+        /// The pane associated with the pull request.
+        pane: PaneId,
+        /// Canonical PR URL.
+        url: String,
+    },
+    /// Disable GitHub auto-merge on a pull request.
+    PrDisableAutoMerge {
+        /// The pane associated with the pull request.
+        pane: PaneId,
+        /// Canonical PR URL.
+        url: String,
+    },
 }
 
 /// An overlay drawn over the panes.

@@ -99,6 +99,15 @@ fn pr() -> PullRequest {
         additions: 18,
         deletions: 4,
         changed_files: 2,
+        head_oid: Some("abc123def".into()),
+        mergeable: Some("MERGEABLE".into()),
+        merge_state: Some("BLOCKED".into()),
+        auto_merge: None,
+        allowed_merge_methods: vec![
+            termada_proto::PrMergeMethod::Squash,
+            termada_proto::PrMergeMethod::Merge,
+        ],
+        auto_merge_allowed: false,
     }
 }
 
@@ -312,20 +321,86 @@ fn enter_on_the_pull_request_opens_pr_preview_and_merge_prompt() {
         assert!(screen.contains(want), "missing {want:?}\n{screen}");
     }
 
-    // Pressing `m` opens the merge confirmation prompt; `s` emits squash merge.
+    // Pressing `m` opens the merge chooser; `s` selects Squash, `Enter` confirms
+    // with the expected head commit SHA, and completion clears `merging`.
     press(&mut view, KeyCode::Char('m'));
     assert!(matches!(
         view.prompt,
         Some(termada_tui::view::Prompt::PrMerge { number: 12, .. })
     ));
-    let merged = press(&mut view, KeyCode::Char('s'));
+    let selected = press(&mut view, KeyCode::Char('s'));
+    assert!(selected.is_empty(), "selecting a method must not merge yet");
+    let merged = press(&mut view, KeyCode::Enter);
     assert_eq!(
         merged,
         vec![Effect::PrMerge {
             pane: pane(&view),
             url: "https://example.com/pull/12".into(),
             method: termada_proto::PrMergeMethod::Squash,
+            auto: false,
+            expected_head_oid: Some("abc123def".into()),
         }]
+    );
+    assert!(view.panel().unwrap().pr.as_ref().unwrap().merging);
+    let p = pane(&view);
+    let _ = termada_tui::control::pr_merge_done(
+        &mut view,
+        p,
+        "https://example.com/pull/12".into(),
+        Ok("squash-merged pull request #12".into()),
+    );
+    assert!(!view.panel().unwrap().pr.as_ref().unwrap().merging);
+}
+
+#[test]
+fn draft_and_conflicting_prs_show_state_appropriate_actions() {
+    let mut view = view_at(200);
+    let mut draft_pr = pr();
+    draft_pr.draft = true;
+    card_with(&mut view, draft_pr);
+    choose(&mut view, &Act::PreviewPr(None));
+    press(&mut view, KeyCode::Enter);
+
+    let screen = render(&view, 200, 40);
+    assert!(
+        screen.contains("Ready"),
+        "draft PR should offer Ready\n{screen}"
+    );
+    assert!(
+        screen.contains("Draft"),
+        "draft PR should show Draft pill\n{screen}"
+    );
+
+    // Pressing `m` on a draft PR asks to mark ready for review, not merge.
+    press(&mut view, KeyCode::Char('m'));
+    let effects = press(&mut view, KeyCode::Char('y'));
+    assert_eq!(
+        effects,
+        vec![Effect::PrReady {
+            pane: pane(&view),
+            url: "https://example.com/pull/12".into(),
+        }]
+    );
+
+    // A conflicting PR shows Conflicts and refuses to open the merge chooser.
+    let mut view2 = view_at(200);
+    let mut conflict_pr = pr();
+    conflict_pr.mergeable = Some("CONFLICTING".into());
+    card_with(&mut view2, conflict_pr);
+    choose(&mut view2, &Act::PreviewPr(None));
+    press(&mut view2, KeyCode::Enter);
+    let screen2 = render(&view2, 200, 40);
+    assert!(
+        screen2.contains("Conflicts"),
+        "conflicting PR should show Conflicts\n{screen2}"
+    );
+    press(&mut view2, KeyCode::Char('m'));
+    assert!(view2.prompt.is_none());
+    assert!(
+        view2
+            .message
+            .as_deref()
+            .is_some_and(|m| m.contains("merge conflicts"))
     );
 }
 

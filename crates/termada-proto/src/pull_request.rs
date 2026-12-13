@@ -38,6 +38,41 @@ pub enum PrMergeMethod {
     Squash,
     /// Create a merge commit.
     Merge,
+    /// Rebase and merge commits onto the base branch.
+    Rebase,
+}
+
+impl PrMergeMethod {
+    /// All merge methods in default display order.
+    pub const ALL: [Self; 3] = [Self::Squash, Self::Merge, Self::Rebase];
+
+    /// Display label for menus and prompts.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Squash => "Squash and merge",
+            Self::Merge => "Merge commit",
+            Self::Rebase => "Rebase and merge",
+        }
+    }
+
+    /// Short lowercase name for status notices.
+    pub fn short(self) -> &'static str {
+        match self {
+            Self::Squash => "squash",
+            Self::Merge => "merge",
+            Self::Rebase => "rebase",
+        }
+    }
+
+    /// Parses a GitHub GraphQL/CLI `MergeMethod` string (`SQUASH`, `MERGE`, `REBASE`).
+    pub fn from_github(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_uppercase().as_str() {
+            "SQUASH" => Some(Self::Squash),
+            "MERGE" => Some(Self::Merge),
+            "REBASE" => Some(Self::Rebase),
+            _ => None,
+        }
+    }
 }
 
 /// A pull request.
@@ -89,6 +124,26 @@ pub struct PullRequest {
     /// Files changed by the pull request.
     #[serde(default)]
     pub changed_files: u32,
+    /// Head commit SHA (`headRefOid`) when fetched, used to guard merges
+    /// against late pushes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_oid: Option<String>,
+    /// GitHub mergeability (`MERGEABLE`, `CONFLICTING`, `UNKNOWN`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mergeable: Option<String>,
+    /// GitHub merge state (`CLEAN`, `BLOCKED`, `BEHIND`, `DIRTY`, `DRAFT`,
+    /// `UNSTABLE`, `HAS_HOOKS`, `UNKNOWN`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_state: Option<String>,
+    /// Armed auto-merge method, when GitHub auto-merge is enabled on this PR.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_merge: Option<PrMergeMethod>,
+    /// Merge methods permitted by the repository; empty when unknown.
+    #[serde(default)]
+    pub allowed_merge_methods: Vec<PrMergeMethod>,
+    /// True when the repository permits GitHub auto-merge.
+    #[serde(default)]
+    pub auto_merge_allowed: bool,
 }
 
 /// One check on a pull request.

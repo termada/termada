@@ -377,14 +377,32 @@ pub enum Effect {
     /// Ask the focused machine for the plugins on GitHub, for the Plugins
     /// page's Browse.
     BrowsePlugins,
-    /// Merge a pull request on `pane`'s machine via `gh pr merge`.
+    /// Merge (or arm auto-merge on) a pull request on `pane`'s machine via `gh pr merge`.
     PrMerge {
         /// The pane associated with the pull request.
         pane: PaneId,
         /// Canonical PR URL.
         url: String,
-        /// Merge method (`Squash` or `Merge`).
+        /// Merge method (`Squash`, `Merge`, or `Rebase`).
         method: termada_proto::PrMergeMethod,
+        /// Enable GitHub auto-merge (`--auto`) instead of merging immediately.
+        auto: bool,
+        /// Expected head commit SHA (`--match-head-commit`), when known.
+        expected_head_oid: Option<String>,
+    },
+    /// Mark a draft pull request ready for review (`gh pr ready`).
+    PrReady {
+        /// The pane associated with the pull request.
+        pane: PaneId,
+        /// Canonical PR URL.
+        url: String,
+    },
+    /// Disable GitHub auto-merge on a pull request (`gh pr merge --disable-auto`).
+    PrDisableAutoMerge {
+        /// The pane associated with the pull request.
+        pane: PaneId,
+        /// Canonical PR URL.
+        url: String,
     },
 }
 

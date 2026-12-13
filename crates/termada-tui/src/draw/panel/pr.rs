@@ -15,7 +15,9 @@ use super::pr_format::{
 use super::{centred, centred_lines, dim, fill, put, truncate};
 use crate::layout::{self, WidthClass};
 use crate::navigator::age;
-use crate::panel::{FeedbackItem, FeedbackKind, Panel, PrSubTab, PrTab};
+use crate::panel::{
+    FeedbackItem, FeedbackKind, Panel, PrPrimaryControl, PrSubTab, PrTab, primary_control,
+};
 use crate::theme::Palette;
 use crate::view::ClientView;
 
@@ -204,7 +206,7 @@ fn compute_layout(
         ..PrLayout::default()
     };
 
-    // Row 0 hitboxes: ` owner/repo #N ↗ ` + optional `◀ 1/3 ▶` + right buttons `[ Merge ]` `[ ↻ ]`
+    // Row 0 hitboxes: ` owner/repo #N ↗ ` + optional `◀ 1/3 ▶` + primary action/badge + `[ ↻ ]`
     let repo_label = if !pr_tab.repo.is_empty() {
         format!(" {} #{} ↗", pr_tab.repo, pr_tab.number)
     } else if pr_tab.number > 0 {
@@ -213,13 +215,10 @@ fn compute_layout(
         " Pull request ↗".to_owned()
     };
     let refresh_w = 5u16; // " [↻] "
-    let can_merge = pr.is_some_and(|p| p.state == "OPEN") && !pr_tab.merging;
-    let merge_label = " Merge ";
-    let merge_w = if can_merge {
-        layout::cells(merge_label.width())
-    } else {
-        0
-    };
+    let action_btn = pr
+        .filter(|_| !pr_tab.merging)
+        .and_then(|p| primary_action_label(primary_control(p)));
+    let merge_w = action_btn.map_or(0, |lbl| layout::cells(lbl.width()));
     let mut right_x = r0.right();
     if r0.width >= refresh_w + 6 {
         right_x = right_x.saturating_sub(refresh_w);
@@ -230,7 +229,7 @@ fn compute_layout(
             height: 1,
         });
     }
-    if can_merge && right_x.saturating_sub(r0.x) > merge_w + 10 {
+    if merge_w > 0 && right_x.saturating_sub(r0.x) > merge_w + 10 {
         right_x = right_x.saturating_sub(merge_w + 1);
         l.merge = Some(Rect {
             x: right_x,
@@ -671,15 +670,27 @@ fn draw_header(
         let text = format!("◀ {idx}/{total} ▶");
         put(buf, r0, prev.x.saturating_sub(r0.x), &text, dim());
     }
-    if let Some(merge_rect) = l.merge {
-        let style = Style::new()
-            .fg(p.green)
-            .bg(p.surface0)
-            .add_modifier(Modifier::BOLD);
-        fill(buf, merge_rect, " ", style);
-        put(buf, merge_rect, 0, " Merge ", style);
+    if let Some(merge_rect) = l.merge
+        && let Some(pr) = pr
+    {
+        let ctrl = primary_control(pr);
+        if let Some(label) = primary_action_label(ctrl) {
+            let fg = match ctrl {
+                PrPrimaryControl::Merge => p.green,
+                PrPrimaryControl::Ready => p.accent,
+                PrPrimaryControl::EnableAutoMerge | PrPrimaryControl::AutoMergeArmed(_) => p.blue,
+                PrPrimaryControl::BlockedMerge => p.yellow,
+                _ => p.text,
+            };
+            let style = Style::new()
+                .fg(fg)
+                .bg(p.surface0)
+                .add_modifier(Modifier::BOLD);
+            fill(buf, merge_rect, " ", style);
+            put(buf, merge_rect, 0, label, style);
+        }
     } else if pr_tab.merging {
-        let label = " Merging… ";
+        let label = " Working… ";
         let x = l
             .refresh
             .map_or(r0.right(), |r| r.x)
@@ -693,26 +704,27 @@ fn draw_header(
                 Style::new().fg(p.yellow).add_modifier(Modifier::BOLD),
             );
         }
-    } else if let Some(pr) = pr
-        && pr.state != "OPEN"
-    {
-        let (label, colour) = if pr.state == "MERGED" {
-            (" Merged ", p.mauve)
-        } else {
-            (" Closed ", p.overlay0)
+    } else if let Some(pr) = pr {
+        let badge = match primary_control(pr) {
+            PrPrimaryControl::Merged => Some((" Merged ", p.mauve)),
+            PrPrimaryControl::Closed => Some((" Closed ", p.overlay0)),
+            PrPrimaryControl::Conflicts => Some((" Conflicts ", p.red)),
+            _ => None,
         };
-        let x = l
-            .refresh
-            .map_or(r0.right(), |r| r.x)
-            .saturating_sub(layout::cells(label.width()) + 1);
-        if x > r0.x + 8 {
-            put(
-                buf,
-                r0,
-                x - r0.x,
-                label,
-                Style::new().fg(colour).add_modifier(Modifier::BOLD),
-            );
+        if let Some((label, colour)) = badge {
+            let x = l
+                .refresh
+                .map_or(r0.right(), |r| r.x)
+                .saturating_sub(layout::cells(label.width()) + 1);
+            if x > r0.x + 8 {
+                put(
+                    buf,
+                    r0,
+                    x - r0.x,
+                    label,
+                    Style::new().fg(colour).add_modifier(Modifier::BOLD),
+                );
+            }
         }
     }
     if let Some(ref_rect) = l.refresh {
@@ -798,7 +810,24 @@ fn draw_header(
             let cw = layout::cells(ci_text.width());
             if x + 3 + cw <= max_x {
                 x = put(buf, r2, x, " · ", dim());
-                put(buf, r2, x, &ci_text, Style::new().fg(ci_colour));
+                x = put(buf, r2, x, &ci_text, Style::new().fg(ci_colour));
+            }
+        }
+        // Draft / review decision status pill when space permits.
+        let status_pill = if pr.draft {
+            Some(("Draft", p.yellow))
+        } else {
+            match pr.review.as_deref() {
+                Some("APPROVED") => Some(("✓ Approved", p.green)),
+                Some("CHANGES_REQUESTED") => Some(("✗ Changes req", p.red)),
+                _ => None,
+            }
+        };
+        if let Some((st_text, st_colour)) = status_pill {
+            let sw = layout::cells(st_text.width());
+            if x + 3 + sw <= max_x {
+                x = put(buf, r2, x, " · ", dim());
+                put(buf, r2, x, st_text, Style::new().fg(st_colour));
             }
         }
     }
@@ -825,6 +854,17 @@ fn draw_header(
         };
         fill(buf, *rect, " ", style);
         put(buf, *rect, 0, &label, style);
+    }
+}
+
+fn primary_action_label(ctrl: PrPrimaryControl) -> Option<&'static str> {
+    match ctrl {
+        PrPrimaryControl::Merge => Some(" Merge "),
+        PrPrimaryControl::BlockedMerge => Some(" Merge ! "),
+        PrPrimaryControl::Ready => Some(" Ready "),
+        PrPrimaryControl::EnableAutoMerge => Some(" Auto-merge "),
+        PrPrimaryControl::AutoMergeArmed(_) => Some(" Auto-merge ✓ "),
+        PrPrimaryControl::Merged | PrPrimaryControl::Closed | PrPrimaryControl::Conflicts => None,
     }
 }
 
@@ -1118,7 +1158,8 @@ fn draw_checks(buf: &mut Buffer, area: Rect, pr: &PullRequest, p: &Palette) {
     let max_w = usize::from(area.width.saturating_sub(2));
     let mut row = 0u16;
     let mut x = 1u16;
-    for check in &pr.checks {
+    let total = pr.checks.len();
+    for (idx, check) in pr.checks.iter().enumerate() {
         let (icon, colour) = match check.state {
             PrCheckState::Passed => ("✓", p.green),
             PrCheckState::Failed => ("✗", p.red),
@@ -1128,11 +1169,28 @@ fn draw_checks(buf: &mut Buffer, area: Rect, pr: &PullRequest, p: &Palette) {
         let piece = format!("{icon} {}", check.name);
         let pw = layout::cells(piece.width());
         let sep = if x > 1 { 2 } else { 0 };
-        if usize::from(x + sep + pw) > max_w + 1 && x > 1 {
-            row += 1;
-            if row >= area.height {
+        let on_last_row = row + 1 >= area.height;
+        let remaining_after = total.saturating_sub(idx + 1);
+        let more_reserve = if on_last_row && remaining_after > 0 {
+            layout::cells(format!("  +{remaining_after} more").width())
+        } else {
+            0
+        };
+        if usize::from(x + sep + pw + more_reserve) > max_w + 1 && x > 1 {
+            if on_last_row {
+                let remaining = total.saturating_sub(idx);
+                let more = format!("+{remaining} more");
+                let line_rect = Rect {
+                    x: area.x,
+                    y: area.y + row,
+                    width: area.width,
+                    height: 1,
+                };
+                let room = usize::from(area.width.saturating_sub(x + sep + 1));
+                put(buf, line_rect, x + sep, &truncate(&more, room), dim());
                 break;
             }
+            row += 1;
             x = 1;
         } else {
             x += sep;
@@ -1143,7 +1201,7 @@ fn draw_checks(buf: &mut Buffer, area: Rect, pr: &PullRequest, p: &Palette) {
             width: area.width,
             height: 1,
         };
-        let room = usize::from(area.width.saturating_sub(x + 1));
+        let room = usize::from(area.width.saturating_sub(x + 1 + more_reserve));
         x = put(
             buf,
             line_rect,

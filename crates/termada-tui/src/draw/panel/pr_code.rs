@@ -4,7 +4,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use termada_proto::{DiffFile, DiffLine, DiffReply, FileStatus, LineKind};
+use termada_proto::{DiffFile, DiffLine, DiffReply, FileStatus, LineKind, ToneSpan};
 use unicode_width::UnicodeWidthStr;
 
 use super::{centred, centred_lines, dim, fill, put, truncate};
@@ -296,7 +296,8 @@ fn draw_diff_body(
             }
             PrCodeRow::Line { file, hunk, line } => {
                 let dl = &reply.view.files[file].hunks[hunk].lines[line];
-                draw_diff_line(buf, rect, dl, num_w, tints, p, selected);
+                let tones = code.line_tones(file, hunk, line);
+                draw_diff_line(buf, rect, dl, tones, num_w, tints, p, selected);
             }
         }
     }
@@ -306,6 +307,7 @@ fn draw_diff_line(
     buf: &mut Buffer,
     rect: Rect,
     line: &DiffLine,
+    tones: &[ToneSpan],
     num_w: u16,
     tints: DiffTints,
     p: &Palette,
@@ -316,14 +318,18 @@ fn draw_diff_line(
         LineKind::Removed => Some(tints.removed),
         LineKind::Context => None,
     };
-    let base = match row_bg {
+    let word_bg = match line.kind {
+        LineKind::Added => Some(tints.added_words),
+        LineKind::Removed => Some(tints.removed_words),
+        LineKind::Context => None,
+    };
+    let mut base = match row_bg {
         Some(bg) => {
             fill(buf, rect, " ", Style::new().bg(bg));
             Style::new().bg(bg)
         }
         None => Style::default(),
     };
-    let mut base = base;
     if selected {
         base = base.add_modifier(Modifier::UNDERLINED);
     }
@@ -347,9 +353,30 @@ fn draw_diff_line(
         x += 1;
     }
     x = put(buf, rect, x, sign, base.fg(fg));
-    let room = usize::from(rect.width.saturating_sub(x + 1));
-    let text = line.text.strip_suffix('\r').unwrap_or(&line.text);
-    put(buf, rect, x, &truncate(text, room), base.fg(fg));
+    let max_x = rect.right().saturating_sub(1);
+    let text_base = if tones.is_empty() {
+        base.fg(fg)
+    } else {
+        base.fg(p.text)
+    };
+    let changed = word_bg.map_or(Style::new(), |bg| Style::new().bg(bg));
+    let mut col = rect.x.saturating_add(x);
+    for g in super::diff::glyphs(&line.text, &line.words, changed, text_base, tones) {
+        if col.saturating_add(g.width) > max_x {
+            if col < max_x {
+                put(
+                    buf,
+                    rect,
+                    col.saturating_sub(rect.x),
+                    "›",
+                    base.fg(p.overlay0),
+                );
+            }
+            break;
+        }
+        super::diff::set(buf, col, rect.y, &g);
+        col = col.saturating_add(g.width);
+    }
 }
 
 fn file_badge(file: &DiffFile, p: &Palette) -> (&'static str, Color) {

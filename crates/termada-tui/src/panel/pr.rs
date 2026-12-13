@@ -5,7 +5,111 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use termada_proto::{DiffReply, PrCheckState, PullRequest, TrackedPr};
+use termada_proto::{DiffReply, PrCheckState, PrMergeMethod, PullRequest, ToneSpan, TrackedPr};
+
+/// The primary header state/action derived from a pull request's live GitHub status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrPrimaryControl {
+    /// Already merged.
+    Merged,
+    /// Closed without merging.
+    Closed,
+    /// Has merge conflicts and cannot be merged until resolved.
+    Conflicts,
+    /// Draft pull request; primary action is marking ready for review.
+    Ready,
+    /// GitHub auto-merge is armed; primary action is disabling it.
+    AutoMergeArmed(PrMergeMethod),
+    /// Open and waiting on checks or rules, with repo auto-merge available.
+    EnableAutoMerge,
+    /// Open and blocked/pending with auto-merge unavailable; warn before merging.
+    BlockedMerge,
+    /// Open and ready to merge cleanly.
+    Merge,
+}
+
+/// Computes the primary header state/action for `pr`.
+pub fn primary_control(pr: &PullRequest) -> PrPrimaryControl {
+    if pr.state == "MERGED" {
+        return PrPrimaryControl::Merged;
+    }
+    if pr.state != "OPEN" {
+        return PrPrimaryControl::Closed;
+    }
+    if pr.mergeable.as_deref() == Some("CONFLICTING") || pr.merge_state.as_deref() == Some("DIRTY")
+    {
+        return PrPrimaryControl::Conflicts;
+    }
+    if pr.draft {
+        return PrPrimaryControl::Ready;
+    }
+    if let Some(method) = pr.auto_merge {
+        return PrPrimaryControl::AutoMergeArmed(method);
+    }
+    let has_failed_checks = pr.checks.iter().any(|c| c.state == PrCheckState::Failed);
+    let has_pending_checks = pr.checks.iter().any(|c| c.state == PrCheckState::Pending);
+    let blocked_state = matches!(
+        pr.merge_state.as_deref(),
+        Some("BLOCKED" | "BEHIND" | "UNSTABLE")
+    );
+    let changes_requested = pr.review.as_deref() == Some("CHANGES_REQUESTED");
+    if has_failed_checks || has_pending_checks || blocked_state || changes_requested {
+        if pr.auto_merge_allowed {
+            PrPrimaryControl::EnableAutoMerge
+        } else {
+            PrPrimaryControl::BlockedMerge
+        }
+    } else {
+        PrPrimaryControl::Merge
+    }
+}
+
+/// Returns the merge methods permitted by `pr`'s repository, falling back to all
+/// three methods when the repository's capabilities were not reported.
+pub fn allowed_methods(pr: &PullRequest) -> Vec<PrMergeMethod> {
+    if pr.allowed_merge_methods.is_empty() {
+        PrMergeMethod::ALL.to_vec()
+    } else {
+        pr.allowed_merge_methods.clone()
+    }
+}
+
+/// Picks the initial merge method index inside `methods`, preferring the user's
+/// last choice when permitted.
+pub fn initial_method_index(
+    methods: &[PrMergeMethod],
+    last_selected: Option<PrMergeMethod>,
+) -> usize {
+    if let Some(last) = last_selected
+        && let Some(pos) = methods.iter().position(|m| *m == last)
+    {
+        return pos;
+    }
+    0
+}
+
+/// Human-readable warning shown inside the merge chooser when a PR is not clean.
+pub fn merge_warning(pr: &PullRequest) -> Option<String> {
+    let mut reasons: Vec<&'static str> = Vec::new();
+    if pr.checks.iter().any(|c| c.state == PrCheckState::Failed) {
+        reasons.push("checks failing");
+    } else if pr.checks.iter().any(|c| c.state == PrCheckState::Pending) {
+        reasons.push("checks still running");
+    }
+    if pr.review.as_deref() == Some("CHANGES_REQUESTED") {
+        reasons.push("changes requested");
+    }
+    if pr.merge_state.as_deref() == Some("BEHIND") {
+        reasons.push("branch is behind base");
+    } else if pr.merge_state.as_deref() == Some("BLOCKED") && reasons.is_empty() {
+        reasons.push("blocked by branch protection or required review");
+    }
+    if reasons.is_empty() {
+        None
+    } else {
+        Some(format!("Heads up: {}.", reasons.join(", ")))
+    }
+}
 
 /// Sub-tabs inside the PR Preview panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -66,6 +170,9 @@ impl PrCodeRow {
     }
 }
 
+/// Maximum diff lines syntax-highlighted for one PR diff to keep large diffs instant.
+const MAX_HIGHLIGHT_LINES: usize = 5_000;
+
 /// Diff viewer state for the PR Preview `Code` sub-tab.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PrCodeState {
@@ -83,14 +190,27 @@ pub struct PrCodeState {
     pub scroll: usize,
     /// Active file index for the file tree.
     pub file: usize,
+    /// Syntax highlight spans indexed by `[file][hunk][line]`.
+    tones: Vec<Vec<Vec<Vec<ToneSpan>>>>,
 }
 
 impl PrCodeState {
-    /// Applies a loaded [`DiffReply`] and rebuilds flattened rows.
+    /// Applies a loaded [`DiffReply`], highlights its hunks once, and rebuilds
+    /// flattened rows.
     pub fn show(&mut self, reply: DiffReply) {
         self.loading = false;
+        self.tones = highlight_diff(&reply);
         self.reply = Some(reply);
         self.relayout();
+    }
+
+    /// Syntax tones for a single diff line, or an empty slice when unavailable.
+    pub fn line_tones(&self, file: usize, hunk: usize, line: usize) -> &[ToneSpan] {
+        self.tones
+            .get(file)
+            .and_then(|f| f.get(hunk))
+            .and_then(|h| h.get(line))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// Rebuilds [`Self::rows`] from [`Self::reply`] and [`Self::folded`].
@@ -375,4 +495,114 @@ pub fn build_items(pr: &PullRequest) -> Vec<FeedbackItem> {
         }
     });
     checks.chain(comments).collect()
+}
+
+fn highlight_diff(reply: &DiffReply) -> Vec<Vec<Vec<Vec<ToneSpan>>>> {
+    if reply.problem.is_some() {
+        return Vec::new();
+    }
+    let mut budget = MAX_HIGHLIGHT_LINES;
+    reply
+        .view
+        .files
+        .iter()
+        .map(|file| {
+            if file.binary || budget == 0 {
+                return Vec::new();
+            }
+            file.hunks
+                .iter()
+                .map(|hunk| {
+                    if budget == 0 || hunk.lines.is_empty() {
+                        return Vec::new();
+                    }
+                    if hunk.lines.len() > budget {
+                        budget = 0;
+                        return Vec::new();
+                    }
+                    budget -= hunk.lines.len();
+                    let mut text = String::new();
+                    for line in &hunk.lines {
+                        text.push_str(line.text.strip_suffix('\r').unwrap_or(&line.text));
+                        text.push('\n');
+                    }
+                    termada_review::highlight::tones(&file.path, &text)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use termada_proto::PrCheck;
+
+    fn open_pr() -> PullRequest {
+        PullRequest {
+            number: 10,
+            title: "Add feature".into(),
+            url: "https://github.com/acme/app/pull/10".into(),
+            state: "OPEN".into(),
+            base: "main".into(),
+            head: "feat/x".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn primary_control_reflects_github_lifecycle_states() {
+        let mut pr = open_pr();
+        assert_eq!(primary_control(&pr), PrPrimaryControl::Merge);
+
+        pr.draft = true;
+        assert_eq!(primary_control(&pr), PrPrimaryControl::Ready);
+
+        pr.mergeable = Some("CONFLICTING".into());
+        assert_eq!(primary_control(&pr), PrPrimaryControl::Conflicts);
+
+        pr.draft = false;
+        pr.mergeable = Some("MERGEABLE".into());
+        pr.auto_merge = Some(PrMergeMethod::Squash);
+        assert_eq!(
+            primary_control(&pr),
+            PrPrimaryControl::AutoMergeArmed(PrMergeMethod::Squash)
+        );
+
+        pr.auto_merge = None;
+        pr.checks.push(PrCheck {
+            name: "ci".into(),
+            state: PrCheckState::Pending,
+            url: None,
+        });
+        assert_eq!(primary_control(&pr), PrPrimaryControl::BlockedMerge);
+        assert!(merge_warning(&pr).unwrap().contains("checks still running"));
+
+        pr.auto_merge_allowed = true;
+        assert_eq!(primary_control(&pr), PrPrimaryControl::EnableAutoMerge);
+
+        pr.state = "MERGED".into();
+        assert_eq!(primary_control(&pr), PrPrimaryControl::Merged);
+
+        pr.state = "CLOSED".into();
+        assert_eq!(primary_control(&pr), PrPrimaryControl::Closed);
+    }
+
+    #[test]
+    fn allowed_methods_respects_repo_capabilities_and_last_choice() {
+        let mut pr = open_pr();
+        assert_eq!(allowed_methods(&pr), PrMergeMethod::ALL.to_vec());
+
+        pr.allowed_merge_methods = vec![PrMergeMethod::Merge, PrMergeMethod::Rebase];
+        let methods = allowed_methods(&pr);
+        assert_eq!(methods, vec![PrMergeMethod::Merge, PrMergeMethod::Rebase]);
+        assert_eq!(
+            initial_method_index(&methods, Some(PrMergeMethod::Squash)),
+            0
+        );
+        assert_eq!(
+            initial_method_index(&methods, Some(PrMergeMethod::Rebase)),
+            1
+        );
+    }
 }
