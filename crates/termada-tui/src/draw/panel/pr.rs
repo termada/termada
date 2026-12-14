@@ -12,12 +12,10 @@ pub use super::pr_code::CodeHit;
 use super::pr_format::{
     StyledLine, detail_heading, detail_lines, format_loc, markdown_lines, single_line,
 };
+use super::pr_header::{self, HeaderLayout};
 use super::{centred, centred_lines, dim, fill, put, truncate};
 use crate::layout::{self, WidthClass};
-use crate::navigator::age;
-use crate::panel::{
-    FeedbackItem, FeedbackKind, Panel, PrPrimaryControl, PrSubTab, PrTab, primary_control,
-};
+use crate::panel::{FeedbackItem, FeedbackKind, Panel, PrSubTab, PrTab};
 use crate::theme::Palette;
 use crate::view::ClientView;
 
@@ -30,8 +28,13 @@ pub enum PrHit {
     PrevPr,
     /// Switch to the next PR tracked on this session.
     NextPr,
-    /// Open the merge confirmation prompt.
+    /// Run the primary header action (merge, mark ready, resolve conflicts, or
+    /// manage auto-merge).
     Merge,
+    /// Open the merge-method dropdown anchored at this hitbox.
+    MergeMenu(Rect),
+    /// Open the overflow PR actions (`⋯`) menu anchored at this hitbox.
+    MoreMenu(Rect),
     /// Refresh PR metadata from GitHub.
     Refresh,
     /// Switch to a PR Preview sub-tab.
@@ -74,14 +77,7 @@ struct ListRow {
 #[derive(Debug, Default)]
 struct PrLayout {
     narrow: bool,
-    open_browser: Option<Rect>,
-    prev_pr: Option<Rect>,
-    next_pr: Option<Rect>,
-    merge: Option<Rect>,
-    refresh: Option<Rect>,
-    sub_tabs: Vec<(PrSubTab, Rect)>,
-    header_rows: [Rect; 4],
-    sep_header: Rect,
+    header: HeaderLayout,
     content: Rect,
     // Timeline-only sub-regions:
     checks: Rect,
@@ -146,7 +142,11 @@ pub fn pane_has_agent(view: &ClientView, pane: PaneId) -> bool {
 }
 
 /// Returns `(current_index_1based, total_count)` when a session has multiple PRs.
-fn pr_switcher_position(view: &ClientView, pane: PaneId, pr_tab: &PrTab) -> Option<(usize, usize)> {
+pub(super) fn pr_switcher_position(
+    view: &ClientView,
+    pane: PaneId,
+    pr_tab: &PrTab,
+) -> Option<(usize, usize)> {
     let list = crate::control::pr_list(view, pane);
     if list.len() <= 1 {
         return None;
@@ -191,112 +191,15 @@ fn compute_layout(
 ) -> PrLayout {
     let narrow = view.width_class == WidthClass::Phone || area.width < 68;
     let mut rest = area;
-    let r0 = take_top(&mut rest, 1);
-    let r1 = take_top(&mut rest, 1);
-    let r2 = take_top(&mut rest, 1);
-    let r3 = take_top(&mut rest, 1);
-    let sep_header = take_top(&mut rest, 1);
+    let header = pr_header::layout(view, &mut rest, panel, pr_tab, pr, narrow);
     let content = rest;
 
     let mut l = PrLayout {
         narrow,
-        header_rows: [r0, r1, r2, r3],
-        sep_header,
+        header,
         content,
         ..PrLayout::default()
     };
-
-    // Row 0 hitboxes: ` owner/repo #N ↗ ` + optional `◀ 1/3 ▶` + primary action/badge + `[ ↻ ]`
-    let repo_label = if !pr_tab.repo.is_empty() {
-        format!(" {} #{} ↗", pr_tab.repo, pr_tab.number)
-    } else if pr_tab.number > 0 {
-        format!(" PR #{} ↗", pr_tab.number)
-    } else {
-        " Pull request ↗".to_owned()
-    };
-    let refresh_w = 5u16; // " [↻] "
-    let action_btn = pr
-        .filter(|_| !pr_tab.merging)
-        .and_then(|p| primary_action_label(primary_control(p)));
-    let merge_w = action_btn.map_or(0, |lbl| layout::cells(lbl.width()));
-    let mut right_x = r0.right();
-    if r0.width >= refresh_w + 6 {
-        right_x = right_x.saturating_sub(refresh_w);
-        l.refresh = Some(Rect {
-            x: right_x,
-            y: r0.y,
-            width: refresh_w,
-            height: 1,
-        });
-    }
-    if merge_w > 0 && right_x.saturating_sub(r0.x) > merge_w + 10 {
-        right_x = right_x.saturating_sub(merge_w + 1);
-        l.merge = Some(Rect {
-            x: right_x,
-            y: r0.y,
-            width: merge_w,
-            height: 1,
-        });
-    }
-    let switcher = pr_switcher_position(view, panel.pane, pr_tab);
-    let sw_text = switcher.map(|(i, n)| format!("{i}/{n}"));
-    let sw_w = sw_text.as_ref().map_or(0, |t| layout::cells(t.width()) + 4); // "◀ 1/3 ▶"
-    let avail_left = right_x.saturating_sub(r0.x);
-    let repo_w = layout::cells(repo_label.width()).min(avail_left.saturating_sub(if sw_w > 0 {
-        sw_w + 2
-    } else {
-        1
-    }));
-    if repo_w > 0 {
-        l.open_browser = Some(Rect {
-            x: r0.x,
-            y: r0.y,
-            width: repo_w,
-            height: 1,
-        });
-    }
-    if sw_w > 0 && r0.x + repo_w + 1 + sw_w <= right_x {
-        let sx = r0.x + repo_w + 1;
-        l.prev_pr = Some(Rect {
-            x: sx,
-            y: r0.y,
-            width: 2,
-            height: 1,
-        });
-        l.next_pr = Some(Rect {
-            x: sx + sw_w.saturating_sub(2),
-            y: r0.y,
-            width: 2,
-            height: 1,
-        });
-    }
-
-    // Row 3 sub-tab hitboxes.
-    let mut sx = r3.x + 1;
-    let timeline_count = pr_tab.items.iter().filter(|i| !i.is_settled()).count();
-    let code_count = pr_tab
-        .code
-        .reply
-        .as_ref()
-        .map(|r| r.view.files.len())
-        .or_else(|| pr.map(|p| usize::try_from(p.changed_files).unwrap_or(0)))
-        .unwrap_or(0);
-    for tab in PrSubTab::ALL {
-        let text = sub_tab_label(tab, timeline_count, code_count);
-        let w = layout::cells(text.width());
-        if sx + w <= r3.right() {
-            l.sub_tabs.push((
-                tab,
-                Rect {
-                    x: sx,
-                    y: r3.y,
-                    width: w,
-                    height: 1,
-                },
-            ));
-        }
-        sx = sx.saturating_add(w + 2);
-    }
 
     // Timeline layout.
     if pr_tab.sub_tab == PrSubTab::Timeline {
@@ -412,16 +315,6 @@ fn compute_layout(
     l
 }
 
-fn sub_tab_label(tab: PrSubTab, timeline_count: usize, code_count: usize) -> String {
-    match tab {
-        PrSubTab::Summary => " Summary ".to_owned(),
-        PrSubTab::Timeline if timeline_count > 0 => format!(" Timeline ({timeline_count}) "),
-        PrSubTab::Timeline => " Timeline ".to_owned(),
-        PrSubTab::Code if code_count > 0 => format!(" Code ({code_count}) "),
-        PrSubTab::Code => " Code ".to_owned(),
-    }
-}
-
 /// Returns the height in rows of the Code content area inside `area`.
 pub fn code_page_height(view: &ClientView, area: Rect, panel: &Panel, pr_tab: &PrTab) -> usize {
     let pr = current_reply(view, panel).and_then(|r| r.pr.as_ref());
@@ -530,25 +423,8 @@ pub fn detail_scroll_bounds(
 pub fn hit(view: &ClientView, area: Rect, panel: &Panel, pr_tab: &PrTab, at: Position) -> PrHit {
     let pr = current_reply(view, panel).and_then(|r| r.pr.as_ref());
     let l = compute_layout(view, area, panel, pr_tab, pr);
-    if l.open_browser.is_some_and(|r| r.contains(at)) {
-        return PrHit::OpenBrowser;
-    }
-    if l.prev_pr.is_some_and(|r| r.contains(at)) {
-        return PrHit::PrevPr;
-    }
-    if l.next_pr.is_some_and(|r| r.contains(at)) {
-        return PrHit::NextPr;
-    }
-    if l.merge.is_some_and(|r| r.contains(at)) {
-        return PrHit::Merge;
-    }
-    if l.refresh.is_some_and(|r| r.contains(at)) {
-        return PrHit::Refresh;
-    }
-    for (tab, rect) in &l.sub_tabs {
-        if rect.contains(at) {
-            return PrHit::SubTab(*tab);
-        }
+    if let Some(hit) = pr_header::hit(&l.header, at) {
+        return hit;
     }
     if pr_tab.sub_tab == PrSubTab::Timeline {
         if l.btn_send.is_some_and(|r| r.contains(at)) {
@@ -611,8 +487,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, view: &ClientView, panel: &Panel, curs
     let p = &view.palette;
     let l = compute_layout(view, area, panel, pr_tab, pr);
 
-    draw_header(buf, &l, view, panel, pr_tab, pr);
-    fill(buf, l.sep_header, "─", dim());
+    pr_header::draw(buf, &l.header, view, panel, pr_tab, pr);
 
     let Some(pr) = pr else {
         if let Some(problem) = reply.and_then(|r| r.problem.as_deref()) {
@@ -633,269 +508,6 @@ pub fn draw(buf: &mut Buffer, area: Rect, view: &ClientView, panel: &Panel, curs
         PrSubTab::Summary => draw_summary(buf, l.content, pr, pr_tab, p),
         PrSubTab::Timeline => draw_timeline(buf, &l, view, panel, pr, pr_tab, cursor_style),
         PrSubTab::Code => pr_code::draw(buf, l.content, view, &pr_tab.code, cursor_style),
-    }
-}
-
-fn draw_header(
-    buf: &mut Buffer,
-    l: &PrLayout,
-    view: &ClientView,
-    panel: &Panel,
-    pr_tab: &PrTab,
-    pr: Option<&PullRequest>,
-) {
-    let p = &view.palette;
-    let [r0, r1, r2, _r3] = l.header_rows;
-
-    // Row 0: `owner/repo #N ↗` + optional switcher + state/Merge + refresh
-    if let Some(rect) = l.open_browser {
-        let label = if !pr_tab.repo.is_empty() {
-            format!(" {} #{} ↗", pr_tab.repo, pr_tab.number)
-        } else if pr_tab.number > 0 {
-            format!(" PR #{} ↗", pr_tab.number)
-        } else {
-            " Pull request ↗".to_owned()
-        };
-        put(
-            buf,
-            rect,
-            0,
-            &truncate(&label, usize::from(rect.width)),
-            Style::new().fg(p.blue).add_modifier(Modifier::BOLD),
-        );
-    }
-    if let Some((idx, total)) = pr_switcher_position(view, panel.pane, pr_tab)
-        && let Some(prev) = l.prev_pr
-    {
-        let text = format!("◀ {idx}/{total} ▶");
-        put(buf, r0, prev.x.saturating_sub(r0.x), &text, dim());
-    }
-    if let Some(merge_rect) = l.merge
-        && let Some(pr) = pr
-    {
-        let ctrl = primary_control(pr);
-        if let Some(label) = primary_action_label(ctrl) {
-            let fg = match ctrl {
-                PrPrimaryControl::Merge => p.green,
-                PrPrimaryControl::Ready => p.accent,
-                PrPrimaryControl::EnableAutoMerge | PrPrimaryControl::AutoMergeArmed(_) => p.blue,
-                PrPrimaryControl::BlockedMerge => p.yellow,
-                _ => p.text,
-            };
-            let style = Style::new()
-                .fg(fg)
-                .bg(p.surface0)
-                .add_modifier(Modifier::BOLD);
-            fill(buf, merge_rect, " ", style);
-            put(buf, merge_rect, 0, label, style);
-        }
-    } else if pr_tab.merging {
-        let label = " Working… ";
-        let x = l
-            .refresh
-            .map_or(r0.right(), |r| r.x)
-            .saturating_sub(layout::cells(label.width()) + 1);
-        if x > r0.x + 8 {
-            put(
-                buf,
-                r0,
-                x - r0.x,
-                label,
-                Style::new().fg(p.yellow).add_modifier(Modifier::BOLD),
-            );
-        }
-    } else if let Some(pr) = pr {
-        let badge = match primary_control(pr) {
-            PrPrimaryControl::Merged => Some((" Merged ", p.mauve)),
-            PrPrimaryControl::Closed => Some((" Closed ", p.overlay0)),
-            PrPrimaryControl::Conflicts => Some((" Conflicts ", p.red)),
-            _ => None,
-        };
-        if let Some((label, colour)) = badge {
-            let x = l
-                .refresh
-                .map_or(r0.right(), |r| r.x)
-                .saturating_sub(layout::cells(label.width()) + 1);
-            if x > r0.x + 8 {
-                put(
-                    buf,
-                    r0,
-                    x - r0.x,
-                    label,
-                    Style::new().fg(colour).add_modifier(Modifier::BOLD),
-                );
-            }
-        }
-    }
-    if let Some(ref_rect) = l.refresh {
-        put(buf, ref_rect, 0, " [↻] ", dim());
-    }
-
-    // Row 1: PR title + right-aligned `@author · 4m`
-    if let Some(pr) = pr {
-        let meta = match (&pr.author, pr.updated_ms) {
-            (Some(a), Some(ms)) => format!("@{a} · {}", age(view.now_ms, ms)),
-            (Some(a), None) => format!("@{a}"),
-            (None, Some(ms)) => age(view.now_ms, ms),
-            (None, None) => String::new(),
-        };
-        let meta_w = if !l.narrow && !meta.is_empty() && r1.width > 36 {
-            layout::cells(meta.width()) + 2
-        } else {
-            0
-        };
-        let title_room = usize::from(r1.width.saturating_sub(meta_w + 2));
-        put(
-            buf,
-            r1,
-            1,
-            &truncate(&pr.title, title_room),
-            Style::new().fg(p.text).add_modifier(Modifier::BOLD),
-        );
-        if meta_w > 0 {
-            let mx = r1.width.saturating_sub(meta_w);
-            put(buf, r1, mx, &meta, dim());
-        }
-
-        // Row 2: `base ← head · N files +A -D` + CI status pill
-        let mut x = 1u16;
-        let max_x = r2.width.saturating_sub(1);
-        let branch_text = format!("{} ← {}", pr.base, pr.head);
-        let branch_room = usize::from(max_x.saturating_sub(x)).min(if l.narrow { 22 } else { 42 });
-        x = put(
-            buf,
-            r2,
-            x,
-            &truncate(&branch_text, branch_room),
-            Style::new().fg(p.subtext0),
-        );
-        if pr.changed_files > 0 || pr.additions > 0 || pr.deletions > 0 {
-            if !l.narrow && pr.changed_files > 0 && x + 12 < max_x {
-                let word = if pr.changed_files == 1 {
-                    "file"
-                } else {
-                    "files"
-                };
-                x = put(
-                    buf,
-                    r2,
-                    x,
-                    &format!(" · {} {word}", pr.changed_files),
-                    dim(),
-                );
-            } else if x + 6 < max_x {
-                x = put(buf, r2, x, " ·", dim());
-            }
-            if x + 4 < max_x {
-                x = put(
-                    buf,
-                    r2,
-                    x,
-                    &format!(" +{}", pr.additions),
-                    Style::new().fg(p.green),
-                );
-            }
-            if x + 4 < max_x {
-                x = put(
-                    buf,
-                    r2,
-                    x,
-                    &format!(" -{}", pr.deletions),
-                    Style::new().fg(p.red),
-                );
-            }
-        }
-        // Live CI status pill.
-        if let Some((ci_text, ci_colour)) = ci_summary(pr, p) {
-            let cw = layout::cells(ci_text.width());
-            if x + 3 + cw <= max_x {
-                x = put(buf, r2, x, " · ", dim());
-                x = put(buf, r2, x, &ci_text, Style::new().fg(ci_colour));
-            }
-        }
-        // Draft / review decision status pill when space permits.
-        let status_pill = if pr.draft {
-            Some(("Draft", p.yellow))
-        } else {
-            match pr.review.as_deref() {
-                Some("APPROVED") => Some(("✓ Approved", p.green)),
-                Some("CHANGES_REQUESTED") => Some(("✗ Changes req", p.red)),
-                _ => None,
-            }
-        };
-        if let Some((st_text, st_colour)) = status_pill {
-            let sw = layout::cells(st_text.width());
-            if x + 3 + sw <= max_x {
-                x = put(buf, r2, x, " · ", dim());
-                put(buf, r2, x, st_text, Style::new().fg(st_colour));
-            }
-        }
-    }
-
-    // Row 3: Sub-tabs (`Summary`, `Timeline`, `Code`)
-    let timeline_count = pr_tab.items.iter().filter(|i| !i.is_settled()).count();
-    let code_count = pr_tab
-        .code
-        .reply
-        .as_ref()
-        .map(|r| r.view.files.len())
-        .or_else(|| pr.map(|p| usize::try_from(p.changed_files).unwrap_or(0)))
-        .unwrap_or(0);
-    for (tab, rect) in &l.sub_tabs {
-        let active = *tab == pr_tab.sub_tab;
-        let label = sub_tab_label(*tab, timeline_count, code_count);
-        let style = if active {
-            Style::new()
-                .fg(p.accent)
-                .bg(p.surface0)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            dim()
-        };
-        fill(buf, *rect, " ", style);
-        put(buf, *rect, 0, &label, style);
-    }
-}
-
-fn primary_action_label(ctrl: PrPrimaryControl) -> Option<&'static str> {
-    match ctrl {
-        PrPrimaryControl::Merge => Some(" Merge "),
-        PrPrimaryControl::BlockedMerge => Some(" Merge ! "),
-        PrPrimaryControl::Ready => Some(" Ready "),
-        PrPrimaryControl::EnableAutoMerge => Some(" Auto-merge "),
-        PrPrimaryControl::AutoMergeArmed(_) => Some(" Auto-merge ✓ "),
-        PrPrimaryControl::Merged | PrPrimaryControl::Closed | PrPrimaryControl::Conflicts => None,
-    }
-}
-
-fn ci_summary(pr: &PullRequest, p: &Palette) -> Option<(String, ratatui::style::Color)> {
-    let total = pr.checks.len();
-    if total == 0 {
-        return None;
-    }
-    let failed = pr
-        .checks
-        .iter()
-        .filter(|c| c.state == PrCheckState::Failed)
-        .count();
-    let pending = pr
-        .checks
-        .iter()
-        .filter(|c| c.state == PrCheckState::Pending)
-        .count();
-    let passed = pr
-        .checks
-        .iter()
-        .filter(|c| c.state == PrCheckState::Passed)
-        .count();
-    if failed > 0 {
-        Some((format!("✗ {failed}/{total} failed"), p.red))
-    } else if pending > 0 {
-        Some((format!("● {pending} running"), p.yellow))
-    } else if passed > 0 {
-        Some((format!("✓ {passed}/{total} passed"), p.green))
-    } else {
-        None
     }
 }
 

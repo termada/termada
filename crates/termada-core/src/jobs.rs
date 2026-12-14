@@ -187,28 +187,14 @@ pub async fn run(hub: Hub, job: Job) -> Result<JobDone, String> {
             refresh_tracked_pr(&hub, pane, url).await;
             Ok(JobDone::Notice(notice))
         }
-        Job::PrReady { pane, url } => {
+        Job::PrAction { pane, url, action } => {
             let cwd = pane_cwd(&hub, pane).await;
             let url_action = url.clone();
             let notice = crate::blocking(move || {
-                crate::pull_request::mark_pr_ready(
+                crate::pull_request::run_pr_action(
                     &cwd,
                     &url_action,
-                    std::ffi::OsStr::new("gh"),
-                    std::time::Duration::from_secs(30),
-                )
-            })
-            .await?;
-            refresh_tracked_pr(&hub, pane, url).await;
-            Ok(JobDone::Notice(notice))
-        }
-        Job::PrDisableAutoMerge { pane, url } => {
-            let cwd = pane_cwd(&hub, pane).await;
-            let url_action = url.clone();
-            let notice = crate::blocking(move || {
-                crate::pull_request::disable_pr_auto_merge(
-                    &cwd,
-                    &url_action,
+                    action,
                     std::ffi::OsStr::new("gh"),
                     std::time::Duration::from_secs(30),
                 )

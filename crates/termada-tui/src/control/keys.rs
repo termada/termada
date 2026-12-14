@@ -279,21 +279,21 @@ pub(super) fn prompt_key(view: &mut ClientView, prompt: Prompt, key: &KeyInput) 
                     Confirmed::Git(pane, action) => {
                         return vec![card::run_git(view, pane, action, None)];
                     }
-                    Confirmed::PrReady { pane, url } => {
+                    Confirmed::PrAction { pane, url, action } => {
                         if let Some(panel) = view.panel_on(pane)
                             && let Some(pr_tab) = panel.pr.as_mut()
                         {
                             pr_tab.merging = true;
                         }
-                        return vec![Effect::PrReady { pane, url }];
+                        return vec![Effect::PrAction { pane, url, action }];
                     }
-                    Confirmed::PrDisableAutoMerge { pane, url } => {
-                        if let Some(panel) = view.panel_on(pane)
-                            && let Some(pr_tab) = panel.pr.as_mut()
-                        {
-                            pr_tab.merging = true;
-                        }
-                        return vec![Effect::PrDisableAutoMerge { pane, url }];
+                    Confirmed::PrResolveConflicts {
+                        pane,
+                        number,
+                        base,
+                        head,
+                    } => {
+                        return super::pr::send_resolve_conflicts(view, pane, number, &base, &head);
                     }
                     _ => {}
                 }
@@ -727,7 +727,7 @@ pub(super) fn confirmed(what: Confirmed) -> Vec<Effect> {
         Confirmed::UndoRestore(turn) => Command::TurnRestoreUndo { turn },
         Confirmed::StopProcess(pane, pid) => Command::ProcessStop { pane, pid },
         // Run with the view, in `prompt_key`.
-        Confirmed::Git(..) | Confirmed::PrReady { .. } | Confirmed::PrDisableAutoMerge { .. } => {
+        Confirmed::Git(..) | Confirmed::PrAction { .. } | Confirmed::PrResolveConflicts { .. } => {
             return Vec::new();
         }
         Confirmed::ArchiveSession(session) => Command::SessionArchive { session },

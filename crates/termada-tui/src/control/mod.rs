@@ -390,19 +390,15 @@ pub enum Effect {
         /// Expected head commit SHA (`--match-head-commit`), when known.
         expected_head_oid: Option<String>,
     },
-    /// Mark a draft pull request ready for review (`gh pr ready`).
-    PrReady {
+    /// Run a pull request lifecycle action on `pane`'s machine
+    /// (`ready`, `draft`, `update-branch`, `disable-auto`, `close`, `reopen`).
+    PrAction {
         /// The pane associated with the pull request.
         pane: PaneId,
         /// Canonical PR URL.
         url: String,
-    },
-    /// Disable GitHub auto-merge on a pull request (`gh pr merge --disable-auto`).
-    PrDisableAutoMerge {
-        /// The pane associated with the pull request.
-        pane: PaneId,
-        /// Canonical PR URL.
-        url: String,
+        /// Lifecycle action to execute.
+        action: termada_proto::PrLifecycleAction,
     },
 }
 

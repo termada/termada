@@ -99,25 +99,14 @@ impl App {
                         );
                     }
                 }
-                Effect::PrReady { pane, url } => {
+                Effect::PrAction { pane, url, action } => {
                     if let Some(at) = crate::machines::of_pane(&self.machines, pane) {
                         self.run_job_on(
                             at,
-                            Job::PrReady {
+                            Job::PrAction {
                                 pane,
                                 url: url.clone(),
-                            },
-                            JobFor::PrMerge { pane, url },
-                        );
-                    }
-                }
-                Effect::PrDisableAutoMerge { pane, url } => {
-                    if let Some(at) = crate::machines::of_pane(&self.machines, pane) {
-                        self.run_job_on(
-                            at,
-                            Job::PrDisableAutoMerge {
-                                pane,
-                                url: url.clone(),
+                                action,
                             },
                             JobFor::PrMerge { pane, url },
                         );

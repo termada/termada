@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use termada_proto::{
-    PrCheck, PrCheckState, PrComment, PrMergeMethod, PrMissing, PullRequest, PullRequestReply,
-    TrackedPr,
+    PrCheck, PrCheckState, PrComment, PrLifecycleAction, PrMergeMethod, PrMissing, PullRequest,
+    PullRequestReply, TrackedPr,
 };
 use termada_review::git::GitError;
 
@@ -204,32 +204,12 @@ pub fn merge_pull_request(
     })
 }
 
-/// Marks the draft pull request at `url` ready for review through `gh pr ready`.
-pub fn mark_pr_ready(dir: &Path, url: &str, gh: &OsStr, limit: Duration) -> Result<String, String> {
-    let dir = if dir.is_dir() {
-        dir.to_path_buf()
-    } else {
-        std::env::temp_dir()
-    };
-    run(
-        &dir,
-        gh,
-        &["pr", "ready", url],
-        Instant::now() + limit,
-        limit,
-    )?;
-    let num = TrackedPr::from_url(url, 0).map(|t| t.number);
-    Ok(match num {
-        Some(n) => format!("marked pull request #{n} ready for review"),
-        None => "marked pull request ready for review".to_owned(),
-    })
-}
-
-/// Disables GitHub auto-merge on the pull request at `url` through
-/// `gh pr merge --disable-auto`.
-pub fn disable_pr_auto_merge(
+/// Runs a non-merge pull request lifecycle action via `gh` and returns a short
+/// notice for the user.
+pub fn run_pr_action(
     dir: &Path,
     url: &str,
+    action: PrLifecycleAction,
     gh: &OsStr,
     limit: Duration,
 ) -> Result<String, String> {
@@ -238,17 +218,27 @@ pub fn disable_pr_auto_merge(
     } else {
         std::env::temp_dir()
     };
-    run(
-        &dir,
-        gh,
-        &["pr", "merge", url, "--disable-auto"],
-        Instant::now() + limit,
-        limit,
-    )?;
+    let args: Vec<&str> = match action {
+        PrLifecycleAction::Ready => vec!["pr", "ready", url],
+        PrLifecycleAction::ConvertToDraft => vec!["pr", "ready", "--undo", url],
+        PrLifecycleAction::UpdateBranch => vec!["pr", "update-branch", url],
+        PrLifecycleAction::DisableAutoMerge => vec!["pr", "merge", url, "--disable-auto"],
+        PrLifecycleAction::Close => vec!["pr", "close", url],
+        PrLifecycleAction::Reopen => vec!["pr", "reopen", url],
+    };
+    run(&dir, gh, &args, Instant::now() + limit, limit)?;
     let num = TrackedPr::from_url(url, 0).map(|t| t.number);
-    Ok(match num {
-        Some(n) => format!("disabled auto-merge on pull request #{n}"),
-        None => "disabled auto-merge on pull request".to_owned(),
+    let subject = match num {
+        Some(n) => format!("pull request #{n}"),
+        None => "pull request".to_owned(),
+    };
+    Ok(match action {
+        PrLifecycleAction::Ready => format!("marked {subject} ready for review"),
+        PrLifecycleAction::ConvertToDraft => format!("converted {subject} to draft"),
+        PrLifecycleAction::UpdateBranch => format!("updated branch on {subject}"),
+        PrLifecycleAction::DisableAutoMerge => format!("disabled auto-merge on {subject}"),
+        PrLifecycleAction::Close => format!("closed {subject}"),
+        PrLifecycleAction::Reopen => format!("reopened {subject}"),
     })
 }
 
@@ -2160,38 +2150,45 @@ fi"#
             ]
         );
 
-        let notice = mark_pr_ready(
-            s.repo.path(),
-            "https://github.com/acme/app/pull/42",
-            script.as_os_str(),
-            LIMIT,
-        )
-        .unwrap();
-        assert_eq!(notice, "marked pull request #42 ready for review");
-        let recorded = std::fs::read_to_string(&log).unwrap();
-        assert_eq!(
-            recorded.lines().collect::<Vec<_>>(),
-            vec!["pr", "ready", "https://github.com/acme/app/pull/42"]
-        );
-
-        let notice = disable_pr_auto_merge(
-            s.repo.path(),
-            "https://github.com/acme/app/pull/42",
-            script.as_os_str(),
-            LIMIT,
-        )
-        .unwrap();
-        assert_eq!(notice, "disabled auto-merge on pull request #42");
-        let recorded = std::fs::read_to_string(&log).unwrap();
-        assert_eq!(
-            recorded.lines().collect::<Vec<_>>(),
-            vec![
-                "pr",
-                "merge",
-                "https://github.com/acme/app/pull/42",
-                "--disable-auto",
-            ]
-        );
+        let url = "https://github.com/acme/app/pull/42";
+        for (action, want_notice, want_args) in [
+            (
+                PrLifecycleAction::Ready,
+                "marked pull request #42 ready for review",
+                vec!["pr", "ready", url],
+            ),
+            (
+                PrLifecycleAction::ConvertToDraft,
+                "converted pull request #42 to draft",
+                vec!["pr", "ready", "--undo", url],
+            ),
+            (
+                PrLifecycleAction::UpdateBranch,
+                "updated branch on pull request #42",
+                vec!["pr", "update-branch", url],
+            ),
+            (
+                PrLifecycleAction::DisableAutoMerge,
+                "disabled auto-merge on pull request #42",
+                vec!["pr", "merge", url, "--disable-auto"],
+            ),
+            (
+                PrLifecycleAction::Close,
+                "closed pull request #42",
+                vec!["pr", "close", url],
+            ),
+            (
+                PrLifecycleAction::Reopen,
+                "reopened pull request #42",
+                vec!["pr", "reopen", url],
+            ),
+        ] {
+            let notice =
+                run_pr_action(s.repo.path(), url, action, script.as_os_str(), LIMIT).unwrap();
+            assert_eq!(notice, want_notice);
+            let recorded = std::fs::read_to_string(&log).unwrap();
+            assert_eq!(recorded.lines().collect::<Vec<_>>(), want_args);
+        }
     }
 
     #[test]

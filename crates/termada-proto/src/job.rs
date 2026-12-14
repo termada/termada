@@ -195,21 +195,16 @@ pub enum Job {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_head_oid: Option<String>,
     },
-    /// Mark a draft pull request ready for review (`gh pr ready`) on the
+    /// Run a pull request lifecycle action (`gh pr ready`, `--undo`,
+    /// `update-branch`, `merge --disable-auto`, `close`, `reopen`) on the
     /// pane's machine; answered by `JobDone::Notice`.
-    PrReady {
+    PrAction {
         /// The pane associated with the pull request.
         pane: PaneId,
         /// The pull request's canonical URL.
         url: String,
-    },
-    /// Disable GitHub auto-merge (`gh pr merge --disable-auto`) on the
-    /// pane's machine; answered by `JobDone::Notice`.
-    PrDisableAutoMerge {
-        /// The pane associated with the pull request.
-        pane: PaneId,
-        /// The pull request's canonical URL.
-        url: String,
+        /// Which lifecycle action to run.
+        action: crate::PrLifecycleAction,
     },
 }
 

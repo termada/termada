@@ -8,17 +8,21 @@ use std::path::PathBuf;
 use ratatui::layout::{Position, Rect};
 use termada_proto::{
     Command, CommandError, DiffReply, DiffScope, DiffSide, KeyCode, KeyInput, LineRange, Mods,
-    MouseButton, MouseKind, PaneId, Query, QueryReply, TrackedPr,
+    MouseButton, MouseKind, PaneId, PrLifecycleAction, Query, QueryReply, TrackedPr,
 };
 
 use super::panel::WHEEL;
 use super::{After, Effect, QueryFor};
-use crate::draw::panel::pr::{self as pr_draw, PrHit, PrScrollTarget, current_reply, same_pr_url};
+use crate::action::Action;
+use crate::draw::panel::pr::{
+    self as pr_draw, PrHit, PrScrollTarget, current_reply, pane_has_agent, same_pr_url,
+};
+use crate::menu::MenuTarget;
 use crate::panel::{
     FeedbackItem, FeedbackKind, PanelTab, PrCodeRow, PrPrimaryControl, PrSubTab, PrTab,
     allowed_methods, initial_method_index, merge_warning, primary_control,
 };
-use crate::view::{ClientView, Confirmed, Prompt};
+use crate::view::{ClientView, Confirmed, Overlay, Prompt};
 
 /// Returns all known PRs for `pane` as `(canonical_url, number, repo)`,
 /// open PRs first, deduplicated by URL.
@@ -308,6 +312,16 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
             ask_merge(view, pane);
             return Some(Vec::new());
         }
+        KeyCode::Char('M') => {
+            let anchor = Position::new(area.right().saturating_sub(6), area.y + 1);
+            open_pr_menu(view, MenuTarget::PrMergeMethods(pane), anchor);
+            return Some(Vec::new());
+        }
+        KeyCode::Char('.') if !ctrl => {
+            let anchor = Position::new(area.right().saturating_sub(4), area.y + 1);
+            open_pr_menu(view, MenuTarget::PrActions(pane), anchor);
+            return Some(Vec::new());
+        }
         KeyCode::Char('o') if !ctrl => return Some(open_browser(view).into_iter().collect()),
         KeyCode::Char('e') if !ctrl => {
             if let Some(t) = view.panel_mut().and_then(|p| p.pr.as_mut()) {
@@ -561,6 +575,22 @@ pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -
                     ask_merge(view, pane);
                     Vec::new()
                 }
+                PrHit::MergeMenu(rect) => {
+                    open_pr_menu(
+                        view,
+                        MenuTarget::PrMergeMethods(pane),
+                        Position::new(rect.x, rect.bottom()),
+                    );
+                    Vec::new()
+                }
+                PrHit::MoreMenu(rect) => {
+                    open_pr_menu(
+                        view,
+                        MenuTarget::PrActions(pane),
+                        Position::new(rect.x, rect.bottom()),
+                    );
+                    Vec::new()
+                }
                 PrHit::Refresh => {
                     let mut effects = fetch_pr(view, pane, pr_tab.url.clone());
                     if pr_tab.sub_tab == PrSubTab::Code {
@@ -667,6 +697,62 @@ fn step_pr(view: &mut ClientView, pane: PaneId, step: isize) -> Vec<Effect> {
     open(view, pane, Some(next_url.clone()), sub_tab)
 }
 
+fn open_pr_menu(view: &mut ClientView, target: MenuTarget, at: Position) {
+    if crate::menu::items(view, target).is_empty() {
+        return;
+    }
+    view.overlay = Some(Overlay::Menu {
+        target,
+        at,
+        cursor: vec![0],
+    });
+}
+
+/// Runs a PR Preview menu action (`PrSetMergeMethod`, `PrAutoMerge`,
+/// `PrLifecycle`, `PrCopyUrl`, `PrOpenBrowser`, `PrResolveConflicts`).
+pub(super) fn dispatch_action(view: &mut ClientView, action: Action) -> Vec<Effect> {
+    let Some(panel) = view.panel() else {
+        return Vec::new();
+    };
+    let pane = panel.pane;
+    match action {
+        Action::PrSetMergeMethod(method) => {
+            view.last_pr_merge_method = Some(method);
+            view.tell(format!("merge method: {}", method.label()));
+            Vec::new()
+        }
+        Action::PrAutoMerge => {
+            open_merge_prompt(view, pane, true);
+            Vec::new()
+        }
+        Action::PrLifecycle(lifecycle) => {
+            ask_lifecycle_action(view, pane, lifecycle);
+            Vec::new()
+        }
+        Action::PrCopyUrl => match pr_url_for(view) {
+            Some(url) => {
+                view.tell("copied pull request URL");
+                vec![Effect::Clipboard(url)]
+            }
+            None => Vec::new(),
+        },
+        Action::PrOpenBrowser => pr_url_for(view).map(Effect::Open).into_iter().collect(),
+        Action::PrResolveConflicts => {
+            ask_resolve_conflicts(view, pane);
+            Vec::new()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn pr_url_for(view: &ClientView) -> Option<String> {
+    let panel = view.panel()?;
+    let pr_tab = panel.pr.as_ref()?;
+    current_reply(view, panel)
+        .and_then(|r| r.pr.as_ref().map(|p| p.url.clone()))
+        .or_else(|| (!pr_tab.url.is_empty()).then(|| pr_tab.url.clone()))
+}
+
 fn ask_merge(view: &mut ClientView, pane: PaneId) {
     let Some(panel) = view.panel() else {
         return;
@@ -688,53 +774,171 @@ fn ask_merge(view: &mut ClientView, pane: PaneId) {
                 pr.state.to_lowercase()
             ));
         }
-        PrPrimaryControl::Conflicts => {
-            view.message = Some(format!(
-                "pull request #{} has merge conflicts; resolve them before merging",
-                pr.number
-            ));
-        }
-        PrPrimaryControl::Ready => {
-            view.prompt = Some(Prompt::Confirm {
-                question: format!(
-                    "Mark pull request #{} ready for review?\n{}",
-                    pr.number, pr.title
-                ),
-                on_yes: Confirmed::PrReady { pane, url: pr.url },
-            });
-        }
-        PrPrimaryControl::AutoMergeArmed(method) => {
-            view.prompt = Some(Prompt::Confirm {
-                question: format!(
-                    "Disable auto-merge ({}) on pull request #{}?\n{}",
-                    method.short(),
-                    pr.number,
-                    pr.title
-                ),
-                on_yes: Confirmed::PrDisableAutoMerge { pane, url: pr.url },
-            });
+        PrPrimaryControl::Conflicts => ask_resolve_conflicts(view, pane),
+        PrPrimaryControl::Ready => ask_lifecycle_action(view, pane, PrLifecycleAction::Ready),
+        PrPrimaryControl::AutoMergeArmed(_) => {
+            ask_lifecycle_action(view, pane, PrLifecycleAction::DisableAutoMerge);
         }
         ctrl @ (PrPrimaryControl::Merge
         | PrPrimaryControl::EnableAutoMerge
         | PrPrimaryControl::BlockedMerge) => {
-            let methods = allowed_methods(&pr);
-            let cursor = initial_method_index(&methods, view.last_pr_merge_method);
-            let auto = ctrl == PrPrimaryControl::EnableAutoMerge;
-            let warning = merge_warning(&pr);
-            view.prompt = Some(Prompt::PrMerge {
-                pane,
-                url: pr.url,
-                number: pr.number,
-                title: pr.title,
-                methods,
-                cursor,
-                auto,
-                auto_allowed: pr.auto_merge_allowed,
-                head_oid: pr.head_oid,
-                warning,
-            });
+            open_merge_prompt(view, pane, ctrl == PrPrimaryControl::EnableAutoMerge);
         }
     }
+}
+
+fn open_merge_prompt(view: &mut ClientView, pane: PaneId, force_auto: bool) {
+    let Some(panel) = view.panel() else {
+        return;
+    };
+    let Some(pr_tab) = panel.pr.as_ref() else {
+        return;
+    };
+    if pr_tab.merging {
+        return;
+    }
+    let Some(pr) = current_reply(view, panel).and_then(|r| r.pr.clone()) else {
+        return;
+    };
+    if pr.state != "OPEN" || pr.draft || pr.mergeable.as_deref() == Some("CONFLICTING") {
+        return;
+    }
+    let methods = allowed_methods(&pr);
+    let cursor = initial_method_index(&methods, view.last_pr_merge_method);
+    let auto = force_auto && pr.auto_merge_allowed;
+    let warning = merge_warning(&pr);
+    view.prompt = Some(Prompt::PrMerge {
+        pane,
+        url: pr.url,
+        number: pr.number,
+        title: pr.title,
+        methods,
+        cursor,
+        auto,
+        auto_allowed: pr.auto_merge_allowed,
+        head_oid: pr.head_oid,
+        warning,
+    });
+}
+
+fn ask_lifecycle_action(view: &mut ClientView, pane: PaneId, action: PrLifecycleAction) {
+    let Some(panel) = view.panel() else {
+        return;
+    };
+    let Some(pr_tab) = panel.pr.as_ref() else {
+        return;
+    };
+    if pr_tab.merging {
+        return;
+    }
+    let Some(pr) = current_reply(view, panel).and_then(|r| r.pr.clone()) else {
+        return;
+    };
+    let question = match action {
+        PrLifecycleAction::Ready => format!(
+            "Mark pull request #{} ready for review?\n{}",
+            pr.number, pr.title
+        ),
+        PrLifecycleAction::ConvertToDraft => format!(
+            "Convert pull request #{} to draft?\n{}",
+            pr.number, pr.title
+        ),
+        PrLifecycleAction::UpdateBranch => format!(
+            "Update branch {} from {} on pull request #{}?",
+            pr.head, pr.base, pr.number
+        ),
+        PrLifecycleAction::DisableAutoMerge => format!(
+            "Disable auto-merge on pull request #{}?\n{}",
+            pr.number, pr.title
+        ),
+        PrLifecycleAction::Close => format!("Close pull request #{}?\n{}", pr.number, pr.title),
+        PrLifecycleAction::Reopen => format!("Reopen pull request #{}?\n{}", pr.number, pr.title),
+    };
+    view.prompt = Some(Prompt::Confirm {
+        question,
+        on_yes: Confirmed::PrAction {
+            pane,
+            url: pr.url,
+            action,
+        },
+    });
+}
+
+fn ask_resolve_conflicts(view: &mut ClientView, pane: PaneId) {
+    let Some(panel) = view.panel() else {
+        return;
+    };
+    let Some(pr) = current_reply(view, panel).and_then(|r| r.pr.clone()) else {
+        return;
+    };
+    if !pane_has_agent(view, pane) {
+        view.message = Some(format!(
+            "pull request #{} has merge conflicts; resolve them before merging",
+            pr.number
+        ));
+        return;
+    }
+    view.prompt = Some(Prompt::Confirm {
+        question: format!(
+            "Ask the agent to resolve merge conflicts on pull request #{} ({} ← {})?",
+            pr.number, pr.base, pr.head
+        ),
+        on_yes: Confirmed::PrResolveConflicts {
+            pane,
+            number: pr.number,
+            base: pr.base,
+            head: pr.head,
+        },
+    });
+}
+
+/// Queues a conflict-resolution request onto `pane`'s agent session and sends
+/// it immediately.
+pub(super) fn send_resolve_conflicts(
+    view: &mut ClientView,
+    pane: PaneId,
+    number: u64,
+    base: &str,
+    head: &str,
+) -> Vec<Effect> {
+    let Some(session) = view
+        .model
+        .session_in(pane)
+        .filter(|s| s.agent.is_some())
+        .map(|s| s.id)
+    else {
+        view.message = Some("no agent session in this pane".into());
+        return Vec::new();
+    };
+    let top = view
+        .panel()
+        .filter(|p| p.pane == pane)
+        .and_then(|p| current_reply(view, p).and_then(|r| r.top.clone()))
+        .or_else(|| view.model.panes.get(&pane).map(|p| p.cwd.clone()));
+    let Some(top) = top else {
+        view.message = Some("the pane is not in a git repository".into());
+        return Vec::new();
+    };
+    let text = format!(
+        "Pull request #{number} has merge conflicts between {head} and {base}. \
+         Fetch {base}, resolve the merge conflicts cleanly, run checks, and summarize what you changed."
+    );
+    view.tell(format!("sent conflict resolution for #{number} to agent"));
+    vec![
+        Effect::Command(
+            Command::CommentAdd {
+                session,
+                scope: DiffScope::Branch,
+                top,
+                path: PathBuf::new(),
+                lines: None,
+                excerpt: Vec::new(),
+                text,
+            },
+            After::Nothing,
+        ),
+        Effect::Command(Command::CommentSend { session }, After::Nothing),
+    ]
 }
 
 fn open_browser(view: &ClientView) -> Option<Effect> {

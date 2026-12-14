@@ -25,6 +25,7 @@ pub use files_tab::{FilesTab, OpenFile};
 pub use pr::{
     FeedbackItem, FeedbackKind, PrCodeRow, PrCodeState, PrPrimaryControl, PrSubTab, PrTab,
     allowed_methods, build_items, initial_method_index, merge_warning, primary_control,
+    selected_merge_method,
 };
 pub use tones::{CACHE_BYTES, ToneCache, fingerprint, tones_size};
 

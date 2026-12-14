@@ -335,6 +335,12 @@ pub fn dispatch(view: &mut ClientView, area: Rect, action: Action) -> Vec<Effect
         | Action::Plugins
         | Action::SearchWorkspace
         | Action::SearchAll => actions::window::run(view, area, action),
+        Action::PrSetMergeMethod(..)
+        | Action::PrAutoMerge
+        | Action::PrLifecycle(..)
+        | Action::PrCopyUrl
+        | Action::PrOpenBrowser
+        | Action::PrResolveConflicts => super::pr::dispatch_action(view, action),
     }
 }
 

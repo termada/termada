@@ -75,6 +75,37 @@ impl PrMergeMethod {
     }
 }
 
+/// A non-merge pull request lifecycle action executed via `gh` on the pane's machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrLifecycleAction {
+    /// Mark a draft pull request ready for review (`gh pr ready`).
+    Ready,
+    /// Convert an open pull request back to draft (`gh pr ready --undo`).
+    ConvertToDraft,
+    /// Update the pull request branch from its base (`gh pr update-branch`).
+    UpdateBranch,
+    /// Disable GitHub auto-merge (`gh pr merge --disable-auto`).
+    DisableAutoMerge,
+    /// Close the pull request without merging (`gh pr close`).
+    Close,
+    /// Reopen a closed pull request (`gh pr reopen`).
+    Reopen,
+}
+
+impl PrLifecycleAction {
+    /// Short menu label for this action.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ready => "Ready for review",
+            Self::ConvertToDraft => "Convert to draft",
+            Self::UpdateBranch => "Update branch",
+            Self::DisableAutoMerge => "Disable auto-merge",
+            Self::Close => "Close pull request",
+            Self::Reopen => "Reopen pull request",
+        }
+    }
+}
+
 /// A pull request.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullRequest {

@@ -88,6 +88,17 @@ pub fn initial_method_index(
     0
 }
 
+/// Resolves the active merge method for `pr` given the user's last choice,
+/// always respecting the repository's allowed merge methods.
+pub fn selected_merge_method(
+    pr: &PullRequest,
+    last_selected: Option<PrMergeMethod>,
+) -> PrMergeMethod {
+    let methods = allowed_methods(pr);
+    let idx = initial_method_index(&methods, last_selected);
+    methods[idx]
+}
+
 /// Human-readable warning shown inside the merge chooser when a PR is not clean.
 pub fn merge_warning(pr: &PullRequest) -> Option<String> {
     let mut reasons: Vec<&'static str> = Vec::new();

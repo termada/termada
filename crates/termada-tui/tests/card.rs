@@ -310,13 +310,14 @@ fn enter_on_the_pull_request_opens_pr_preview_and_merge_prompt() {
     for want in [
         "PR #12",
         "Raise the store limit",
+        "Open",
         "main ← work",
         "+18",
         "-4",
         "@bob",
         "core",
         "Raise the store limit for larger payloads.",
-        "Merge",
+        "Squash and merge",
     ] {
         assert!(screen.contains(want), "missing {want:?}\n{screen}");
     }
@@ -376,13 +377,15 @@ fn draft_and_conflicting_prs_show_state_appropriate_actions() {
     let effects = press(&mut view, KeyCode::Char('y'));
     assert_eq!(
         effects,
-        vec![Effect::PrReady {
+        vec![Effect::PrAction {
             pane: pane(&view),
             url: "https://example.com/pull/12".into(),
+            action: termada_proto::PrLifecycleAction::Ready,
         }]
     );
 
-    // A conflicting PR shows Conflicts and refuses to open the merge chooser.
+    // A conflicting PR shows Resolve conflicts and offers to hand conflict
+    // resolution to the pane's agent.
     let mut view2 = view_at(200);
     let mut conflict_pr = pr();
     conflict_pr.mergeable = Some("CONFLICTING".into());
@@ -391,16 +394,70 @@ fn draft_and_conflicting_prs_show_state_appropriate_actions() {
     press(&mut view2, KeyCode::Enter);
     let screen2 = render(&view2, 200, 40);
     assert!(
-        screen2.contains("Conflicts"),
-        "conflicting PR should show Conflicts\n{screen2}"
+        screen2.contains("Resolve conflicts"),
+        "conflicting PR should show Resolve conflicts\n{screen2}"
     );
     press(&mut view2, KeyCode::Char('m'));
-    assert!(view2.prompt.is_none());
+    let sent = press(&mut view2, KeyCode::Char('y'));
     assert!(
-        view2
-            .message
-            .as_deref()
-            .is_some_and(|m| m.contains("merge conflicts"))
+        sent.iter().any(|e| matches!(
+            e,
+            Effect::Command(Command::CommentAdd { text, .. }, _) if text.contains("merge conflicts")
+        )),
+        "confirming conflict resolution should queue a prompt for the agent: {sent:?}"
+    );
+    assert!(
+        sent.iter()
+            .any(|e| matches!(e, Effect::Command(Command::CommentSend { .. }, _))),
+        "confirming conflict resolution should send the prompt immediately: {sent:?}"
+    );
+}
+
+#[test]
+fn pr_preview_menus_switch_merge_method_live_and_run_lifecycle_actions() {
+    let mut view = view_at(200);
+    let mut behind_pr = pr();
+    behind_pr.merge_state = Some("BEHIND".into());
+    card_with(&mut view, behind_pr);
+    choose(&mut view, &Act::PreviewPr(None));
+    press(&mut view, KeyCode::Enter);
+
+    // Default button shows the first allowed method (`Squash and merge`).
+    let initial = render(&view, 200, 40);
+    assert!(initial.contains("Squash and merge"), "{initial}");
+
+    // `M` opens the merge-method menu; choosing the second option switches the
+    // header button live to `Merge commit`.
+    press(&mut view, KeyCode::Char('M'));
+    let method_menu = render(&view, 200, 40);
+    assert!(method_menu.contains("✓ Squash and merge"), "{method_menu}");
+    assert!(method_menu.contains("Merge commit"), "{method_menu}");
+    press(&mut view, KeyCode::Down);
+    press(&mut view, KeyCode::Enter);
+    let switched = render(&view, 200, 40);
+    assert!(switched.contains("Merge commit"), "{switched}");
+
+    // `.` opens the overflow actions menu with lifecycle actions.
+    press(&mut view, KeyCode::Char('.'));
+    let more_menu = render(&view, 200, 40);
+    for want in [
+        "Convert to draft",
+        "Update branch",
+        "Copy pull request URL",
+        "Close pull request",
+    ] {
+        assert!(more_menu.contains(want), "missing {want:?}\n{more_menu}");
+    }
+    // Selecting the first item (`Convert to draft`) prompts and runs PrAction.
+    press(&mut view, KeyCode::Enter);
+    let effects = press(&mut view, KeyCode::Char('y'));
+    assert_eq!(
+        effects,
+        vec![Effect::PrAction {
+            pane: pane(&view),
+            url: "https://example.com/pull/12".into(),
+            action: termada_proto::PrLifecycleAction::ConvertToDraft,
+        }]
     );
 }
 

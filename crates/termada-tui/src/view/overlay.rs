@@ -185,19 +185,25 @@ pub enum Confirmed {
     /// Get these agents, which save no transcript, to save their
     /// conversations.
     SaveNotSaving(Vec<PaneId>),
-    /// Mark a draft pull request ready for review on GitHub.
-    PrReady {
+    /// Run a pull request lifecycle action on GitHub.
+    PrAction {
         /// The pane associated with the pull request.
         pane: PaneId,
         /// Canonical PR URL.
         url: String,
+        /// Lifecycle action to execute.
+        action: termada_proto::PrLifecycleAction,
     },
-    /// Disable GitHub auto-merge on a pull request.
-    PrDisableAutoMerge {
-        /// The pane associated with the pull request.
+    /// Ask the pane's agent to resolve merge conflicts on a pull request.
+    PrResolveConflicts {
+        /// The pane hosting the agent session.
         pane: PaneId,
-        /// Canonical PR URL.
-        url: String,
+        /// Pull request number.
+        number: u64,
+        /// Base branch name.
+        base: String,
+        /// Head branch name.
+        head: String,
     },
 }
 
