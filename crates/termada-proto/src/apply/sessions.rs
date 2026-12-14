@@ -235,6 +235,11 @@ impl Model {
                     }
                 }
             }
+            Event::SessionPrRemoved { session, url } => {
+                if let Some(s) = self.sessions.get_mut(session) {
+                    s.prs.retain(|known| known.url != *url);
+                }
+            }
             Event::SessionNoticeDelivered { session, .. } => {
                 if let Some(s) = self.sessions.get_mut(session) {
                     s.notice = None;

@@ -1577,3 +1577,75 @@ fn pr_preview_details_ci_chips_links_and_header_crumb_respond_to_clicks_and_ctrl
         "clicking auto-merge row again should toggle it back on:\n{toggled_on}"
     );
 }
+
+#[test]
+fn pr_preview_overflow_menu_removes_tracked_pr_from_chat() {
+    let mut view = view_at(200);
+    let p = pane(&view);
+    let url = "https://github.com/acme/other/pull/99".to_owned();
+    let mut tracked = termada_proto::TrackedPr::from_url(&url, NOW_MS).unwrap();
+    tracked.title = Some("Unrelated PR".into());
+    tracked.state = Some("OPEN".into());
+    let session = view.focused_session().unwrap().id;
+    view.model
+        .sessions
+        .get_mut(&session)
+        .unwrap()
+        .prs
+        .push(tracked);
+    let loaded = PullRequest {
+        number: 99,
+        title: "Unrelated PR".into(),
+        url: url.clone(),
+        state: "OPEN".into(),
+        base: "main".into(),
+        head: "feat/other".into(),
+        ..Default::default()
+    };
+    branch(&mut view, status());
+    answer(&mut view, PullRequestReply::default());
+    control::on_query(
+        &mut view,
+        QueryFor::TrackedPullRequest {
+            pane: p,
+            url: url.clone(),
+        },
+        Ok(QueryReply::PullRequest(PullRequestReply {
+            top: None,
+            pr: Some(loaded),
+            problem: None,
+            missing: None,
+        })),
+    );
+    control::toggle_card(&mut view, p);
+    choose(&mut view, &Act::PreviewPr(Some(url.clone())));
+    press(&mut view, KeyCode::Enter);
+
+    // Overflow menu lists `Remove from chat` for tracked PRs.
+    press(&mut view, KeyCode::Char('.'));
+    let menu = render(&view, 200, 40);
+    assert!(menu.contains("Remove from chat"), "{menu}");
+
+    // Move to `Remove from chat` and press Enter: emits SessionRemovePr and drops PR tab.
+    let items = termada_tui::menu::items(&view, termada_tui::menu::MenuTarget::PrActions(p));
+    let target_idx = items
+        .iter()
+        .position(|i| i.label == "Remove from chat")
+        .expect("Remove from chat item missing");
+    let mut cursor = 0usize;
+    while cursor != target_idx {
+        press(&mut view, KeyCode::Down);
+        cursor = termada_tui::menu::step(&items, cursor, true);
+    }
+    let effects = press(&mut view, KeyCode::Enter);
+    assert_eq!(
+        effects,
+        vec![Effect::Command(
+            Command::SessionRemovePr { pane: p, url },
+            termada_tui::control::After::Nothing,
+        )]
+    );
+    let panel = view.panel().expect("panel should stay open on Diff tab");
+    assert!(panel.pr.is_none());
+    assert_eq!(panel.tab, termada_tui::panel::PanelTab::Diff);
+}

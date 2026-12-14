@@ -3067,3 +3067,44 @@ fn redirecting_a_pr_url_replaces_the_old_entry_and_deduplicates_without_duplicat
     .unwrap();
     assert!(again.events.is_empty());
 }
+
+#[test]
+fn session_remove_pr_detaches_tracked_pr_and_is_idempotent() {
+    let mut m = Model::default();
+    let (_, _, pane) = new_workspace(&mut m);
+    let session = m.session_in(pane).unwrap().id;
+    let tracked =
+        termada_proto::TrackedPr::from_url("https://github.com/acme/app/pull/42", 100).unwrap();
+    run(
+        &mut m,
+        Command::SessionReportPr {
+            pane,
+            pr: tracked.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(m.sessions[&session].prs.len(), 1);
+
+    // Removing with a non-canonical URL (trailing slash / subpath) still matches and detaches.
+    run(
+        &mut m,
+        Command::SessionRemovePr {
+            pane,
+            url: "https://github.com/acme/app/pull/42/files".into(),
+        },
+    )
+    .unwrap();
+    assert!(m.sessions[&session].prs.is_empty());
+
+    // Removing again emits no event.
+    let again = decide(
+        &m,
+        &Command::SessionRemovePr {
+            pane,
+            url: tracked.url,
+        },
+        200,
+    )
+    .unwrap();
+    assert!(again.events.is_empty());
+}

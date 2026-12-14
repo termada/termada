@@ -117,6 +117,7 @@ fn decide_command(model: &Model, command: &Command, now_ms: i64) -> Result<Decis
         | Command::PaneWatchPr { .. }
         | Command::SessionReportPr { .. }
         | Command::SessionPrRedirected { .. }
+        | Command::SessionRemovePr { .. }
         | Command::Within { .. }
         | Command::PaneRightClick { .. }
         | Command::PaneSendText { .. }

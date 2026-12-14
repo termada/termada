@@ -404,6 +404,9 @@ pub enum Action {
     PrOpenBrowser,
     /// Ask the pane's agent to resolve merge conflicts on the current PR.
     PrResolveConflicts,
+    /// Detach the currently inspected pull request from this session's list
+    /// without changing anything on GitHub.
+    PrRemoveFromChat,
 }
 
 impl Action {
@@ -578,6 +581,7 @@ impl Action {
             Self::PrCopyUrl => "Copy pull request URL".into(),
             Self::PrOpenBrowser => "Open pull request on GitHub".into(),
             Self::PrResolveConflicts => "Ask agent to resolve merge conflicts".into(),
+            Self::PrRemoveFromChat => "Remove pull request from chat".into(),
         }
     }
 }

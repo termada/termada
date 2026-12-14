@@ -753,8 +753,39 @@ pub(super) fn dispatch_action(view: &mut ClientView, action: Action) -> Vec<Effe
             ask_resolve_conflicts(view, pane);
             Vec::new()
         }
+        Action::PrRemoveFromChat => remove_from_chat(view, pane),
         _ => Vec::new(),
     }
+}
+
+fn remove_from_chat(view: &mut ClientView, pane: PaneId) -> Vec<Effect> {
+    let Some(url) = pr_url_for(view) else {
+        return Vec::new();
+    };
+    let (number, sub_tab) = view
+        .panel()
+        .and_then(|p| p.pr.as_ref())
+        .map_or((0, PrSubTab::Summary), |t| (t.number, t.sub_tab));
+    let next_url = pr_list(view, pane)
+        .into_iter()
+        .find(|(u, _, _)| !same_pr_url(u, &url))
+        .map(|(u, _, _)| u);
+    let mut effects = vec![Effect::Command(
+        Command::SessionRemovePr { pane, url },
+        After::Nothing,
+    )];
+    if let Some(other) = next_url {
+        effects.extend(open(view, pane, Some(other), sub_tab));
+    } else if let Some(panel) = view.panel_mut() {
+        panel.pr = None;
+        panel.tab = PanelTab::Diff;
+    }
+    if number > 0 {
+        view.tell(format!("removed #{number} from this chat"));
+    } else {
+        view.tell("removed pull request from this chat");
+    }
+    effects
 }
 
 fn pr_url_for(view: &ClientView) -> Option<String> {

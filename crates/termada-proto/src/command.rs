@@ -389,6 +389,13 @@ pub enum Command {
         /// The canonical pull request record returned by GitHub.
         pr: Box<crate::TrackedPr>,
     },
+    /// Stop tracking a pull request URL on `pane`'s session without changing
+    /// anything on GitHub.
+    SessionRemovePr {
+        pane: PaneId,
+        /// The tracked pull request URL to detach from the session.
+        url: String,
+    },
     /// Keep `schedule`, in place of any of the same name.
     ScheduleSet { schedule: crate::Schedule },
     /// Drop the schedule called `name`.

@@ -358,6 +358,25 @@ pub(super) fn answer(
             )?;
             ok()
         }
+        Method::PaneRemovePr(p) => {
+            let pane = find_pane(&client_model(client)?, &p.pane_id)?;
+            let url = p.url.trim();
+            if url.is_empty() {
+                return Err(Fail::new(
+                    "invalid_params",
+                    "url must be a non-empty pull request URL",
+                ));
+            }
+            command(
+                client,
+                "pane_remove_pr_failed",
+                Command::SessionRemovePr {
+                    pane,
+                    url: url.to_owned(),
+                },
+            )?;
+            ok()
+        }
         // Routed to the report socket or an event stream before a request
         // gets here.
         Method::PaneReportAgent(_)
