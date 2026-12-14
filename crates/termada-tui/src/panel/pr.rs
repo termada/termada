@@ -276,6 +276,43 @@ impl PrCodeState {
         self.jump_to_file(fi);
     }
 
+    /// Folds all files when any is open, or unfolds all files when every file is folded.
+    pub fn toggle_all_folds(&mut self) {
+        let Some(reply) = self.reply.as_ref().filter(|r| r.problem.is_none()) else {
+            return;
+        };
+        if reply.view.files.is_empty() {
+            return;
+        }
+        let all_folded = reply
+            .view
+            .files
+            .iter()
+            .all(|f| self.folded.contains(&f.path));
+        if all_folded {
+            self.folded.clear();
+        } else {
+            self.folded = reply.view.files.iter().map(|f| f.path.clone()).collect();
+        }
+        let active = self.file;
+        self.relayout();
+        self.jump_to_file(active);
+    }
+
+    /// Unfolds file `fi` (if folded) and jumps cursor and scroll to its heading.
+    pub fn unfold_and_jump(&mut self, fi: usize) {
+        if let Some(path) = self
+            .reply
+            .as_ref()
+            .and_then(|r| r.view.files.get(fi))
+            .map(|f| f.path.clone())
+            && self.folded.remove(&path)
+        {
+            self.relayout();
+        }
+        self.jump_to_file(fi);
+    }
+
     /// Moves cursor to `row`, adjusting `scroll` within `page` rows.
     pub fn move_to(&mut self, row: usize, page: usize) {
         let row = row.min(self.rows.len().saturating_sub(1));
@@ -360,8 +397,9 @@ pub struct PrTab {
     pub sub_tab: PrSubTab,
     /// Scroll offset in the Summary sub-tab.
     pub summary_scroll: usize,
-    /// Whether `<details>` blocks are expanded in Markdown rendering.
-    pub expand_details: bool,
+    /// Expanded `<details>` blocks, keyed by `(timeline_item_index, block_index)`
+    /// where `None` is the Summary description and `Some(i)` is Timeline item `i`.
+    pub expanded_details: BTreeSet<(Option<usize>, usize)>,
     /// Triage items built from the loaded PR's failing checks and comments.
     pub items: Vec<FeedbackItem>,
     /// Highlighted row among visible Timeline triage items.
@@ -370,13 +408,13 @@ pub struct PrTab {
     pub show_all: bool,
     /// Vertical scroll offset for the selected Timeline item's detail preview.
     pub detail_scroll: usize,
-    /// True while a `Job::PrMerge` is running for this PR.
+    /// True while a PR lifecycle or merge job is running for this PR.
     pub merging: bool,
     /// Full PR diff state for the `Code` sub-tab.
     pub code: PrCodeState,
-    /// Signature `(url, failed_checks, comments_len)` of the last synced PR
-    /// so background refreshes preserve checkbox selections when unchanged.
-    synced: Option<(String, usize, usize)>,
+    /// True after the first `sync_from` so routine refreshes preserve `show_all`
+    /// and per-item checkbox selections.
+    initialized: bool,
 }
 
 impl PrTab {
@@ -388,14 +426,43 @@ impl PrTab {
             repo,
             sub_tab,
             summary_scroll: 0,
-            expand_details: false,
+            expanded_details: BTreeSet::new(),
             items: Vec::new(),
             cursor: 0,
             show_all: false,
             detail_scroll: 0,
             merging: false,
             code: PrCodeState::default(),
-            synced: None,
+            initialized: false,
+        }
+    }
+
+    /// True when `<details>` block `block` is expanded in `scope` (`None` = Summary,
+    /// `Some(item_idx)` = Timeline item `item_idx`).
+    pub fn is_detail_expanded(&self, scope: Option<usize>, block: usize) -> bool {
+        self.expanded_details.contains(&(scope, block))
+    }
+
+    /// Toggles one `<details>` block in `scope`.
+    pub fn toggle_detail(&mut self, scope: Option<usize>, block: usize) {
+        if !self.expanded_details.remove(&(scope, block)) {
+            self.expanded_details.insert((scope, block));
+        }
+    }
+
+    /// Expands all `<details>` blocks in `scope` if any is collapsed; otherwise
+    /// collapses all of them.
+    pub fn toggle_all_details(&mut self, scope: Option<usize>, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let all_open = (0..count).all(|b| self.expanded_details.contains(&(scope, b)));
+        if all_open {
+            self.expanded_details.retain(|(s, _)| *s != scope);
+        } else {
+            for b in 0..count {
+                self.expanded_details.insert((scope, b));
+            }
         }
     }
 
@@ -409,7 +476,7 @@ impl PrTab {
     }
 
     /// Updates metadata and triage items from a loaded [`PullRequest`],
-    /// preserving the user's checkbox selections across routine refreshes.
+    /// preserving the user's checkbox selections and highlighted item across refreshes.
     pub fn sync_from(&mut self, pr: &PullRequest) {
         self.number = pr.number;
         if let Some(tracked) = TrackedPr::from_url(&pr.url, 0) {
@@ -420,21 +487,43 @@ impl PrTab {
                 self.url = tracked.url;
             }
         }
-        let failed = pr
-            .checks
+        let prev_checked: std::collections::HashMap<String, bool> = self
+            .items
             .iter()
-            .filter(|c| c.state == PrCheckState::Failed)
-            .count();
-        let sig = (pr.url.clone(), failed, pr.comments.len());
-        if self.synced.as_ref() == Some(&sig) {
-            return;
+            .map(|item| (item_identity(item), item.checked))
+            .collect();
+        let prev_current = self.current().map(item_identity);
+        let mut next_items = build_items(pr);
+        if self.initialized {
+            for item in &mut next_items {
+                if let Some(&was_checked) = prev_checked.get(&item_identity(item)) {
+                    item.checked = was_checked;
+                }
+            }
         }
-        self.synced = Some(sig);
-        self.items = build_items(pr);
-        self.show_all = !self.items.is_empty() && self.items.iter().all(FeedbackItem::is_settled);
-        let vis_len = self.visible_indices().len();
-        self.cursor = self.cursor.min(vis_len.saturating_sub(1));
-        self.detail_scroll = 0;
+        self.items = next_items;
+        if !self.initialized {
+            self.show_all =
+                !self.items.is_empty() && self.items.iter().all(FeedbackItem::is_settled);
+            self.initialized = true;
+        }
+        let visible = self.visible_indices();
+        if let Some(id) = prev_current
+            && let Some(pos) = visible
+                .iter()
+                .position(|&i| item_identity(&self.items[i]) == id)
+        {
+            self.cursor = pos;
+        } else {
+            self.cursor = self.cursor.min(visible.len().saturating_sub(1));
+            self.detail_scroll = 0;
+        }
+    }
+
+    /// Item index in [`Self::items`] currently highlighted by [`Self::cursor`].
+    pub fn current_item_index(&self) -> Option<usize> {
+        let visible = self.visible_indices();
+        visible.get(self.cursor).copied()
     }
 
     /// Indices into [`Self::items`] currently visible under [`Self::show_all`].
@@ -464,6 +553,25 @@ impl PrTab {
     /// Number of settled (resolved, outdated, or automated) items.
     pub fn settled_count(&self) -> usize {
         self.items.iter().filter(|item| item.is_settled()).count()
+    }
+}
+
+/// Stable key for matching a [`FeedbackItem`] across PR refreshes.
+fn item_identity(item: &FeedbackItem) -> String {
+    if let Some(url) = &item.url {
+        return url.clone();
+    }
+    match &item.kind {
+        FeedbackKind::Check { name } => format!("check:{name}"),
+        FeedbackKind::Inline {
+            author, path, line, ..
+        } => format!(
+            "inline:{author}:{}:{:?}:{}",
+            path.display(),
+            line,
+            item.at_ms
+        ),
+        FeedbackKind::Conversation { author, .. } => format!("conv:{author}:{}", item.at_ms),
     }
 }
 
@@ -615,5 +723,64 @@ mod tests {
             initial_method_index(&methods, Some(PrMergeMethod::Rebase)),
             1
         );
+    }
+
+    #[test]
+    fn sync_from_preserves_checkmarks_and_updates_edited_or_resolved_comments() {
+        let mut pr = open_pr();
+        pr.comments.push(termada_proto::PrComment {
+            author: "alice".into(),
+            body: "Original text".into(),
+            path: Some("src/a.rs".into()),
+            line: Some(10),
+            hunk: Vec::new(),
+            at_ms: 100,
+            url: Some("https://github.com/acme/app/pull/10#r1".into()),
+            resolved: false,
+            outdated: false,
+            automated: false,
+        });
+        let mut tab = PrTab::new(
+            pr.url.clone(),
+            pr.number,
+            "acme/app".into(),
+            PrSubTab::Timeline,
+        );
+        tab.sync_from(&pr);
+        assert!(tab.items[0].checked);
+        // User unchecks item 0.
+        tab.items[0].checked = false;
+
+        // Refresh edits the comment body and adds a second comment: item 0 stays unchecked,
+        // its body updates, and the new item starts checked.
+        pr.comments[0].body = "Updated text".into();
+        pr.comments.push(termada_proto::PrComment {
+            author: "bob".into(),
+            body: "Second comment".into(),
+            path: None,
+            line: None,
+            hunk: Vec::new(),
+            at_ms: 200,
+            url: Some("https://github.com/acme/app/pull/10#c2".into()),
+            resolved: false,
+            outdated: false,
+            automated: false,
+        });
+        tab.sync_from(&pr);
+        assert_eq!(tab.items.len(), 2);
+        assert_eq!(tab.items[0].body, "Updated text");
+        assert!(
+            !tab.items[0].checked,
+            "existing unchecked selection must survive refresh"
+        );
+        assert!(
+            tab.items[1].checked,
+            "new open comment should default to checked"
+        );
+
+        // Resolving item 0 (same comment count) updates its settled status immediately.
+        pr.comments[0].resolved = true;
+        tab.sync_from(&pr);
+        assert!(tab.items[0].is_settled());
     }
 }

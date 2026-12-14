@@ -1414,3 +1414,166 @@ fn pr_preview_code_subtab_lazily_fetches_and_renders_pr_diff() {
     assert!(folded.contains("▸ M src/store.rs"), "{folded}");
     assert!(!folded.contains("+    250"), "{folded}");
 }
+
+#[test]
+fn pr_preview_details_ci_chips_links_and_header_crumb_respond_to_clicks_and_ctrl_scroll() {
+    use ratatui::layout::Position;
+    use termada_proto::{Mods, MouseButton, MouseInput, MouseKind};
+
+    let mut view = view_at(160);
+    let mut rich = pr();
+    rich.body = "See [spec](https://example.com/spec).\n\n\
+<details><summary>First section</summary>\nAlpha hidden body.\n</details>\n\
+<details><summary>Second section</summary>\nBeta hidden body.\n</details>\n"
+        .to_owned()
+        + &"Filler line.\n".repeat(40)
+        + "Bottom marker line.";
+    rich.auto_merge_allowed = true;
+    card_with(&mut view, rich);
+    choose(&mut view, &Act::PreviewPr(None));
+    press(&mut view, KeyCode::Enter);
+
+    let area = Rect::new(0, 0, 160, 40);
+    let screen = render(&view, 160, 40);
+    assert!(screen.contains("▸ First section"), "{screen}");
+    assert!(screen.contains("▸ Second section"), "{screen}");
+    assert!(!screen.contains("Alpha hidden body."), "{screen}");
+    assert!(!screen.contains("Beta hidden body."), "{screen}");
+
+    // Locate the exact row and column of `▸ First section` on screen and click it.
+    let find_pos = |rendered: &str, needle: &str| -> Position {
+        for (row, line) in rendered.lines().enumerate() {
+            if let Some(byte_idx) = line.find(needle) {
+                let col = unicode_width::UnicodeWidthStr::width(&line[..byte_idx]);
+                return Position::new(u16::try_from(col).unwrap(), u16::try_from(row).unwrap());
+            }
+        }
+        panic!("could not find {needle:?} in:\n{rendered}");
+    };
+
+    let first_pos = find_pos(&screen, "▸ First section");
+    control::mouse(
+        &mut view,
+        area,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: first_pos.x + 1,
+            row: first_pos.y,
+            mods: Mods::NONE,
+        },
+    );
+    let after_first = render(&view, 160, 40);
+    assert!(after_first.contains("▾ First section"), "{after_first}");
+    assert!(after_first.contains("Alpha hidden body."), "{after_first}");
+    assert!(
+        !after_first.contains("Beta hidden body."),
+        "clicking First section must not expand Second section\n{after_first}"
+    );
+
+    // Clicking the inline Markdown link opens its URL.
+    let link_pos = find_pos(&after_first, "spec");
+    let opened_link = control::mouse(
+        &mut view,
+        area,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: link_pos.x,
+            row: link_pos.y,
+            mods: Mods::NONE,
+        },
+    );
+    assert_eq!(
+        opened_link,
+        vec![Effect::Open("https://example.com/spec".into())]
+    );
+
+    // Ctrl-d scrolls Summary down without being swallowed by panel_key.
+    for _ in 0..4 {
+        let mut ctrl_d = KeyInput::press(KeyCode::Char('d'));
+        ctrl_d.mods = Mods::CTRL;
+        let _ = control::key(&mut view, area, ctrl_d);
+    }
+    let scrolled = render(&view, 160, 40);
+    assert!(
+        scrolled.contains("Bottom marker line."),
+        "Ctrl-d must scroll PR Preview Summary\n{scrolled}"
+    );
+
+    // Switch to Timeline: clicking the CI check chip opens the check URL, while
+    // clicking the header `PR #12 ↗` always opens the PR URL (not the selected item).
+    press(&mut view, KeyCode::Char('l'));
+    let timeline = render(&view, 160, 40);
+    let check_pos = find_pos(&timeline, "test");
+    let opened_check = control::mouse(
+        &mut view,
+        area,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: check_pos.x,
+            row: check_pos.y,
+            mods: Mods::NONE,
+        },
+    );
+    assert_eq!(
+        opened_check,
+        vec![Effect::Open("https://ci.example.com/test".into())]
+    );
+
+    let crumb_pos = find_pos(&timeline, "PR #12 ↗");
+    let opened_pr = control::mouse(
+        &mut view,
+        area,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: crumb_pos.x,
+            row: crumb_pos.y,
+            mods: Mods::NONE,
+        },
+    );
+    assert_eq!(
+        opened_pr,
+        vec![Effect::Open("https://example.com/pull/12".into())]
+    );
+
+    // Merge chooser exposes a clickable auto-merge toggle when repo allows it.
+    // Because checks are failing and auto_merge_allowed is true, auto starts enabled.
+    press(&mut view, KeyCode::Char('m'));
+    let modal = render(&view, 160, 40);
+    assert!(
+        modal.contains("[✓] Auto-merge when checks pass"),
+        "expected auto-merge checked initially:\n{modal}"
+    );
+    let auto_pos = find_pos(&modal, "Auto-merge when checks pass");
+    control::mouse(
+        &mut view,
+        area,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: auto_pos.x + 1,
+            row: auto_pos.y,
+            mods: Mods::NONE,
+        },
+    );
+    let toggled_off = render(&view, 160, 40);
+    assert!(
+        toggled_off.contains("[ ] Auto-merge when checks pass")
+            && toggled_off.contains("Merge pull request #12"),
+        "clicking auto-merge row should toggle it off:\n{toggled_off}"
+    );
+    control::mouse(
+        &mut view,
+        area,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: auto_pos.x + 1,
+            row: auto_pos.y,
+            mods: Mods::NONE,
+        },
+    );
+    let toggled_on = render(&view, 160, 40);
+    assert!(
+        toggled_on.contains("[✓] Auto-merge when checks pass")
+            && toggled_on.contains("Auto-merge pull request #12"),
+        "clicking auto-merge row again should toggle it back on:\n{toggled_on}"
+    );
+}

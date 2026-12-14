@@ -16,9 +16,15 @@ pub(in crate::control) fn panel_key(
     area: Rect,
     key: &KeyInput,
 ) -> Vec<Effect> {
-    if key.kind == KeyKind::Release || key.mods.contains(Mods::CTRL) || key.mods.contains(Mods::ALT)
-    {
+    if key.kind == KeyKind::Release || key.mods.contains(Mods::ALT) {
         return Vec::new();
+    }
+    if key.mods.contains(Mods::CTRL) {
+        let is_pr_scroll = view.panel().is_some_and(|p| p.tab == PanelTab::PullRequest)
+            && matches!(key.code, KeyCode::Char('d' | 'u'));
+        if !is_pr_scroll {
+            return Vec::new();
+        }
     }
     let body = where_drawn(view, area).map(|(_, p)| p.body);
     let page = body.map_or(1, |b| usize::from(b.height.max(1)));

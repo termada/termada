@@ -10,9 +10,10 @@ use unicode_width::UnicodeWidthStr;
 use super::pr_code;
 pub use super::pr_code::CodeHit;
 use super::pr_format::{
-    StyledLine, detail_heading, detail_lines, format_loc, markdown_lines, single_line,
+    LineAction, RenderedLine, StyledLine, detail_heading, detail_lines, details_count, format_loc,
+    markdown_lines, single_line,
 };
-use super::pr_header::{self, HeaderLayout};
+use super::pr_header::{self, HeaderLayout, PrIcons};
 use super::{centred, centred_lines, dim, fill, put, truncate};
 use crate::layout::{self, WidthClass};
 use crate::panel::{FeedbackItem, FeedbackKind, Panel, PrSubTab, PrTab};
@@ -20,10 +21,17 @@ use crate::theme::Palette;
 use crate::view::ClientView;
 
 /// What a mouse click inside the PR Preview body hits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PrHit {
-    /// Open the PR on GitHub.
+    /// Open the PR itself on GitHub (from the header crumb).
     OpenBrowser,
+    /// Open the selected Timeline item (or PR fallback) on GitHub.
+    OpenItem,
+    /// Open a specific URL (CI check run, inline link, or check URL line).
+    OpenUrl(String),
+    /// Toggle a specific `<details>` block (`item: None` = Summary,
+    /// `Some(idx)` = Timeline item `idx`).
+    ToggleDetails { item: Option<usize>, block: usize },
     /// Switch to the previous PR tracked on this session.
     PrevPr,
     /// Switch to the next PR tracked on this session.
@@ -73,6 +81,15 @@ struct ListRow {
     checkbox: Rect,
 }
 
+/// One laid-out CI check chip (or `+N more` overflow chip) in the Timeline strip.
+#[derive(Debug, Clone)]
+struct CheckChip {
+    rect: Rect,
+    text: String,
+    state: Option<PrCheckState>,
+    url: Option<String>,
+}
+
 /// Interactive rectangles computed once and shared by drawing and hit-testing.
 #[derive(Debug, Default)]
 struct PrLayout {
@@ -81,6 +98,7 @@ struct PrLayout {
     content: Rect,
     // Timeline-only sub-regions:
     checks: Rect,
+    check_chips: Vec<CheckChip>,
     sep_checks: Rect,
     list: Rect,
     sep_detail: Rect,
@@ -204,9 +222,13 @@ fn compute_layout(
     // Timeline layout.
     if pr_tab.sub_tab == PrSubTab::Timeline {
         let mut body = content;
-        let check_rows = pr.map_or(0, |p| checks_height(p, body.width));
+        let icons = PrIcons::for_view(view);
+        let check_rows = pr.map_or(0, |p| checks_height(p, body.width, icons));
         if check_rows > 0 && body.height > check_rows + 4 {
             l.checks = take_top(&mut body, check_rows);
+            if let Some(pr) = pr {
+                l.check_chips = layout_checks(pr, l.checks, icons);
+            }
             l.sep_checks = take_top(&mut body, 1);
         }
         if body.height >= 4 {
@@ -337,44 +359,127 @@ fn toggle_all_label(pr_tab: &PrTab, narrow: bool) -> String {
     }
 }
 
-fn checks_height(pr: &PullRequest, width: u16) -> u16 {
+fn check_icon(state: PrCheckState, icons: PrIcons) -> &'static str {
+    match state {
+        PrCheckState::Passed => icons.passed,
+        PrCheckState::Failed => icons.failed,
+        PrCheckState::Pending => icons.pending,
+        PrCheckState::Skipped => "○",
+    }
+}
+
+fn checks_height(pr: &PullRequest, width: u16, icons: PrIcons) -> u16 {
     if pr.checks.is_empty() || width < 16 {
         return 0;
     }
-    let lines = wrap_checks_lines(pr, usize::from(width.saturating_sub(2)));
-    u16::try_from(lines.len().min(3)).unwrap_or(3)
+    let probe = Rect {
+        x: 0,
+        y: 0,
+        width,
+        height: 3,
+    };
+    let chips = layout_checks(pr, probe, icons);
+    chips.iter().map(|c| c.rect.y + 1).max().unwrap_or(0).min(3)
 }
 
-fn wrap_checks_lines(pr: &PullRequest, width: usize) -> Vec<StyledLine> {
-    let mut lines: Vec<StyledLine> = Vec::new();
-    let mut cur: StyledLine = Vec::new();
-    let mut used = 0usize;
+/// Computes wrapped CI check chips inside `area` (up to `area.height` rows,
+/// appending `+N more` on the final row when truncated). Shared by height
+/// calculation, drawing, and click hit-testing.
+fn layout_checks(pr: &PullRequest, area: Rect, icons: PrIcons) -> Vec<CheckChip> {
+    if pr.checks.is_empty() || area.width < 16 || area.height == 0 {
+        return Vec::new();
+    }
+    let max_w = usize::from(area.width.saturating_sub(2));
+    let mut chips = Vec::new();
+    let mut row = 0u16;
+    let mut x = 1u16;
+    let total = pr.checks.len();
     for (idx, check) in pr.checks.iter().enumerate() {
-        let icon = match check.state {
-            PrCheckState::Passed => "✓",
-            PrCheckState::Failed => "✗",
-            PrCheckState::Pending => "●",
-            PrCheckState::Skipped => "○",
-        };
-        let sep = if used == 0 { "" } else { "  " };
-        let piece = format!("{sep}{icon} {}", check.name);
-        let pw = piece.width();
-        if used > 0 && used + pw > width {
-            lines.push(std::mem::take(&mut cur));
-            let piece = format!("{icon} {}", check.name);
-            let pw = piece.width();
-            cur.push((piece, Style::default()));
-            used = pw;
+        let icon = check_icon(check.state, icons);
+        let piece = format!("{icon} {}", check.name);
+        let pw = layout::cells(piece.width());
+        let sep = if x > 1 { 2 } else { 0 };
+        let on_last_row = row + 1 >= area.height;
+        let remaining_after = total.saturating_sub(idx + 1);
+        let more_reserve = if on_last_row && remaining_after > 0 {
+            layout::cells(format!("  +{remaining_after} more").width())
         } else {
-            cur.push((piece, Style::default()));
-            used += pw;
+            0
+        };
+        if usize::from(x + sep + pw + more_reserve) > max_w + 1 && x > 1 {
+            if on_last_row {
+                let remaining = total.saturating_sub(idx);
+                let more = format!("+{remaining} more");
+                let room = usize::from(area.width.saturating_sub(x + sep + 1));
+                let text = truncate(&more, room);
+                let w = layout::cells(text.width());
+                if w > 0 {
+                    chips.push(CheckChip {
+                        rect: Rect {
+                            x: area.x + x + sep,
+                            y: area.y + row,
+                            width: w,
+                            height: 1,
+                        },
+                        text,
+                        state: None,
+                        url: None,
+                    });
+                }
+                break;
+            }
+            row += 1;
+            x = 1;
+        } else {
+            x += sep;
         }
-        let _ = idx;
+        let room = usize::from(area.width.saturating_sub(x + 1 + more_reserve));
+        let text = truncate(&piece, room);
+        let w = layout::cells(text.width());
+        if w > 0 {
+            chips.push(CheckChip {
+                rect: Rect {
+                    x: area.x + x,
+                    y: area.y + row,
+                    width: w,
+                    height: 1,
+                },
+                text,
+                state: Some(check.state),
+                url: check.url.clone(),
+            });
+            x += w;
+        }
     }
-    if !cur.is_empty() {
-        lines.push(cur);
+    chips
+}
+
+/// Returns `(scope, count)` of `<details>` blocks in the active PR view
+/// (`None` for Summary, `Some(item_idx)` for Timeline's highlighted item).
+pub fn current_details_count(
+    view: &ClientView,
+    panel: &Panel,
+    pr_tab: &PrTab,
+) -> (Option<usize>, usize) {
+    match pr_tab.sub_tab {
+        PrSubTab::Summary => {
+            let count = current_reply(view, panel)
+                .and_then(|r| r.pr.as_ref())
+                .map_or(0, |pr| details_count(&pr.body));
+            (None, count)
+        }
+        PrSubTab::Timeline => {
+            let Some(item_idx) = pr_tab.current_item_index() else {
+                return (None, 0);
+            };
+            let count = pr_tab
+                .items
+                .get(item_idx)
+                .map_or(0, |item| details_count(&item.body));
+            (Some(item_idx), count)
+        }
+        PrSubTab::Code => (None, 0),
     }
-    lines
 }
 
 /// Summary scroll bounds `(max_scroll, page_height)` for `area`.
@@ -390,7 +495,7 @@ pub fn summary_scroll_bounds(
         return (0, usize::from(l.content.height.max(1)));
     };
     let width = usize::from(l.content.width.saturating_sub(2)).max(8);
-    let lines = summary_lines(pr, width, pr_tab.expand_details, &view.palette);
+    let lines = summary_lines(pr, width, pr_tab, &view.palette);
     let page = usize::from(l.content.height.max(1));
     (lines.len().saturating_sub(page), page)
 }
@@ -405,7 +510,10 @@ pub fn detail_scroll_bounds(
     let pr = current_reply(view, panel).and_then(|r| r.pr.as_ref());
     let l = compute_layout(view, area, panel, pr_tab, pr);
     let page = usize::from(l.detail.height.saturating_sub(1).max(1));
-    let Some(item) = pr_tab.current() else {
+    let Some(item_idx) = pr_tab.current_item_index() else {
+        return (0, page);
+    };
+    let Some(item) = pr_tab.items.get(item_idx) else {
         return (0, page);
     };
     let width = usize::from(l.detail.width.saturating_sub(2)).max(8);
@@ -413,7 +521,7 @@ pub fn detail_scroll_bounds(
         item,
         view.now_ms,
         width,
-        pr_tab.expand_details,
+        &|b| pr_tab.is_detail_expanded(Some(item_idx), b),
         &view.palette,
     );
     (lines.len().saturating_sub(page), page)
@@ -426,7 +534,33 @@ pub fn hit(view: &ClientView, area: Rect, panel: &Panel, pr_tab: &PrTab, at: Pos
     if let Some(hit) = pr_header::hit(&l.header, at) {
         return hit;
     }
+    if pr_tab.sub_tab == PrSubTab::Summary
+        && l.content.contains(at)
+        && let Some(pr) = pr
+    {
+        let width = usize::from(l.content.width.saturating_sub(2)).max(8);
+        let lines = summary_lines(pr, width, pr_tab, &view.palette);
+        let page = usize::from(l.content.height);
+        let skip = pr_tab.summary_scroll.min(lines.len().saturating_sub(page));
+        let idx = skip + usize::from(at.y - l.content.y);
+        if let Some(action) = lines.get(idx).and_then(|line| line.action.as_ref()) {
+            return match action {
+                LineAction::Details(block) => PrHit::ToggleDetails {
+                    item: None,
+                    block: *block,
+                },
+                LineAction::OpenUrl(url) => PrHit::OpenUrl(url.clone()),
+            };
+        }
+    }
     if pr_tab.sub_tab == PrSubTab::Timeline {
+        for chip in &l.check_chips {
+            if chip.rect.contains(at)
+                && let Some(url) = &chip.url
+            {
+                return PrHit::OpenUrl(url.clone());
+            }
+        }
         if l.btn_send.is_some_and(|r| r.contains(at)) {
             return PrHit::Send;
         }
@@ -437,7 +571,7 @@ pub fn hit(view: &ClientView, area: Rect, panel: &Panel, pr_tab: &PrTab, at: Pos
             return PrHit::ToggleAll;
         }
         if l.btn_open.is_some_and(|r| r.contains(at)) {
-            return PrHit::OpenBrowser;
+            return PrHit::OpenItem;
         }
         for row in &l.rows {
             if row.checkbox.contains(at) {
@@ -445,6 +579,38 @@ pub fn hit(view: &ClientView, area: Rect, panel: &Panel, pr_tab: &PrTab, at: Pos
             }
             if row.rect.contains(at) {
                 return PrHit::Row(row.visible_index);
+            }
+        }
+        if l.detail.contains(at)
+            && let Some(item_idx) = pr_tab.current_item_index()
+            && let Some(item) = pr_tab.items.get(item_idx)
+        {
+            if at.y == l.detail.y {
+                if item.url.is_some() {
+                    return PrHit::OpenItem;
+                }
+            } else {
+                let body_h = l.detail.height.saturating_sub(1);
+                let width = usize::from(l.detail.width.saturating_sub(2)).max(8);
+                let lines = detail_lines(
+                    item,
+                    view.now_ms,
+                    width,
+                    &|b| pr_tab.is_detail_expanded(Some(item_idx), b),
+                    &view.palette,
+                );
+                let page = usize::from(body_h);
+                let skip = pr_tab.detail_scroll.min(lines.len().saturating_sub(page));
+                let idx = skip + usize::from(at.y - (l.detail.y + 1));
+                if let Some(action) = lines.get(idx).and_then(|line| line.action.as_ref()) {
+                    return match action {
+                        LineAction::Details(block) => PrHit::ToggleDetails {
+                            item: Some(item_idx),
+                            block: *block,
+                        },
+                        LineAction::OpenUrl(url) => PrHit::OpenUrl(url.clone()),
+                    };
+                }
             }
         }
     }
@@ -506,18 +672,13 @@ pub fn draw(buf: &mut Buffer, area: Rect, view: &ClientView, panel: &Panel, curs
 
     match pr_tab.sub_tab {
         PrSubTab::Summary => draw_summary(buf, l.content, pr, pr_tab, p),
-        PrSubTab::Timeline => draw_timeline(buf, &l, view, panel, pr, pr_tab, cursor_style),
+        PrSubTab::Timeline => draw_timeline(buf, &l, view, panel, pr_tab, cursor_style),
         PrSubTab::Code => pr_code::draw(buf, l.content, view, &pr_tab.code, cursor_style),
     }
 }
 
-fn summary_lines(
-    pr: &PullRequest,
-    width: usize,
-    expand_details: bool,
-    p: &Palette,
-) -> Vec<StyledLine> {
-    let mut out: Vec<StyledLine> = Vec::new();
+fn summary_lines(pr: &PullRequest, width: usize, pr_tab: &PrTab, p: &Palette) -> Vec<RenderedLine> {
+    let mut out: Vec<RenderedLine> = Vec::new();
     let dim_s = Style::new().fg(p.overlay0);
     let label_s = Style::new().fg(p.subtext0).add_modifier(Modifier::BOLD);
 
@@ -542,7 +703,7 @@ fn summary_lines(
                 _ => {}
             }
         }
-        out.push(line);
+        out.push(RenderedLine::plain(line));
     }
     if !pr.labels.is_empty() {
         let mut line = vec![("Labels     ".to_owned(), label_s)];
@@ -552,15 +713,23 @@ fn summary_lines(
             }
             line.push((format!(" {lbl} "), Style::new().fg(p.blue).bg(p.surface0)));
         }
-        out.push(line);
+        out.push(RenderedLine::plain(line));
     }
     if !out.is_empty() {
-        out.push(Vec::new());
+        out.push(RenderedLine::blank());
     }
     if pr.body.trim().is_empty() {
-        out.push(vec![("No description provided.".to_owned(), dim_s)]);
+        out.push(RenderedLine::plain(vec![(
+            "No description provided.".to_owned(),
+            dim_s,
+        )]));
     } else {
-        out.extend(markdown_lines(&pr.body, width, expand_details, p));
+        out.extend(markdown_lines(
+            &pr.body,
+            width,
+            &|b| pr_tab.is_detail_expanded(None, b),
+            p,
+        ));
     }
     out
 }
@@ -570,18 +739,18 @@ fn draw_summary(buf: &mut Buffer, area: Rect, pr: &PullRequest, pr_tab: &PrTab, 
         return;
     }
     let width = usize::from(area.width.saturating_sub(2)).max(8);
-    let lines = summary_lines(pr, width, pr_tab.expand_details, p);
+    let lines = summary_lines(pr, width, pr_tab, p);
     let page = usize::from(area.height);
     let max_scroll = lines.len().saturating_sub(page);
     let skip = pr_tab.summary_scroll.min(max_scroll);
-    for (row_offset, spans) in lines.iter().skip(skip).take(page).enumerate() {
+    for (row_offset, line) in lines.iter().skip(skip).take(page).enumerate() {
         let rect = Rect {
             x: area.x + 1,
             y: area.y + u16::try_from(row_offset).unwrap_or(0),
             width: area.width.saturating_sub(2),
             height: 1,
         };
-        draw_styled_line(buf, rect, spans);
+        draw_styled_line(buf, rect, &line.spans);
     }
 }
 
@@ -590,14 +759,13 @@ fn draw_timeline(
     l: &PrLayout,
     view: &ClientView,
     panel: &Panel,
-    pr: &PullRequest,
     pr_tab: &PrTab,
     cursor_style: Style,
 ) {
     let p = &view.palette;
     // Checks strip at top of Timeline.
     if l.checks.height > 0 {
-        draw_checks(buf, l.checks, pr, p);
+        draw_checks(buf, &l.check_chips, p);
         fill(buf, l.sep_checks, "─", dim());
     }
 
@@ -666,7 +834,8 @@ fn draw_timeline(
         // Detail pane for selected item.
         if l.detail.height > 0
             && l.detail.width > 4
-            && let Some(item) = pr_tab.current()
+            && let Some(item_idx) = pr_tab.current_item_index()
+            && let Some(item) = pr_tab.items.get(item_idx)
         {
             let head_rect = Rect {
                 x: l.detail.x + 1,
@@ -674,14 +843,32 @@ fn draw_timeline(
                 width: l.detail.width.saturating_sub(2),
                 height: 1,
             };
+            let has_link = item.url.is_some();
             let heading = detail_heading(item, l.narrow);
+            let link_reserve = if has_link && head_rect.width > 6 {
+                2
+            } else {
+                0
+            };
             put(
                 buf,
                 head_rect,
                 0,
-                &truncate(&heading, usize::from(head_rect.width)),
+                &truncate(
+                    &heading,
+                    usize::from(head_rect.width.saturating_sub(link_reserve)),
+                ),
                 Style::new().fg(p.text).add_modifier(Modifier::BOLD),
             );
+            if link_reserve > 0 {
+                put(
+                    buf,
+                    head_rect,
+                    head_rect.width.saturating_sub(1),
+                    "↗",
+                    Style::new().fg(p.blue),
+                );
+            }
             let body_area = Rect {
                 x: l.detail.x + 1,
                 y: l.detail.y + 1,
@@ -693,18 +880,18 @@ fn draw_timeline(
                     item,
                     view.now_ms,
                     usize::from(body_area.width).max(8),
-                    pr_tab.expand_details,
+                    &|b| pr_tab.is_detail_expanded(Some(item_idx), b),
                     p,
                 );
                 let page = usize::from(body_area.height);
                 let skip = pr_tab.detail_scroll.min(lines.len().saturating_sub(page));
-                for (offset, spans) in lines.iter().skip(skip).take(page).enumerate() {
+                for (offset, line) in lines.iter().skip(skip).take(page).enumerate() {
                     let line_rect = Rect {
                         y: body_area.y + u16::try_from(offset).unwrap_or(0),
                         height: 1,
                         ..body_area
                     };
-                    draw_styled_line(buf, line_rect, spans);
+                    draw_styled_line(buf, line_rect, &line.spans);
                 }
             }
         }
@@ -766,61 +953,16 @@ fn draw_timeline(
     }
 }
 
-fn draw_checks(buf: &mut Buffer, area: Rect, pr: &PullRequest, p: &Palette) {
-    let max_w = usize::from(area.width.saturating_sub(2));
-    let mut row = 0u16;
-    let mut x = 1u16;
-    let total = pr.checks.len();
-    for (idx, check) in pr.checks.iter().enumerate() {
-        let (icon, colour) = match check.state {
-            PrCheckState::Passed => ("✓", p.green),
-            PrCheckState::Failed => ("✗", p.red),
-            PrCheckState::Pending => ("●", p.yellow),
-            PrCheckState::Skipped => ("○", p.overlay0),
+fn draw_checks(buf: &mut Buffer, chips: &[CheckChip], p: &Palette) {
+    for chip in chips {
+        let style = match chip.state {
+            Some(PrCheckState::Passed) => Style::new().fg(p.green),
+            Some(PrCheckState::Failed) => Style::new().fg(p.red),
+            Some(PrCheckState::Pending) => Style::new().fg(p.yellow),
+            Some(PrCheckState::Skipped) => Style::new().fg(p.overlay0),
+            None => dim(),
         };
-        let piece = format!("{icon} {}", check.name);
-        let pw = layout::cells(piece.width());
-        let sep = if x > 1 { 2 } else { 0 };
-        let on_last_row = row + 1 >= area.height;
-        let remaining_after = total.saturating_sub(idx + 1);
-        let more_reserve = if on_last_row && remaining_after > 0 {
-            layout::cells(format!("  +{remaining_after} more").width())
-        } else {
-            0
-        };
-        if usize::from(x + sep + pw + more_reserve) > max_w + 1 && x > 1 {
-            if on_last_row {
-                let remaining = total.saturating_sub(idx);
-                let more = format!("+{remaining} more");
-                let line_rect = Rect {
-                    x: area.x,
-                    y: area.y + row,
-                    width: area.width,
-                    height: 1,
-                };
-                let room = usize::from(area.width.saturating_sub(x + sep + 1));
-                put(buf, line_rect, x + sep, &truncate(&more, room), dim());
-                break;
-            }
-            row += 1;
-            x = 1;
-        } else {
-            x += sep;
-        }
-        let line_rect = Rect {
-            x: area.x,
-            y: area.y + row,
-            width: area.width,
-            height: 1,
-        };
-        let room = usize::from(area.width.saturating_sub(x + 1 + more_reserve));
-        x = put(
-            buf,
-            line_rect,
-            x,
-            &truncate(&piece, room),
-            Style::new().fg(colour),
-        );
+        put(buf, chip.rect, 0, &chip.text, style);
     }
 }
 

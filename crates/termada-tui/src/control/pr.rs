@@ -324,8 +324,9 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
         }
         KeyCode::Char('o') if !ctrl => return Some(open_browser(view).into_iter().collect()),
         KeyCode::Char('e') if !ctrl => {
+            let (scope, count) = pr_draw::current_details_count(view, panel, &pr_tab);
             if let Some(t) = view.panel_mut().and_then(|p| p.pr.as_mut()) {
-                t.expand_details = !t.expand_details;
+                t.toggle_all_details(scope, count);
             }
             return Some(Vec::new());
         }
@@ -490,6 +491,9 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
                         let file = code.rows.get(code.cursor).map_or(code.file, |r| r.file());
                         code.toggle_fold(file);
                     }
+                    KeyCode::Char('z') if !ctrl => {
+                        code.toggle_all_folds();
+                    }
                     _ => {}
                 }
             }
@@ -568,7 +572,15 @@ pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -
                 p.focused = true;
             }
             match pr_draw::hit(view, area, &panel, &pr_tab, at) {
-                PrHit::OpenBrowser => open_browser(view).into_iter().collect(),
+                PrHit::OpenBrowser => pr_url_for(view).map(Effect::Open).into_iter().collect(),
+                PrHit::OpenItem => open_browser(view).into_iter().collect(),
+                PrHit::OpenUrl(url) => vec![Effect::Open(url)],
+                PrHit::ToggleDetails { item, block } => {
+                    if let Some(t) = view.panel_mut().and_then(|p| p.pr.as_mut()) {
+                        t.toggle_detail(item, block);
+                    }
+                    Vec::new()
+                }
                 PrHit::PrevPr => step_pr(view, pane, -1),
                 PrHit::NextPr => step_pr(view, pane, 1),
                 PrHit::Merge => {
@@ -644,7 +656,7 @@ pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -
                     {
                         match hit {
                             pr_draw::CodeHit::TreeFile(fi) => {
-                                code.jump_to_file(fi);
+                                code.unfold_and_jump(fi);
                             }
                             pr_draw::CodeHit::BodyRow(row) => {
                                 code.move_to(row, page);

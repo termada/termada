@@ -89,6 +89,7 @@ pub(super) struct HeaderLayout {
     pub refresh: Option<Rect>,
     pub sub_tabs: Vec<(PrSubTab, Rect)>,
     pub ci_pill: Option<Rect>,
+    pub ci_compact: bool,
 }
 
 fn take_top(rest: &mut Rect, h: u16) -> Rect {
@@ -257,7 +258,7 @@ pub(super) fn layout(
         sx = sx.saturating_add(w + 1);
     }
     if let Some(pr) = pr
-        && let Some((ci_text, _)) = ci_summary(pr, icons, &view.palette)
+        && let Some((ci_text, _)) = ci_summary(pr, icons, false, &view.palette)
     {
         let cw = layout::cells(ci_text.width()) + 2;
         if sx + 2 + cw <= r4.right() {
@@ -267,6 +268,18 @@ pub(super) fn layout(
                 width: cw,
                 height: 1,
             });
+            h.ci_compact = false;
+        } else if let Some((short, _)) = ci_summary(pr, icons, true, &view.palette) {
+            let sw = layout::cells(short.width()) + 2;
+            if sx + 1 + sw <= r4.right() {
+                h.ci_pill = Some(Rect {
+                    x: r4.right().saturating_sub(sw),
+                    y: r4.y,
+                    width: sw,
+                    height: 1,
+                });
+                h.ci_compact = true;
+            }
         }
     }
 
@@ -519,7 +532,7 @@ pub(super) fn draw(
     }
     if let Some(ci_rect) = h.ci_pill
         && let Some(pr) = pr
-        && let Some((ci_text, ci_colour)) = ci_summary(pr, icons, p)
+        && let Some((ci_text, ci_colour)) = ci_summary(pr, icons, h.ci_compact, p)
     {
         put(
             buf,
@@ -689,7 +702,12 @@ fn sub_tab_label(tab: PrSubTab, timeline_count: usize, code_count: usize) -> Str
     }
 }
 
-fn ci_summary(pr: &PullRequest, icons: PrIcons, p: &Palette) -> Option<(String, Color)> {
+fn ci_summary(
+    pr: &PullRequest,
+    icons: PrIcons,
+    compact: bool,
+    p: &Palette,
+) -> Option<(String, Color)> {
     let total = pr.checks.len();
     if total == 0 {
         return None;
@@ -710,11 +728,26 @@ fn ci_summary(pr: &PullRequest, icons: PrIcons, p: &Palette) -> Option<(String, 
         .filter(|c| c.state == PrCheckState::Passed)
         .count();
     if failed > 0 {
-        Some((format!("{} {failed}/{total} failing", icons.failed), p.red))
+        let label = if compact {
+            format!("{} {failed}/{total}", icons.failed)
+        } else {
+            format!("{} {failed}/{total} failing", icons.failed)
+        };
+        Some((label, p.red))
     } else if pending > 0 {
-        Some((format!("{} {pending} running", icons.pending), p.yellow))
+        let label = if compact {
+            format!("{} {pending}", icons.pending)
+        } else {
+            format!("{} {pending} running", icons.pending)
+        };
+        Some((label, p.yellow))
     } else if passed > 0 {
-        Some((format!("{} {passed}/{total} checks", icons.passed), p.green))
+        let label = if compact {
+            format!("{} {passed}/{total}", icons.passed)
+        } else {
+            format!("{} {passed}/{total} checks", icons.passed)
+        };
+        Some((label, p.green))
     } else {
         None
     }

@@ -71,8 +71,26 @@ fn title(target: &TextTarget) -> (&'static str, Option<&'static str>) {
 }
 
 /// A question's title and its two buttons.
-fn asking(_on_yes: &Confirmed) -> (String, (String, String)) {
-    ("Are you sure?".into(), ("yes".into(), "no".into()))
+fn asking(on_yes: &Confirmed) -> (String, (String, String)) {
+    match on_yes {
+        Confirmed::PrAction { action, .. } => {
+            use termada_proto::PrLifecycleAction as A;
+            let verb = match action {
+                A::Ready => "mark ready",
+                A::ConvertToDraft => "convert",
+                A::UpdateBranch => "update",
+                A::DisableAutoMerge => "disable",
+                A::Close => "close PR",
+                A::Reopen => "reopen",
+            };
+            (action.label().into(), (verb.into(), "cancel".into()))
+        }
+        Confirmed::PrResolveConflicts { .. } => (
+            "Resolve merge conflicts".into(),
+            ("ask agent".into(), "cancel".into()),
+        ),
+        _ => ("Are you sure?".into(), ("yes".into(), "no".into())),
+    }
 }
 
 /// The end of `text` that fits `width` columns with the cursor after it.
@@ -179,6 +197,9 @@ pub fn layout(view: &ClientView, screen: Rect) -> Option<PromptBox> {
                 let row = format!("{}. {}", i + 1, m.label());
                 wanted = wanted.max(layout::cols(&row) + 6);
             }
+            if *auto_allowed {
+                wanted = wanted.max(layout::cols("[✓] Auto-merge when checks pass (a)") + 6);
+            }
             let width = wanted.min(room);
             let inner_cols = usize::from(width.saturating_sub(4));
             let mut body: Vec<BodyRow> = wrap_paragraphs(title, inner_cols)
@@ -202,6 +223,14 @@ pub fn layout(view: &ClientView, screen: Rect) -> Option<PromptBox> {
                     index: i,
                     label: format!("{}. {} ({key_hint})", i + 1, m.label()),
                     selected: i == *cursor,
+                });
+            }
+            if *auto_allowed {
+                let box_mark = if *auto { "✓" } else { " " };
+                body.push(BodyRow::Choice {
+                    index: methods.len(),
+                    label: format!("[{box_mark}] Auto-merge when checks pass (a)"),
+                    selected: false,
                 });
             }
             let yes_label = if *auto { "auto-merge" } else { "merge" };

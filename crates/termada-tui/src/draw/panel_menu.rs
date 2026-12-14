@@ -91,6 +91,7 @@ fn keys_of(tab: PanelTab) -> &'static [(&'static str, &'static str)] {
             ("[ ]", "previous, next PR"),
             ("j k ↓ ↑", "scroll or move"),
             ("n N", "next, previous file (Code)"),
+            ("z", "fold or unfold all files (Code)"),
             ("J K", "scroll comment detail (Timeline)"),
             ("space x", "toggle feedback item"),
             ("A", "toggle all visible items"),

@@ -112,7 +112,17 @@ pub(super) fn prompt_mouse(
                 *cursor = *idx;
                 return super::super::key(view, area, KeyInput::press(KeyCode::Enter));
             }
-            Some(crate::view::Prompt::PrMerge { cursor, .. }) => {
+            Some(crate::view::Prompt::PrMerge {
+                cursor,
+                methods,
+                auto,
+                auto_allowed,
+                ..
+            }) => {
+                if *auto_allowed && *idx == methods.len() {
+                    *auto = !*auto;
+                    return Vec::new();
+                }
                 // First tap selects the merge method; clicking the already-selected
                 // row or the action button confirms it.
                 if *cursor == *idx {
