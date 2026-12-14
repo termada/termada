@@ -296,9 +296,11 @@ fn enter_on_the_pull_request_opens_pr_preview_and_merge_prompt() {
     choose(&mut view, &Act::PreviewPr(None));
     let effects = press(&mut view, KeyCode::Enter);
     assert!(
-        effects
-            .iter()
-            .any(|e| matches!(e, Effect::Query(Query::PullRequest { .. }, _))),
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::Query(Query::PullRequestByUrl { url, .. }, _)
+                if url == "https://example.com/pull/12"
+        )),
         "{effects:?}"
     );
     assert_eq!(view.overlay, None);
@@ -1891,5 +1893,133 @@ fn pr_code_tab_supports_auto_fold_viewed_collapse_all_filter_sticky_and_tree_scr
             .code
             .filter
             .is_empty()
+    );
+}
+
+#[test]
+fn pr_preview_auto_refreshes_and_manual_refresh_replaces_stale_open_state_with_merged() {
+    use termada_proto::{Event, Mods, MouseButton, MouseInput, MouseKind, TrackedPr};
+
+    let mut view = view_at(200);
+    let p = pane(&view);
+    let session = view.focused_session().unwrap().id;
+    let mut initial_pr = pr();
+    initial_pr.url = "https://github.com/acme/api/pull/12".into();
+    let url = initial_pr.url.clone();
+    branch(&mut view, status());
+    // Seed the branch cache with OPEN PR #12.
+    answer(
+        &mut view,
+        PullRequestReply {
+            top: Some(top()),
+            pr: Some(initial_pr.clone()),
+            problem: None,
+            missing: None,
+        },
+    );
+    control::toggle_card(&mut view, p);
+    choose(&mut view, &Act::PreviewPr(None));
+    let open_effects = press(&mut view, KeyCode::Enter);
+    assert!(
+        open_effects.iter().any(|e| matches!(
+            e,
+            Effect::Query(Query::PullRequestByUrl { url: u, .. }, _) if u == &url
+        )),
+        "{open_effects:?}"
+    );
+    // Complete the initial fetch as still OPEN.
+    control::on_query(
+        &mut view,
+        QueryFor::TrackedPullRequest {
+            pane: p,
+            url: url.clone(),
+        },
+        Ok(QueryReply::PullRequest(PullRequestReply {
+            top: Some(top()),
+            pr: Some(initial_pr.clone()),
+            problem: None,
+            missing: None,
+        })),
+    );
+    let before = render(&view, 200, 40);
+    assert!(before.contains("Squash and merge"), "{before}");
+
+    // 1. After 15s while viewing an OPEN PR (card closed), panel_tick auto-refreshes by URL.
+    view.now_ms += 15_000;
+    let tick_effects = control::panel_tick(&mut view, AREA);
+    assert!(
+        tick_effects.iter().any(|e| matches!(
+            e,
+            Effect::Query(Query::PullRequestByUrl { url: u, .. }, _) if u == &url
+        )),
+        "expected panel_tick to auto-refresh open PR preview: {tick_effects:?}"
+    );
+
+    // 2. When the daemon's watcher notices the PR merged, Event::SessionPrUpdated
+    // immediately triggers a fresh by-URL fetch even before the next tick.
+    let mut tracked_merged = TrackedPr::from_url(&url, view.now_ms).unwrap();
+    tracked_merged.title = Some(initial_pr.title.clone());
+    tracked_merged.state = Some("MERGED".into());
+    let updated_ev = Event::SessionPrUpdated {
+        session,
+        pr: tracked_merged,
+    };
+    view.model.apply(&updated_ev);
+    let ev_effects = control::panel_event(&mut view, &updated_ev);
+    assert!(
+        ev_effects.iter().any(|e| matches!(
+            e,
+            Effect::Query(Query::PullRequestByUrl { url: u, .. }, _) if u == &url
+        )),
+        "expected SessionPrUpdated(MERGED) to trigger immediate refresh: {ev_effects:?}"
+    );
+
+    // 3. Clicking the header refresh icon also triggers a by-URL query.
+    let panel_rect = termada_tui::draw::regions(&view, AREA).panel.unwrap();
+    let click_effects = control::mouse(
+        &mut view,
+        AREA,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: panel_rect.right().saturating_sub(2),
+            row: panel_rect.y + 1,
+            mods: Mods::NONE,
+        },
+    );
+    assert!(
+        click_effects.iter().any(|e| matches!(
+            e,
+            Effect::Query(Query::PullRequestByUrl { url: u, .. }, _) if u == &url
+        )),
+        "clicking refresh icon must query by URL: {click_effects:?}"
+    );
+
+    // 4. Delivering the MERGED reply must update both caches (never shadowed by the
+    // stale OPEN branch PR reply) and remove the Squash and merge button immediately.
+    let mut merged_pr = initial_pr;
+    merged_pr.state = "MERGED".into();
+    control::on_query(
+        &mut view,
+        QueryFor::TrackedPullRequest { pane: p, url },
+        Ok(QueryReply::PullRequest(PullRequestReply {
+            top: Some(top()),
+            pr: Some(merged_pr),
+            problem: None,
+            missing: None,
+        })),
+    );
+    assert_eq!(
+        view.facts
+            .get(&p)
+            .and_then(|f| f.pr())
+            .map(|pr| pr.state.as_str()),
+        Some("MERGED"),
+        "branch PR cache must stay in sync with fresh by-URL reply"
+    );
+    let after = render(&view, 200, 40);
+    assert!(after.contains("Merged"), "{after}");
+    assert!(
+        !after.contains("Squash and merge"),
+        "merged PR must not offer Squash and merge:\n{after}"
     );
 }

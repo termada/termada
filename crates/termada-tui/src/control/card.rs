@@ -59,6 +59,10 @@ pub fn card_tick(view: &mut ClientView) -> Vec<Effect> {
         .panel()
         .filter(|p| p.tab == PanelTab::Processes)
         .map(|p| p.pane);
+    let inspected_pr = view
+        .panel()
+        .and_then(|p| p.pr.as_ref().map(|t| (p.pane, t.url.clone())))
+        .filter(|(_, u)| !u.is_empty());
     let mut out = Vec::new();
     for pane in followed(view) {
         let f = view.facts.entry(pane).or_default();
@@ -123,8 +127,15 @@ pub fn card_tick(view: &mut ClientView) -> Vec<Effect> {
                         .collect()
                 })
                 .unwrap_or_default();
-            f.tracked_prs
-                .retain(|url, _| open_urls.iter().any(|(u, _)| u == url));
+            let inspected_url = inspected_pr
+                .as_ref()
+                .filter(|(p, _)| *p == pane)
+                .map(|(_, u)| u.as_str());
+            f.tracked_prs.retain(|url, _| {
+                open_urls.iter().any(|(u, _)| u == url)
+                    || inspected_url
+                        .is_some_and(|cur| crate::draw::panel::pr::same_pr_url(url, cur))
+            });
             for (url, pending) in open_urls {
                 let entry = f.tracked_prs.entry(url.clone()).or_default();
                 let every = if pending {
@@ -236,30 +247,60 @@ pub(super) fn on_reply(
             }
         }
         QueryFor::PullRequest { pane } => {
+            let now = view.now_ms;
             let f = view.facts.entry(pane).or_default();
             f.pull_request.loading = false;
-            f.pull_request.reply = match result {
-                Ok(QueryReply::PullRequest(reply)) => Some(reply),
+            let reply = match result {
+                Ok(QueryReply::PullRequest(reply)) => reply,
                 Ok(_) => return,
-                Err(e) => Some(termada_proto::PullRequestReply {
+                Err(e) => termada_proto::PullRequestReply {
                     problem: error(e),
                     ..Default::default()
-                }),
+                },
             };
+            if let Some(fresh) = &reply.pr {
+                for (u, entry) in &mut f.tracked_prs {
+                    if crate::draw::panel::pr::same_pr_url(u, &fresh.url) {
+                        entry.loading = false;
+                        entry.asked_ms = now;
+                        entry.reply = Some(reply.clone());
+                    }
+                }
+            }
+            f.pull_request.reply = Some(reply);
             super::pr::on_reply(view, pane);
         }
         QueryFor::TrackedPullRequest { pane, url } => {
+            let now = view.now_ms;
+            let key = termada_proto::TrackedPr::from_url(&url, 0).map_or(url, |t| t.url);
             let f = view.facts.entry(pane).or_default();
-            let entry = f.tracked_prs.entry(url).or_default();
-            entry.loading = false;
-            entry.reply = match result {
-                Ok(QueryReply::PullRequest(reply)) => Some(reply),
+            let reply = match result {
+                Ok(QueryReply::PullRequest(reply)) => reply,
                 Ok(_) => return,
-                Err(e) => Some(termada_proto::PullRequestReply {
+                Err(e) => termada_proto::PullRequestReply {
                     problem: error(e),
                     ..Default::default()
-                }),
+                },
             };
+            // Drop any non-canonical duplicate keys for the same PR so lookups
+            // always see the newest reply.
+            f.tracked_prs
+                .retain(|u, _| u == &key || !crate::draw::panel::pr::same_pr_url(u, &key));
+            if let Some(fresh) = &reply.pr
+                && f.pull_request
+                    .reply
+                    .as_ref()
+                    .and_then(|r| r.pr.as_ref())
+                    .is_some_and(|old| crate::draw::panel::pr::same_pr_url(&old.url, &fresh.url))
+            {
+                f.pull_request.loading = false;
+                f.pull_request.asked_ms = now;
+                f.pull_request.reply = Some(reply.clone());
+            }
+            let entry = f.tracked_prs.entry(key).or_default();
+            entry.loading = false;
+            entry.asked_ms = now;
+            entry.reply = Some(reply);
             super::pr::on_reply(view, pane);
         }
         _ => {}

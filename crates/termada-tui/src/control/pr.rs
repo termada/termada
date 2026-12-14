@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use ratatui::layout::{Position, Rect};
 use termada_proto::{
     Command, CommandError, DiffReply, DiffScope, DiffSide, KeyCode, KeyInput, LineRange, Mods,
-    MouseButton, MouseKind, PaneId, PrLifecycleAction, Query, QueryReply, TrackedPr,
+    MouseButton, MouseKind, PaneId, PrCheckState, PrLifecycleAction, Query, QueryReply, SessionId,
+    TrackedPr,
 };
 
 use super::panel::WHEEL;
@@ -133,13 +134,27 @@ fn resolve_identity(view: &ClientView, pane: PaneId, url: Option<&str>) -> (Stri
     (String::new(), 0, String::new())
 }
 
+/// How often an open PR Preview re-checks GitHub while the PR is still open.
+const PR_OPEN_REFRESH_MS: i64 = 15_000;
+
+/// How often an open PR Preview re-checks GitHub once merged or closed.
+const PR_SETTLED_REFRESH_MS: i64 = 60_000;
+
+/// Timeout after which an in-flight PR refresh is considered stale and retried.
+const PR_STALE_MS: i64 = 30_000;
+
 /// Fetches the currently inspected PR's latest details from `pane`'s daemon.
+/// Always queries by canonical URL when known so branch switches, deleted
+/// branches, or merged PRs never return stale branch lookups.
 pub fn fetch_pr(view: &mut ClientView, pane: PaneId, url: String) -> Vec<Effect> {
     let now = view.now_ms;
+    let canonical = if url.is_empty() {
+        String::new()
+    } else {
+        TrackedPr::from_url(&url, 0).map_or(url, |t| t.url)
+    };
     let f = view.facts.entry(pane).or_default();
-    let is_branch_pr =
-        url.is_empty() || f.pr().is_some_and(|branch| same_pr_url(&branch.url, &url));
-    if is_branch_pr {
+    if canonical.is_empty() {
         f.pull_request.loading = true;
         f.pull_request.asked_ms = now;
         vec![Effect::Query(
@@ -147,16 +162,150 @@ pub fn fetch_pr(view: &mut ClientView, pane: PaneId, url: String) -> Vec<Effect>
             QueryFor::PullRequest { pane },
         )]
     } else {
-        let entry = f.tracked_prs.entry(url.clone()).or_default();
+        let entry = f.tracked_prs.entry(canonical.clone()).or_default();
         entry.loading = true;
         entry.asked_ms = now;
         vec![Effect::Query(
             Query::PullRequestByUrl {
                 pane,
-                url: url.clone(),
+                url: canonical.clone(),
             },
-            QueryFor::TrackedPullRequest { pane, url },
+            QueryFor::TrackedPullRequest {
+                pane,
+                url: canonical,
+            },
         )]
+    }
+}
+
+/// Auto-refreshes an open PR Preview tab on a timer so external merges,
+/// closes, reviews, and check transitions show up without closing the panel.
+pub fn tick(view: &mut ClientView) -> Vec<Effect> {
+    let Some(panel) = view.panel().filter(|p| p.tab == PanelTab::PullRequest) else {
+        return Vec::new();
+    };
+    let Some(pr_tab) = panel.pr.as_ref() else {
+        return Vec::new();
+    };
+    let pane = panel.pane;
+    let url = pr_tab.url.clone();
+    let now = view.now_ms;
+    let settled = current_reply(view, panel)
+        .and_then(|r| r.pr.as_ref())
+        .is_some_and(|pr| pr.state != "OPEN");
+    let every = if settled {
+        PR_SETTLED_REFRESH_MS
+    } else {
+        PR_OPEN_REFRESH_MS
+    };
+    let (loading, asked_ms) = view.facts.get(&pane).map_or((false, 0), |facts| {
+        if url.is_empty() {
+            (facts.pull_request.loading, facts.pull_request.asked_ms)
+        } else {
+            facts
+                .tracked_prs
+                .get(&url)
+                .or_else(|| {
+                    facts
+                        .tracked_prs
+                        .iter()
+                        .find(|(u, _)| same_pr_url(u, &url))
+                        .map(|(_, f)| f)
+                })
+                .map_or((false, 0), |f| (f.loading, f.asked_ms))
+        }
+    });
+    let since = now - asked_ms;
+    if since >= every && (!loading || since >= PR_STALE_MS) {
+        fetch_pr(view, pane, url)
+    } else {
+        Vec::new()
+    }
+}
+
+/// Reacts to daemon `SessionPrUpdated` / `SessionPrRedirected` events so an
+/// open PR Preview refreshes immediately when the background watcher notices a
+/// state, review, title, or check change (such as a merge).
+pub fn on_pr_event(
+    view: &mut ClientView,
+    session: SessionId,
+    old_url: Option<&str>,
+    pr: &TrackedPr,
+) -> Vec<Effect> {
+    let Some((pane, redirected)) = view.panel().and_then(|panel| {
+        if view.model.session_in(panel.pane).map(|s| s.id) != Some(session) {
+            return None;
+        }
+        let tab = panel.pr.as_ref()?;
+        if !tab.url.is_empty() && same_pr_url(&tab.url, &pr.url) {
+            return Some((panel.pane, false));
+        }
+        if let Some(old) = old_url
+            && !tab.url.is_empty()
+            && same_pr_url(&tab.url, old)
+        {
+            return Some((panel.pane, true));
+        }
+        if tab.url.is_empty() && tab.number > 0 && tab.number == pr.number {
+            return Some((panel.pane, false));
+        }
+        None
+    }) else {
+        return Vec::new();
+    };
+    if redirected && let Some(tab) = view.panel_mut().and_then(|p| p.pr.as_mut()) {
+        tab.url = pr.url.clone();
+        tab.number = pr.number;
+        if !pr.repo.is_empty() {
+            tab.repo = pr.repo.clone();
+        }
+    }
+    let changed = view.panel().is_none_or(|panel| {
+        let Some(cached) = current_reply(view, panel).and_then(|r| r.pr.as_ref()) else {
+            return true;
+        };
+        let state_differs = pr
+            .state
+            .as_deref()
+            .is_some_and(|state| state != cached.state);
+        let review_differs = pr.review.is_some() && pr.review != cached.review;
+        let title_differs = pr
+            .title
+            .as_deref()
+            .is_some_and(|title| title != cached.title);
+        let cached_failed = u16::try_from(
+            cached
+                .checks
+                .iter()
+                .filter(|c| c.state == PrCheckState::Failed)
+                .count(),
+        )
+        .unwrap_or(u16::MAX);
+        let cached_pending = u16::try_from(
+            cached
+                .checks
+                .iter()
+                .filter(|c| c.state == PrCheckState::Pending)
+                .count(),
+        )
+        .unwrap_or(u16::MAX);
+        let cached_passed = u16::try_from(
+            cached
+                .checks
+                .iter()
+                .filter(|c| c.state == PrCheckState::Passed)
+                .count(),
+        )
+        .unwrap_or(u16::MAX);
+        let checks_differ = pr.checks_failed != cached_failed
+            || pr.checks_pending != cached_pending
+            || pr.checks_passed != cached_passed;
+        redirected || state_differs || review_differs || title_differs || checks_differ
+    });
+    if changed {
+        fetch_pr(view, pane, pr.url.clone())
+    } else {
+        Vec::new()
     }
 }
 

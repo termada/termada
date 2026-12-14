@@ -406,7 +406,12 @@ pub(super) fn draw(
         put(buf, more_rect, 1, icons.more, style);
     }
     if let Some(ref_rect) = h.refresh {
-        put(buf, ref_rect, 1, icons.refresh, dim());
+        let style = if super::pr::is_loading(view, panel) {
+            Style::new().fg(p.blue)
+        } else {
+            dim()
+        };
+        put(buf, ref_rect, 1, icons.refresh, style);
     }
 
     if let Some(pr) = pr {

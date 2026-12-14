@@ -120,12 +120,6 @@ pub fn current_reply<'a>(view: &'a ClientView, panel: &Panel) -> Option<&'a Pull
     if pr_tab.url.is_empty() {
         return facts.pull_request.reply.as_ref();
     }
-    if let Some(reply) = facts.pull_request.reply.as_ref()
-        && let Some(pr) = &reply.pr
-        && same_pr_url(&pr.url, &pr_tab.url)
-    {
-        return Some(reply);
-    }
     facts
         .tracked_prs
         .get(&pr_tab.url)
@@ -137,6 +131,38 @@ pub fn current_reply<'a>(view: &'a ClientView, panel: &Panel) -> Option<&'a Pull
                 .find(|(u, _)| same_pr_url(u, &pr_tab.url))
                 .and_then(|(_, f)| f.reply.as_ref())
         })
+        .or_else(|| {
+            facts.pull_request.reply.as_ref().filter(|reply| {
+                reply
+                    .pr
+                    .as_ref()
+                    .is_some_and(|pr| same_pr_url(&pr.url, &pr_tab.url))
+            })
+        })
+}
+
+/// True when a refresh query for the panel's currently inspected PR is in flight.
+pub fn is_loading(view: &ClientView, panel: &Panel) -> bool {
+    let Some(pr_tab) = panel.pr.as_ref() else {
+        return false;
+    };
+    let Some(facts) = view.facts.get(&panel.pane) else {
+        return false;
+    };
+    if pr_tab.url.is_empty() {
+        return facts.pull_request.loading;
+    }
+    facts
+        .tracked_prs
+        .get(&pr_tab.url)
+        .or_else(|| {
+            facts
+                .tracked_prs
+                .iter()
+                .find(|(u, _)| same_pr_url(u, &pr_tab.url))
+                .map(|(_, f)| f)
+        })
+        .map_or(facts.pull_request.loading, |f| f.loading)
 }
 
 /// True when two PR URLs normalize to the same canonical URL.

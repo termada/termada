@@ -642,6 +642,12 @@ pub fn panel_event(view: &mut ClientView, event: &Event) -> Vec<Effect> {
         | Event::TurnEnded { .. }
         | Event::TurnCheckpointed { .. }
         | Event::TurnSummarized { .. } => super::scope::follow_latest(view),
+        Event::SessionPrUpdated { session, pr } => super::pr::on_pr_event(view, *session, None, pr),
+        Event::SessionPrRedirected {
+            session,
+            from_url,
+            pr,
+        } => super::pr::on_pr_event(view, *session, Some(from_url), pr),
         _ => Vec::new(),
     };
     let changed = match event {
@@ -692,8 +698,9 @@ pub fn panel_tick(view: &mut ClientView, area: Rect) -> Vec<Effect> {
     match panel.tab {
         PanelTab::Diff => {}
         PanelTab::Files => return super::files::tick(view),
-        // The chat card's tick keeps the list and PR facts fresh.
-        PanelTab::Processes | PanelTab::PullRequest => return Vec::new(),
+        // The chat card's tick keeps the running process list fresh.
+        PanelTab::Processes => return Vec::new(),
+        PanelTab::PullRequest => return super::pr::tick(view),
     }
     let since = view.now_ms - panel.asked_ms;
     // An ended turn's snapshots do not change, nor do the session's while
