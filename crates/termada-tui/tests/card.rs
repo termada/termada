@@ -1649,3 +1649,247 @@ fn pr_preview_overflow_menu_removes_tracked_pr_from_chat() {
     assert!(panel.pr.is_none());
     assert_eq!(panel.tab, termada_tui::panel::PanelTab::Diff);
 }
+
+#[test]
+fn sending_feedback_or_starting_a_turn_keeps_pr_preview_open() {
+    use termada_proto::{Event, TurnId};
+
+    let mut view = view_at(200);
+    let first = common::add_turn(&mut view);
+    let p = pane(&view);
+    let pr_data = pr();
+    branch(&mut view, status());
+    answer(
+        &mut view,
+        PullRequestReply {
+            top: Some(top()),
+            pr: Some(pr_data),
+            problem: None,
+            missing: None,
+        },
+    );
+    control::toggle_card(&mut view, p);
+    choose(&mut view, &Act::PreviewPr(None));
+    press(&mut view, KeyCode::Enter);
+    assert_eq!(
+        view.panel().unwrap().tab,
+        termada_tui::panel::PanelTab::PullRequest
+    );
+    assert!(view.panel().unwrap().pr.is_some());
+
+    // Starting a new turn (as happens right after sending PR feedback to the agent)
+    // must keep the PR Preview tab and its state intact instead of showing a blank screen.
+    let turn = TurnId::new();
+    let mut running = view.model.turns[&first].clone();
+    running.id = turn;
+    running.number = 5;
+    running.prompt = Some("Address review feedback".into());
+    running.started_ms = NOW_MS + 10_000;
+    running.ended_ms = None;
+    running.outcome = None;
+    running.authored.clear();
+    let started = Event::TurnStarted { turn: running };
+    view.model.apply(&started);
+    control::panel_event(&mut view, &started);
+    let authored = Event::TurnAuthored {
+        turn,
+        paths: vec![top().join("src/check.rs")],
+    };
+    view.model.apply(&authored);
+    control::panel_event(&mut view, &authored);
+
+    let panel = view.panel().expect("panel must remain open");
+    assert_eq!(panel.tab, termada_tui::panel::PanelTab::PullRequest);
+    assert!(panel.pr.is_some(), "PR tab state must survive turn updates");
+    let screen = render(&view, 200, 40);
+    assert!(!screen.contains("No pull request selected."), "{screen}");
+    assert!(screen.contains("PR #12"), "{screen}");
+}
+
+#[test]
+fn pr_code_tab_supports_auto_fold_viewed_collapse_all_filter_sticky_and_tree_scroll() {
+    use termada_proto::{DiffReply, Mods, MouseButton, MouseInput, MouseKind};
+
+    let mut view = view_at(200);
+    let p = pane(&view);
+    let pr_data = pr();
+    let pr_url = pr_data.url.clone();
+    branch(&mut view, status());
+    answer(
+        &mut view,
+        PullRequestReply {
+            top: Some(top()),
+            pr: Some(pr_data),
+            problem: None,
+            missing: None,
+        },
+    );
+    control::toggle_card(&mut view, p);
+    choose(&mut view, &Act::PreviewPr(None));
+    press(&mut view, KeyCode::Enter);
+    // Switch from Summary -> Timeline -> Code.
+    press(&mut view, KeyCode::Char('l'));
+    press(&mut view, KeyCode::Char('l'));
+
+    // Build a PR diff with 35 small files across two folders plus 1 huge file (>400 lines)
+    // so the file tree overflows a 40-row window and exercises independent tree scrolling.
+    let mut diff = String::new();
+    for i in 0..35 {
+        let dir = if i < 20 { "src" } else { "tests" };
+        diff.push_str(&format!(
+            "diff --git a/{dir}/m{i:02}.rs b/{dir}/m{i:02}.rs\n\
+             new file mode 100644\nindex 0000000..1111111\n\
+             --- /dev/null\n+++ b/{dir}/m{i:02}.rs\n@@ -0,0 +1,20 @@\n"
+        ));
+        for ln in 0..20 {
+            diff.push_str(&format!("+fn line_{i}_{ln}() {{}}\n"));
+        }
+    }
+    diff.push_str(
+        "diff --git a/generated/big.rs b/generated/big.rs\n\
+         new file mode 100644\nindex 0000000..1111111\n\
+         --- /dev/null\n+++ b/generated/big.rs\n@@ -0,0 +1,420 @@\n",
+    );
+    for ln in 0..420 {
+        diff.push_str(&format!("+const ROW_{ln}: usize = {ln};\n"));
+    }
+    let reply = DiffReply {
+        top: Some(top()),
+        view: termada_review::diff::parse(diff.as_bytes()),
+        ..DiffReply::default()
+    };
+    control::on_query(
+        &mut view,
+        QueryFor::PullRequestDiff {
+            pane: p,
+            url: pr_url,
+        },
+        Ok(QueryReply::Diff(reply)),
+    );
+
+    // Huge file (>400 lines) starts auto-folded while normal files start open.
+    let code = &view.panel().unwrap().pr.as_ref().unwrap().code;
+    assert!(
+        code.folded
+            .contains(std::path::Path::new("generated/big.rs")),
+        "huge files should start auto-folded in PR Code"
+    );
+    assert!(
+        !code.folded.contains(std::path::Path::new("src/m00.rs")),
+        "normal files should start open in PR Code"
+    );
+
+    // Scroll inside src/m00.rs to trigger the sticky header with `[ ] Viewed` and `▲ ▼`.
+    view.panel_mut().unwrap().pr.as_mut().unwrap().code.scroll = 5;
+    view.panel_mut().unwrap().pr.as_mut().unwrap().code.cursor = 6;
+    let screen = render(&view, 200, 40);
+    assert!(screen.contains("36 files"), "{screen}");
+    assert!(screen.contains("▸ Collapse all"), "{screen}");
+    assert!(screen.contains("[ ] Viewed"), "{screen}");
+    assert!(screen.contains("▲ ▼"), "{screen}");
+
+    // Clicking `[ ] Viewed` marks src/m00.rs viewed, folds it, and advances to src/m01.rs.
+    let (viewed_y, viewed_x) = screen
+        .lines()
+        .enumerate()
+        .find_map(|(y, line)| {
+            line.find("[ ] Viewed")
+                .map(|byte| (y, line[..byte].chars().count()))
+        })
+        .expect("missing [ ] Viewed button");
+    control::mouse(
+        &mut view,
+        AREA,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: u16::try_from(viewed_x + 1).unwrap(),
+            row: u16::try_from(viewed_y).unwrap(),
+            mods: Mods::NONE,
+        },
+    );
+    let code = &view.panel().unwrap().pr.as_ref().unwrap().code;
+    assert!(code.is_viewed(0));
+    assert!(code.folded.contains(std::path::Path::new("src/m00.rs")));
+    assert_eq!(code.viewed_count(), (1, 36));
+    assert_eq!(
+        code.file, 1,
+        "marking viewed should advance to the next file"
+    );
+    let after_viewed = render(&view, 200, 40);
+    assert!(after_viewed.contains("1/36 viewed"), "{after_viewed}");
+
+    // Clicking `▸ Collapse all` folds every file and flips the button to `▾ Expand all`.
+    let (fold_y, fold_x) = after_viewed
+        .lines()
+        .enumerate()
+        .find_map(|(y, line)| {
+            line.find("Collapse all")
+                .map(|byte| (y, line[..byte].chars().count()))
+        })
+        .expect("missing Collapse all button");
+    control::mouse(
+        &mut view,
+        AREA,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: u16::try_from(fold_x + 1).unwrap(),
+            row: u16::try_from(fold_y).unwrap(),
+            mods: Mods::NONE,
+        },
+    );
+    assert!(view.panel().unwrap().pr.as_ref().unwrap().code.all_folded());
+    let collapsed = render(&view, 200, 40);
+    assert!(collapsed.contains("▾ Expand all"), "{collapsed}");
+
+    // Wheel over the PR Code file tree scrolls tree_scroll without moving body scroll.
+    let (tree_y, tree_x) = collapsed
+        .lines()
+        .enumerate()
+        .find_map(|(y, line)| {
+            line.find("▾ src/")
+                .map(|byte| (y, line[..byte].chars().count()))
+        })
+        .expect("missing src/ folder in PR Code tree");
+    let body_scroll = view.panel().unwrap().pr.as_ref().unwrap().code.scroll;
+    control::mouse(
+        &mut view,
+        AREA,
+        MouseInput {
+            kind: MouseKind::ScrollDown,
+            col: u16::try_from(tree_x + 1).unwrap(),
+            row: u16::try_from(tree_y + 1).unwrap(),
+            mods: Mods::NONE,
+        },
+    );
+    let code = &view.panel().unwrap().pr.as_ref().unwrap().code;
+    assert!(code.tree_scroll > 0);
+    assert_eq!(code.scroll, body_scroll);
+
+    // `/` filters files in PR Code; Esc clears the filter without leaving the panel.
+    press(&mut view, KeyCode::Char('/'));
+    for ch in "big".chars() {
+        press(&mut view, KeyCode::Char(ch));
+    }
+    press(&mut view, KeyCode::Enter);
+    let code = &view.panel().unwrap().pr.as_ref().unwrap().code;
+    assert_eq!(code.filter, "big");
+    assert!(!code.filtering);
+    assert!(
+        !code
+            .folded
+            .contains(std::path::Path::new("generated/big.rs")),
+        "Enter on filter should unfold and jump to the first matching file"
+    );
+    press(&mut view, KeyCode::Esc);
+    assert!(view.panel().unwrap().focused);
+    assert!(
+        view.panel()
+            .unwrap()
+            .pr
+            .as_ref()
+            .unwrap()
+            .code
+            .filter
+            .is_empty()
+    );
+}

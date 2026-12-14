@@ -280,8 +280,56 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
     let pr_tab = panel.pr.clone()?;
     let sub_tab = pr_tab.sub_tab;
 
+    if sub_tab == PrSubTab::Code && pr_tab.code.filtering {
+        if let Some(code) = view
+            .panel_mut()
+            .and_then(|p| p.pr.as_mut())
+            .map(|t| &mut t.code)
+        {
+            match key.code {
+                KeyCode::Esc => {
+                    code.filtering = false;
+                    code.set_filter(String::new());
+                }
+                KeyCode::Enter => {
+                    code.filtering = false;
+                    if let Some(PrCodeRow::File(fi)) = code.rows.first().copied() {
+                        code.unfold_and_jump(fi);
+                    }
+                }
+                KeyCode::Backspace => {
+                    let mut next = code.filter.clone();
+                    next.pop();
+                    code.set_filter(next);
+                }
+                KeyCode::Char('u') if ctrl => {
+                    code.set_filter(String::new());
+                }
+                KeyCode::Char(c) if !ctrl => {
+                    let mut next = code.filter.clone();
+                    next.push(c);
+                    code.set_filter(next);
+                }
+                _ => {}
+            }
+        }
+        return Some(Vec::new());
+    }
+
     match key.code {
-        KeyCode::Esc => return None,
+        KeyCode::Esc => {
+            if sub_tab == PrSubTab::Code && !pr_tab.code.filter.is_empty() {
+                if let Some(code) = view
+                    .panel_mut()
+                    .and_then(|p| p.pr.as_mut())
+                    .map(|t| &mut t.code)
+                {
+                    code.set_filter(String::new());
+                }
+                return Some(Vec::new());
+            }
+            return None;
+        }
         KeyCode::Left | KeyCode::Char('h') if !ctrl => {
             return Some(set_sub_tab(view, pane, sub_tab.step(-1)));
         }
@@ -449,6 +497,7 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
         }
         PrSubTab::Code => {
             let page = pr_draw::code_page_height(view, area, panel, &pr_tab);
+            let half = (page / 2).max(1);
             let last = pr_tab.code.rows.len().saturating_sub(1);
             if let Some(code) = view
                 .panel_mut()
@@ -462,16 +511,23 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
                     KeyCode::Up | KeyCode::Char('k') if !ctrl => {
                         code.move_to(code.cursor.saturating_sub(1), page);
                     }
-                    KeyCode::PageDown | KeyCode::Char('d')
-                        if key.code == KeyCode::PageDown || ctrl =>
-                    {
+                    KeyCode::PageDown => {
                         code.move_to(code.cursor + page, page);
                     }
-                    KeyCode::PageUp | KeyCode::Char('u') if key.code == KeyCode::PageUp || ctrl => {
+                    KeyCode::PageUp => {
                         code.move_to(code.cursor.saturating_sub(page), page);
+                    }
+                    KeyCode::Char('d') if ctrl => {
+                        code.move_to(code.cursor + half, page);
+                    }
+                    KeyCode::Char('u') if ctrl => {
+                        code.move_to(code.cursor.saturating_sub(half), page);
                     }
                     KeyCode::Char('g') | KeyCode::Home if !ctrl => code.move_to(0, page),
                     KeyCode::Char('G') | KeyCode::End => code.move_to(last, page),
+                    KeyCode::Char('/') if !ctrl => {
+                        code.filtering = true;
+                    }
                     KeyCode::Char('n') => {
                         if let Some(next) = (code.cursor + 1..code.rows.len())
                             .find(|&i| matches!(code.rows[i], PrCodeRow::File(_)))
@@ -493,6 +549,15 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
                     }
                     KeyCode::Char('z') if !ctrl => {
                         code.toggle_all_folds();
+                    }
+                    KeyCode::Char('v') if !ctrl => {
+                        let file = code.rows.get(code.cursor).map_or(code.file, |r| r.file());
+                        if code.toggle_viewed(file)
+                            && let Some(next) = (code.cursor + 1..code.rows.len())
+                                .find(|&i| matches!(code.rows[i], PrCodeRow::File(_)))
+                        {
+                            code.move_to(next, page);
+                        }
                     }
                     _ => {}
                 }
@@ -562,6 +627,16 @@ pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -
                         } else if code.cursor >= code.scroll + page {
                             code.move_to(code.scroll + page - 1, page);
                         }
+                    }
+                }
+                PrScrollTarget::CodeTree => {
+                    let max_scroll = pr_draw::code_tree_max_scroll(view, area, &panel, &pr_tab);
+                    if let Some(code) = view
+                        .panel_mut()
+                        .and_then(|p| p.pr.as_mut())
+                        .map(|t| &mut t.code)
+                    {
+                        scroll_value(&mut code.tree_scroll, step, max_scroll);
                     }
                 }
             }
@@ -655,14 +730,68 @@ pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -
                         .map(|t| &mut t.code)
                     {
                         match hit {
+                            pr_draw::CodeHit::ToggleAllFolds => {
+                                code.toggle_all_folds();
+                            }
+                            pr_draw::CodeHit::FocusFilter => {
+                                code.filtering = true;
+                            }
+                            pr_draw::CodeHit::ClearFilter => {
+                                code.filtering = false;
+                                code.set_filter(String::new());
+                            }
                             pr_draw::CodeHit::TreeFile(fi) => {
                                 code.unfold_and_jump(fi);
                             }
+                            pr_draw::CodeHit::TreeFolder(dir) => {
+                                code.toggle_dir_fold(dir);
+                            }
+                            pr_draw::CodeHit::FoldFile {
+                                file,
+                                was_sticky,
+                                screen_offset,
+                            } => {
+                                code.toggle_fold_stable(file, was_sticky, screen_offset);
+                            }
+                            pr_draw::CodeHit::ToggleViewed(file) => {
+                                if code.toggle_viewed(file)
+                                    && let Some(next) = (code.cursor + 1..code.rows.len())
+                                        .find(|&i| matches!(code.rows[i], PrCodeRow::File(_)))
+                                {
+                                    code.move_to(next, page);
+                                }
+                            }
+                            pr_draw::CodeHit::PrevFile(file) => {
+                                if let Some(pos) =
+                                    code.rows.iter().position(|r| *r == PrCodeRow::File(file))
+                                    && let Some(prev_fi) = (0..pos).rev().find_map(|i| {
+                                        if let PrCodeRow::File(fi) = code.rows[i] {
+                                            Some(fi)
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                {
+                                    code.unfold_and_jump(prev_fi);
+                                }
+                            }
+                            pr_draw::CodeHit::NextFile(file) => {
+                                if let Some(pos) =
+                                    code.rows.iter().position(|r| *r == PrCodeRow::File(file))
+                                    && let Some(next_fi) =
+                                        (pos + 1..code.rows.len()).find_map(|i| {
+                                            if let PrCodeRow::File(fi) = code.rows[i] {
+                                                Some(fi)
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                {
+                                    code.unfold_and_jump(next_fi);
+                                }
+                            }
                             pr_draw::CodeHit::BodyRow(row) => {
                                 code.move_to(row, page);
-                                if let Some(PrCodeRow::File(fi)) = code.rows.get(row).copied() {
-                                    code.toggle_fold(fi);
-                                }
                             }
                             pr_draw::CodeHit::Inside => {}
                         }

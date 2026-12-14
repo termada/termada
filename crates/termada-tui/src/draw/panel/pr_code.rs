@@ -1,5 +1,9 @@
-//! Renders the `Code` sub-tab inside PR Preview: an optional file list beside
-//! a unified diff body coloured with Termada's diff tints and zero reverse video.
+//! Renders the `Code` sub-tab inside PR Preview: a compact toolbar (`Collapse all`
+//! / `Viewed` count / `/` filter), an independently scrollable folder-grouped
+//! file tree, and a unified diff body with sticky file headers, clickable
+//! `Viewed` marks, syntax colours, word diffs, and a right-edge scrollbar.
+
+use std::path::PathBuf;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -7,43 +11,214 @@ use ratatui::style::{Color, Modifier, Style};
 use termada_proto::{DiffFile, DiffLine, DiffReply, FileStatus, LineKind, ToneSpan};
 use unicode_width::UnicodeWidthStr;
 
-use super::{centred, centred_lines, dim, fill, put, truncate};
+use super::tree::{TreeRow, clamped_tree_skip, tree_list_rect, tree_rows_filtered};
+use super::{
+    TREE_MIN, TREE_WIDTH, centred, centred_lines, dim, draw_scrollbar, fill, put, truncate,
+};
 use crate::layout;
+use crate::navigator::shorten_middle;
 use crate::panel::{PrCodeRow, PrCodeState};
 use crate::theme::{DiffTints, Palette};
 use crate::view::ClientView;
 
-/// File list column width (divider included) when the panel is wide enough.
-const TREE_W: u16 = 26;
-/// Minimum width for showing the file list beside the diff body.
-const TREE_MIN: u16 = 80;
-
 /// What a click inside the PR `Code` sub-tab hits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodeHit {
-    /// Jump to file `usize` from the file list.
+    /// Toggle fold/unfold all files from the toolbar button.
+    ToggleAllFolds,
+    /// Focus the `/` path filter input.
+    FocusFilter,
+    /// Clear the active `/` path filter.
+    ClearFilter,
+    /// Jump to (and unfold) file `usize` from the file tree.
     TreeFile(usize),
-    /// Select (or fold/unfold if heading) body row `usize`.
+    /// Fold or unfold a folder in the file tree.
+    TreeFolder(PathBuf),
+    /// Toggle fold on a file heading with stable scroll anchoring.
+    FoldFile {
+        file: usize,
+        was_sticky: bool,
+        screen_offset: usize,
+    },
+    /// Toggle the Viewed mark on file `usize`.
+    ToggleViewed(usize),
+    /// Jump to the previous file from the sticky header.
+    PrevFile(usize),
+    /// Jump to the next file from the sticky header.
+    NextFile(usize),
+    /// Select a diff body row.
     BodyRow(usize),
-    /// Inside the Code area, off any interactive row.
+    /// Inside the Code area, off any interactive target.
     Inside,
 }
 
-fn split_code(area: Rect, has_files: bool) -> (Option<Rect>, Rect) {
-    if has_files && area.width >= TREE_MIN {
-        let tree = Rect {
-            width: TREE_W - 1,
-            ..area
-        };
-        let body = Rect {
-            x: area.x + TREE_W,
-            width: area.width.saturating_sub(TREE_W),
-            ..area
-        };
-        (Some(tree), body)
-    } else {
-        (None, area)
+struct CodeLayout {
+    toolbar: Option<Rect>,
+    btn_fold_all: Option<Rect>,
+    btn_filter_clear: Option<Rect>,
+    tree: Option<Rect>,
+    body: Rect,
+}
+
+fn compute_layout(area: Rect, code: &PrCodeState, has_files: bool) -> CodeLayout {
+    let mut rest = area;
+    let mut toolbar = None;
+    let mut btn_fold_all = None;
+    let mut btn_filter_clear = None;
+    if has_files && rest.height >= 4 {
+        let bar = Rect { height: 1, ..rest };
+        rest.y += 1;
+        rest.height -= 1;
+        let label = fold_all_label(code, bar.width);
+        let bw = layout::cells(label.width());
+        if bar.width > bw + 8 {
+            btn_fold_all = Some(Rect {
+                x: bar.right().saturating_sub(bw + 1),
+                y: bar.y,
+                width: bw,
+                height: 1,
+            });
+        }
+        if !code.filter.is_empty() && !code.filtering && bar.width >= 20 {
+            let right = btn_fold_all.map_or(bar.right(), |r| r.x).saturating_sub(1);
+            if right > bar.x + 12 {
+                btn_filter_clear = Some(Rect {
+                    x: right.saturating_sub(3),
+                    y: bar.y,
+                    width: 3,
+                    height: 1,
+                });
+            }
+        }
+        toolbar = Some(bar);
     }
+    let (tree, body) = if has_files && rest.width >= TREE_MIN {
+        let t = Rect {
+            width: TREE_WIDTH - 1,
+            ..rest
+        };
+        let b = Rect {
+            x: rest.x + TREE_WIDTH,
+            width: rest.width.saturating_sub(TREE_WIDTH),
+            ..rest
+        };
+        (Some(t), b)
+    } else {
+        (None, rest)
+    };
+    CodeLayout {
+        toolbar,
+        btn_fold_all,
+        btn_filter_clear,
+        tree,
+        body,
+    }
+}
+
+fn fold_all_label(code: &PrCodeState, width: u16) -> &'static str {
+    if code.all_folded() {
+        if width >= 48 {
+            " ▾ Expand all "
+        } else {
+            " ▾ All "
+        }
+    } else if width >= 48 {
+        " ▸ Collapse all "
+    } else {
+        " ▸ All "
+    }
+}
+
+/// Height in rows of the scrollable diff body inside `area`.
+pub fn body_height(area: Rect, code: &PrCodeState) -> usize {
+    let has_files = code
+        .reply
+        .as_ref()
+        .is_some_and(|r| r.problem.is_none() && !r.view.files.is_empty());
+    usize::from(compute_layout(area, code, has_files).body.height.max(1))
+}
+
+/// True when `at` falls over the PR `Code` file tree (for independent wheel scrolling).
+pub fn is_tree_at(area: Rect, code: &PrCodeState, at: Position) -> bool {
+    let has_files = code
+        .reply
+        .as_ref()
+        .is_some_and(|r| r.problem.is_none() && !r.view.files.is_empty());
+    compute_layout(area, code, has_files)
+        .tree
+        .is_some_and(|t| t.contains(at))
+}
+
+/// Maximum `tree_scroll` offset for `code` inside `area`.
+pub fn tree_max_scroll(area: Rect, code: &PrCodeState) -> usize {
+    let Some(reply) = code
+        .reply
+        .as_ref()
+        .filter(|r| r.problem.is_none() && !r.view.files.is_empty())
+    else {
+        return 0;
+    };
+    let Some(tree) = compute_layout(area, code, true).tree else {
+        return 0;
+    };
+    let show_filter = code.filtering || !code.filter.is_empty();
+    let (_, list) = tree_list_rect(tree, show_filter);
+    let rows = tree_rows_filtered(reply, &code.folded_dirs, &code.filter);
+    rows.len().saturating_sub(usize::from(list.height))
+}
+
+fn sticky_file(code: &PrCodeState, body: Rect) -> Option<usize> {
+    if body.height < 2 {
+        return None;
+    }
+    match code.rows.get(code.scroll)? {
+        PrCodeRow::File(_) => None,
+        row => Some(row.file()),
+    }
+}
+
+/// Right-hand interactive controls on a PR Code file heading (`Viewed` + optional `▲`/`▼` on sticky).
+fn heading_controls(line: Rect, sticky: bool) -> (Option<Rect>, Option<Rect>, Option<Rect>) {
+    let mut right = line.right().saturating_sub(1); // leave 1 col for scrollbar
+    let (prev, next) = if sticky && line.width >= 48 {
+        right = right.saturating_sub(2);
+        let n = Rect {
+            x: right,
+            y: line.y,
+            width: 2,
+            height: 1,
+        };
+        right = right.saturating_sub(2);
+        let p = Rect {
+            x: right,
+            y: line.y,
+            width: 2,
+            height: 1,
+        };
+        right = right.saturating_sub(1);
+        (Some(p), Some(n))
+    } else {
+        (None, None)
+    };
+    let viewed_w = if line.width >= 42 {
+        10u16 // "[✓] Viewed" / "[ ] Viewed"
+    } else if line.width >= 24 {
+        3u16 // "[✓]" / "[ ]"
+    } else {
+        0
+    };
+    let viewed = if viewed_w > 0 && right > line.x + viewed_w + 10 {
+        right = right.saturating_sub(viewed_w + 1);
+        Some(Rect {
+            x: right,
+            y: line.y,
+            width: viewed_w,
+            height: 1,
+        })
+    } else {
+        None
+    };
+    (viewed, prev, next)
 }
 
 /// Hit-tests a click at `at` inside the `Code` content `area`.
@@ -55,27 +230,78 @@ pub fn hit(area: Rect, code: &PrCodeState, at: Position) -> CodeHit {
     else {
         return CodeHit::Inside;
     };
-    let (tree, body) = split_code(area, true);
-    if let Some(tree_rect) = tree
+    let l = compute_layout(area, code, true);
+    if l.btn_fold_all.is_some_and(|r| r.contains(at)) {
+        return CodeHit::ToggleAllFolds;
+    }
+    if l.btn_filter_clear.is_some_and(|r| r.contains(at)) {
+        return CodeHit::ClearFilter;
+    }
+    if let Some(tree_rect) = l.tree
         && tree_rect.contains(at)
     {
-        let cap = usize::from(tree_rect.height);
-        let skip = if cap == 0 || reply.view.files.len() <= cap {
-            0
-        } else {
-            code.file
-                .saturating_sub(cap / 2)
-                .min(reply.view.files.len().saturating_sub(cap))
-        };
-        let idx = skip + usize::from(at.y - tree_rect.y);
-        if idx < reply.view.files.len() {
-            return CodeHit::TreeFile(idx);
+        let show_filter = code.filtering || !code.filter.is_empty();
+        let (filter_bar, list) = tree_list_rect(tree_rect, show_filter);
+        if let Some(bar) = filter_bar.filter(|b| b.contains(at)) {
+            if !code.filtering && at.x >= bar.right().saturating_sub(3) {
+                return CodeHit::ClearFilter;
+            }
+            return CodeHit::FocusFilter;
+        }
+        if list.contains(at) {
+            let rows = tree_rows_filtered(reply, &code.folded_dirs, &code.filter);
+            let skip = clamped_tree_skip(rows.len(), code.tree_scroll, list.height);
+            return match rows.get(skip + usize::from(at.y - list.y)) {
+                Some(TreeRow::File(idx)) => CodeHit::TreeFile(*idx),
+                Some(TreeRow::Folder(dir, _)) => CodeHit::TreeFolder(dir.clone()),
+                _ => CodeHit::Inside,
+            };
         }
         return CodeHit::Inside;
     }
-    if body.contains(at) {
-        let idx = code.scroll + usize::from(at.y - body.y);
-        if idx < code.rows.len() {
+    if l.body.contains(at) {
+        if at.y == l.body.y
+            && let Some(file) = sticky_file(code, l.body)
+        {
+            let line = Rect {
+                height: 1,
+                ..l.body
+            };
+            let (viewed, prev, next) = heading_controls(line, true);
+            if viewed.is_some_and(|r| r.contains(at)) {
+                return CodeHit::ToggleViewed(file);
+            }
+            if prev.is_some_and(|r| r.contains(at)) {
+                return CodeHit::PrevFile(file);
+            }
+            if next.is_some_and(|r| r.contains(at)) {
+                return CodeHit::NextFile(file);
+            }
+            return CodeHit::FoldFile {
+                file,
+                was_sticky: true,
+                screen_offset: 0,
+            };
+        }
+        let offset = usize::from(at.y - l.body.y);
+        let idx = code.scroll + offset;
+        if let Some(row) = code.rows.get(idx).copied() {
+            if let PrCodeRow::File(file) = row {
+                let line = Rect {
+                    y: at.y,
+                    height: 1,
+                    ..l.body
+                };
+                let (viewed, _, _) = heading_controls(line, false);
+                if viewed.is_some_and(|r| r.contains(at)) {
+                    return CodeHit::ToggleViewed(file);
+                }
+                return CodeHit::FoldFile {
+                    file,
+                    was_sticky: false,
+                    screen_offset: offset,
+                };
+            }
             return CodeHit::BodyRow(idx);
         }
     }
@@ -114,8 +340,11 @@ pub fn draw(
         return centred(buf, area, "No changed files in this pull request.", dim());
     }
 
-    let (tree_rect, body_rect) = split_code(area, true);
-    if let Some(tree) = tree_rect {
+    let l = compute_layout(area, code, true);
+    if let Some(bar) = l.toolbar {
+        draw_toolbar(buf, bar, &l, code, p);
+    }
+    if let Some(tree) = l.tree {
         draw_file_list(buf, tree, reply, code, p, cursor_style);
         let sep = Rect {
             x: tree.right(),
@@ -124,9 +353,55 @@ pub fn draw(
         };
         fill(buf, sep, "│", dim());
     }
+    if code.rows.is_empty() && !code.filter.is_empty() {
+        return centred(
+            buf,
+            l.body,
+            &format!("No files match \"{}\". Press Esc to clear.", code.filter),
+            dim(),
+        );
+    }
     let tints = crate::theme::diff_tints(view.host_colors, view.light_terminal)
         .quantized(view.term_caps.color_depth);
-    draw_diff_body(buf, body_rect, reply, code, tints, p, cursor_style);
+    draw_diff_body(buf, l.body, reply, code, tints, p, cursor_style);
+}
+
+fn draw_toolbar(buf: &mut Buffer, bar: Rect, l: &CodeLayout, code: &PrCodeState, p: &Palette) {
+    let (viewed, total) = code.viewed_count();
+    let word = if total == 1 { "file" } else { "files" };
+    let mut x = put(buf, bar, 1, &format!("{total} {word}"), dim());
+    if viewed > 0 {
+        x = put(buf, bar, x, " · ", dim());
+        x = put(
+            buf,
+            bar,
+            x,
+            &format!("{viewed}/{total} viewed"),
+            Style::new().fg(p.green),
+        );
+    }
+    let right_limit = l
+        .btn_fold_all
+        .map_or(bar.width, |r| r.x.saturating_sub(bar.x));
+    if (code.filtering || !code.filter.is_empty()) && x + 6 < right_limit {
+        x = put(buf, bar, x, " · ", dim());
+        let text = if code.filtering {
+            format!("/ {}▏", code.filter)
+        } else {
+            format!("/ {}", code.filter)
+        };
+        let room = usize::from(right_limit.saturating_sub(x + 4));
+        let style = Style::new().fg(p.blue).add_modifier(Modifier::BOLD);
+        put(buf, bar, x, &truncate(&text, room), style);
+        if let Some(clr) = l.btn_filter_clear {
+            put(buf, clr, 1, "×", dim());
+        }
+    }
+    if let Some(btn) = l.btn_fold_all {
+        let style = Style::new().fg(p.text).bg(p.surface0);
+        fill(buf, btn, " ", style);
+        put(buf, btn, 0, fold_all_label(code, bar.width), style);
+    }
 }
 
 fn draw_file_list(
@@ -137,28 +412,58 @@ fn draw_file_list(
     p: &Palette,
     cursor_style: Style,
 ) {
-    let cap = usize::from(area.height);
-    let skip = if cap == 0 || reply.view.files.len() <= cap {
-        0
-    } else {
-        code.file
-            .saturating_sub(cap / 2)
-            .min(reply.view.files.len().saturating_sub(cap))
-    };
-    for (slot, (idx, file)) in reply
-        .view
-        .files
+    let show_filter = code.filtering || !code.filter.is_empty();
+    let (filter_bar, list) = tree_list_rect(area, show_filter);
+    if let Some(bar) = filter_bar {
+        let style = if code.filtering {
+            cursor_style
+        } else {
+            Style::new().fg(p.blue)
+        };
+        fill(buf, bar, " ", style);
+        let label = if code.filtering {
+            format!("/ {}▏", code.filter)
+        } else {
+            format!("/ {}", code.filter)
+        };
+        let room = usize::from(bar.width.saturating_sub(2));
+        put(buf, bar, 0, &truncate(&label, room), style);
+        if !code.filtering && bar.width >= 4 {
+            put(buf, bar, bar.width.saturating_sub(2), "×", dim());
+        }
+    }
+    let rows = tree_rows_filtered(reply, &code.folded_dirs, &code.filter);
+    let skip = clamped_tree_skip(rows.len(), code.tree_scroll, list.height);
+    let room = usize::from(list.width.saturating_sub(2));
+    for (slot, row) in rows
         .iter()
-        .enumerate()
         .skip(skip)
-        .take(cap)
+        .take(usize::from(list.height))
         .enumerate()
     {
         let rect = Rect {
-            y: area.y + u16::try_from(slot).unwrap_or(0),
+            y: list.y + u16::try_from(slot).unwrap_or(0),
             height: 1,
-            ..area
+            ..list
         };
+        let idx = match row {
+            TreeRow::Also => {
+                put(buf, rect, 1, "also changed", dim());
+                continue;
+            }
+            TreeRow::Folder(folder, count) => {
+                let folded = code.filter.is_empty() && code.folded_dirs.contains(folder);
+                let label = if folded {
+                    format!("▸ {}/ ({count})", folder.to_string_lossy())
+                } else {
+                    format!("▾ {}/", folder.to_string_lossy())
+                };
+                put(buf, rect, 1, &shorten_middle(&label, room), dim());
+                continue;
+            }
+            TreeRow::File(i) => *i,
+        };
+        let file = &reply.view.files[idx];
         let active = idx == code.file;
         let bg = if active {
             fill(buf, rect, " ", cursor_style);
@@ -166,29 +471,57 @@ fn draw_file_list(
         } else {
             Style::default()
         };
-        let (badge, colour) = file_badge(file, p);
-        let mut x = put(
+        let indent = if file
+            .path
+            .parent()
+            .is_some_and(|p| !p.as_os_str().is_empty())
+        {
+            2u16
+        } else {
+            1u16
+        };
+        let (badge, colour) = if code.is_viewed(idx) {
+            ("✓", p.green)
+        } else {
+            file_badge(file, p)
+        };
+        let x = put(
             buf,
             rect,
-            1,
+            indent,
             badge,
             bg.fg(colour).add_modifier(Modifier::BOLD),
+        ) + 1;
+        let counts = format!("+{} −{}", file.added, file.removed);
+        let counts_w = layout::cells(counts.width());
+        let show_counts = rect.width > x + counts_w + 8;
+        let name_room = usize::from(
+            rect.width
+                .saturating_sub(x + 1 + if show_counts { counts_w + 1 } else { 0 }),
         );
-        x += 1;
         let name = file
             .path
             .file_name()
             .and_then(|n| n.to_str())
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| file.path.to_string_lossy().into_owned());
-        let room = usize::from(rect.width.saturating_sub(x + 1));
         put(
             buf,
             rect,
             x,
-            &truncate(&name, room),
-            bg.fg(if active { p.text } else { p.subtext0 }),
+            &shorten_middle(&name, name_room),
+            bg.fg(if active {
+                p.text
+            } else if code.is_viewed(idx) {
+                p.overlay0
+            } else {
+                p.subtext0
+            }),
         );
+        if show_counts {
+            let cx = rect.width.saturating_sub(counts_w + 1);
+            put(buf, rect, cx, &counts, bg.fg(p.overlay0));
+        }
     }
 }
 
@@ -226,43 +559,7 @@ fn draw_diff_body(
                 } else {
                     Style::new().bg(p.surface0)
                 };
-                fill(buf, rect, " ", bg);
-                let marker = if code.folded.contains(&file.path) {
-                    "▸"
-                } else {
-                    "▾"
-                };
-                let (badge, colour) = file_badge(file, p);
-                let mut x = put(buf, rect, 1, marker, bg.fg(p.overlay0));
-                x = put(
-                    buf,
-                    rect,
-                    x + 1,
-                    badge,
-                    bg.fg(colour).add_modifier(Modifier::BOLD),
-                );
-                let stats = format!(" +{} -{}", file.added, file.removed);
-                let stats_w = layout::cells(stats.width());
-                let path_room = usize::from(rect.width.saturating_sub(x + 2 + stats_w + 1));
-                let path_str = file.path.to_string_lossy();
-                x = put(
-                    buf,
-                    rect,
-                    x + 1,
-                    &truncate(&path_str, path_room),
-                    bg.fg(p.text).add_modifier(Modifier::BOLD),
-                );
-                if x + stats_w < rect.width {
-                    let sx = rect.width.saturating_sub(stats_w + 1);
-                    let sx = put(buf, rect, sx, &format!("+{}", file.added), bg.fg(p.green));
-                    put(
-                        buf,
-                        rect,
-                        sx + 1,
-                        &format!("-{}", file.removed),
-                        bg.fg(p.red),
-                    );
-                }
+                draw_file_heading(buf, rect, file, code, fi, bg, p, false);
             }
             PrCodeRow::Note(fi) => {
                 let file = &reply.view.files[fi];
@@ -290,7 +587,7 @@ fn draw_diff_body(
                     buf,
                     rect,
                     1,
-                    &truncate(&text, usize::from(rect.width.saturating_sub(2))),
+                    &truncate(&text, usize::from(rect.width.saturating_sub(3))),
                     Style::new().fg(p.overlay0),
                 );
             }
@@ -301,8 +598,104 @@ fn draw_diff_body(
             }
         }
     }
+    if let Some(fi) = sticky_file(code, area)
+        && let Some(file) = reply.view.files.get(fi)
+    {
+        let line = Rect { height: 1, ..area };
+        draw_file_heading(
+            buf,
+            line,
+            file,
+            code,
+            fi,
+            Style::reset().bg(p.surface0),
+            p,
+            true,
+        );
+    }
+    draw_scrollbar(buf, area, code.rows.len(), skip, p);
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_file_heading(
+    buf: &mut Buffer,
+    rect: Rect,
+    file: &DiffFile,
+    code: &PrCodeState,
+    fi: usize,
+    bg: Style,
+    p: &Palette,
+    sticky: bool,
+) {
+    fill(buf, rect, " ", bg);
+    let marker = if code.folded.contains(&file.path) {
+        "▸"
+    } else {
+        "▾"
+    };
+    let (badge, colour) = file_badge(file, p);
+    let viewed = code.is_viewed(fi);
+    let (viewed_rect, prev_rect, next_rect) = heading_controls(rect, sticky);
+    let controls_start = viewed_rect
+        .or(prev_rect)
+        .map_or(rect.right().saturating_sub(1), |r| r.x.saturating_sub(1));
+    let usable_w = controls_start.saturating_sub(rect.x);
+
+    let mut x = put(buf, rect, 1, marker, bg.fg(p.overlay0));
+    x = put(
+        buf,
+        rect,
+        x + 1,
+        badge,
+        bg.fg(colour).add_modifier(Modifier::BOLD),
+    );
+    let stats = format!(" +{} -{}", file.added, file.removed);
+    let stats_w = layout::cells(stats.width());
+    let path_room = usize::from(usable_w.saturating_sub(x + 2 + stats_w + 1));
+    let path_str = file.path.to_string_lossy();
+    x = put(
+        buf,
+        rect,
+        x + 1,
+        &truncate(&path_str, path_room),
+        bg.fg(if viewed { p.subtext0 } else { p.text })
+            .add_modifier(Modifier::BOLD),
+    );
+    if x + stats_w < usable_w {
+        let sx = usable_w.saturating_sub(stats_w);
+        let sx = put(buf, rect, sx, &format!("+{}", file.added), bg.fg(p.green));
+        put(
+            buf,
+            rect,
+            sx + 1,
+            &format!("-{}", file.removed),
+            bg.fg(p.red),
+        );
+    }
+    if let Some(vr) = viewed_rect {
+        let label = if vr.width >= 10 {
+            if viewed { "[✓] Viewed" } else { "[ ] Viewed" }
+        } else if viewed {
+            "[✓]"
+        } else {
+            "[ ]"
+        };
+        let style = if viewed {
+            bg.fg(p.green).add_modifier(Modifier::BOLD)
+        } else {
+            bg.fg(p.subtext0)
+        };
+        put(buf, vr, 0, label, style);
+    }
+    if let Some(pr) = prev_rect {
+        put(buf, pr, 0, "▲ ", bg.fg(p.subtext0));
+    }
+    if let Some(nr) = next_rect {
+        put(buf, nr, 0, "▼ ", bg.fg(p.subtext0));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_diff_line(
     buf: &mut Buffer,
     rect: Rect,
@@ -353,7 +746,7 @@ fn draw_diff_line(
         x += 1;
     }
     x = put(buf, rect, x, sign, base.fg(fg));
-    let max_x = rect.right().saturating_sub(1);
+    let max_x = rect.right().saturating_sub(2);
     let text_base = if tones.is_empty() {
         base.fg(fg)
     } else {

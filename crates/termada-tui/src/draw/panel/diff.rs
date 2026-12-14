@@ -90,6 +90,87 @@ pub(in crate::draw) fn scrolled_row(
     first
 }
 
+/// What a click on the sticky file heading at the top of the diff body hits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StickyHit {
+    /// Collapse the sticky file and land on its heading.
+    Fold(usize),
+    /// Toggle the sticky file's Viewed mark.
+    Viewed(usize),
+    /// Jump to the previous changed file.
+    PrevFile(usize),
+    /// Jump to the next changed file.
+    NextFile(usize),
+}
+
+/// Interactive hitboxes placed on the right end of the sticky file heading.
+fn sticky_controls(line: Rect) -> (Option<Rect>, Option<Rect>, Option<Rect>) {
+    let mut right = line.right().saturating_sub(u16::from(line.width >= 64));
+    let (prev, next) = if line.width >= 48 {
+        right = right.saturating_sub(2);
+        let n = Rect {
+            x: right,
+            y: line.y,
+            width: 2,
+            height: 1,
+        };
+        right = right.saturating_sub(2);
+        let p = Rect {
+            x: right,
+            y: line.y,
+            width: 2,
+            height: 1,
+        };
+        right = right.saturating_sub(1);
+        (Some(p), Some(n))
+    } else {
+        (None, None)
+    };
+    let viewed_w = if line.width >= 38 {
+        10u16 // "[✓] Viewed" / "[ ] Viewed"
+    } else if line.width >= 20 {
+        3u16 // "[✓]" / "[ ]"
+    } else {
+        0
+    };
+    let viewed_rect = if viewed_w > 0 && right > line.x + viewed_w + 8 {
+        right = right.saturating_sub(viewed_w + 1);
+        Some(Rect {
+            x: right,
+            y: line.y,
+            width: viewed_w,
+            height: 1,
+        })
+    } else {
+        None
+    };
+    (viewed_rect, prev, next)
+}
+
+/// Hit-tests a click at `at` against the sticky file heading, if one is drawn
+/// on row `area.y`.
+pub fn sticky_hit(panel: &Panel, area: Rect, at: ratatui::layout::Position) -> Option<StickyHit> {
+    if at.y != area.y || !area.contains(at) {
+        return None;
+    }
+    let reply = panel.reply.as_ref()?;
+    let numbers = number_width(reply);
+    let first = first_row(reply, panel, area, numbers, None);
+    let file = sticky(panel, area, first)?;
+    let line = Rect { height: 1, ..area };
+    let (viewed_rect, prev, next) = sticky_controls(line);
+    if viewed_rect.is_some_and(|r| r.contains(at)) {
+        return Some(StickyHit::Viewed(file));
+    }
+    if prev.is_some_and(|r| r.contains(at)) {
+        return Some(StickyHit::PrevFile(file));
+    }
+    if next.is_some_and(|r| r.contains(at)) {
+        return Some(StickyHit::NextFile(file));
+    }
+    Some(StickyHit::Fold(file))
+}
+
 /// The body row drawn at screen row `y` of `area`, as `diff_body` lays
 /// the rows out; the sticky heading counts as its file's heading.
 pub fn body_row_at(panel: &Panel, area: Rect, y: u16) -> Option<usize> {
@@ -190,9 +271,42 @@ pub(in crate::draw) fn diff_body(
     }
     if let Some(file) = sticky(panel, area, first) {
         let line = Rect { height: 1, ..area };
-        fill(buf, line, " ", Style::reset());
-        file_heading(buf, line, panel, &reply.view.files[file]);
+        let bg = Style::reset().bg(p.surface0);
+        fill(buf, line, " ", bg);
+        let diff_file = &reply.view.files[file];
+        let viewed = panel.is_viewed(diff_file);
+        let (viewed_rect, prev_rect, next_rect) = sticky_controls(line);
+        let left_end = viewed_rect
+            .or(prev_rect)
+            .map_or(line.right(), |r| r.x.saturating_sub(1));
+        let heading_rect = Rect {
+            width: left_end.saturating_sub(line.x),
+            ..line
+        };
+        file_heading(buf, heading_rect, panel, diff_file);
+        if let Some(vr) = viewed_rect {
+            let label = if vr.width >= 10 {
+                if viewed { "[✓] Viewed" } else { "[ ] Viewed" }
+            } else if viewed {
+                "[✓]"
+            } else {
+                "[ ]"
+            };
+            let style = if viewed {
+                bg.fg(p.green).add_modifier(Modifier::BOLD)
+            } else {
+                bg.fg(p.subtext0)
+            };
+            put(buf, vr, 0, label, style);
+        }
+        if let Some(pr) = prev_rect {
+            put(buf, pr, 0, "▲ ", bg.fg(p.subtext0));
+        }
+        if let Some(nr) = next_rect {
+            put(buf, nr, 0, "▼ ", bg.fg(p.subtext0));
+        }
     }
+    draw_scrollbar(buf, area, panel.rows.len(), first, p);
 }
 
 /// The rows `row` takes at `width`: more than one for a wrapped line or a

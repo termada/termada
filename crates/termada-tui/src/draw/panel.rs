@@ -1,7 +1,7 @@
 //! The review panel: a tab line, scope chips, the turn card, the changed
 //! file tree, and the diff body. Only the rows on screen are drawn.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -59,6 +59,33 @@ pub struct Parts {
     pub note: Option<Rect>,
     /// The key line, at the bottom of every tab.
     pub keys: Rect,
+}
+
+/// Draws a subtle 1-column scrollbar on the right edge of `area` when `total`
+/// rows exceed `area.height`.
+pub(super) fn draw_scrollbar(
+    buf: &mut Buffer,
+    area: Rect,
+    total: usize,
+    scroll: usize,
+    p: &Palette,
+) {
+    let height = usize::from(area.height);
+    if total <= height || height < 3 || area.width < 64 {
+        return;
+    }
+    let thumb_h = (height * height / total).clamp(1, height);
+    let max_scroll = total.saturating_sub(height).max(1);
+    let max_top = height.saturating_sub(thumb_h);
+    let thumb_top = (scroll.min(max_scroll) * max_top) / max_scroll;
+    let x = area.right().saturating_sub(1);
+    let style = Style::new().fg(p.overlay0);
+    for dy in 0..thumb_h {
+        let y = area.y + u16::try_from(thumb_top + dy).unwrap_or(0);
+        if y < area.bottom() {
+            buf[(x, y)].set_symbol("┃").set_style(style);
+        }
+    }
 }
 
 /// `height` rows off the top of `rest`.

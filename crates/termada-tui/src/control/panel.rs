@@ -638,6 +638,7 @@ fn edit(panel: &Panel) -> Option<Effect> {
 pub fn panel_event(view: &mut ClientView, event: &Event) -> Vec<Effect> {
     let mut effects = match event {
         Event::TurnStarted { .. }
+        | Event::TurnAuthored { .. }
         | Event::TurnEnded { .. }
         | Event::TurnCheckpointed { .. }
         | Event::TurnSummarized { .. } => super::scope::follow_latest(view),

@@ -29,8 +29,9 @@ fn keys_of(tab: PanelTab) -> &'static [(&'static str, &'static str)] {
         PanelTab::Diff => &[
             ("j k ↓ ↑", "move a line"),
             ("n N", "next, previous file"),
+            ("/", "filter files by path"),
             ("g G", "top, end"),
-            ("pgdn pgup", "a page"),
+            ("pgdn pgup ^d ^u", "a page / half page"),
             ("← →", "scroll sideways"),
             ("⏎ o", "open or close the file"),
             ("⏎", "on ⋯ lines: show or hide the unchanged lines"),
@@ -90,7 +91,10 @@ fn keys_of(tab: PanelTab) -> &'static [(&'static str, &'static str)] {
             ("h l ← →", "switch Summary / Timeline / Code"),
             ("[ ]", "previous, next PR"),
             ("j k ↓ ↑", "scroll or move"),
+            ("pgdn pgup ^d ^u", "page / half page"),
             ("n N", "next, previous file (Code)"),
+            ("/", "filter files by path (Code)"),
+            ("v", "mark file viewed and fold (Code)"),
             ("z", "fold or unfold all files (Code)"),
             ("J K", "scroll comment detail (Timeline)"),
             ("space x", "toggle feedback item"),
@@ -145,6 +149,9 @@ pub fn key_hints(view: &ClientView, panel: &Panel) -> Vec<(String, &'static str)
         PanelTab::Files => &[("⏎", "open"), ("/", "search"), ("c", "changed")],
         // The header's buttons show the scope, worktree, fold and layout;
         // with no files there is nothing to open, mark or comment on.
+        PanelTab::Diff if panel.filtering => {
+            return vec![("⏎".into(), "done"), ("esc".into(), "clear")];
+        }
         PanelTab::Diff if panel.rows.is_empty() => &[],
         PanelTab::Diff
             if matches!(panel.rows.get(panel.cursor), Some(PanelRow::Comment { .. })) =>
@@ -154,20 +161,23 @@ pub fn key_hints(view: &ClientView, panel: &Panel) -> Vec<(String, &'static str)
         PanelTab::Diff if panel.all_open => &[("⏎", "close"), ("v", "viewed"), ("c", "comment")],
         PanelTab::Diff => &[("⏎", "open"), ("v", "viewed"), ("c", "comment")],
         PanelTab::Processes => &[("⏎", "open"), ("x", "stop")],
-        PanelTab::PullRequest => match panel.pr.as_ref().map(|p| p.sub_tab) {
-            Some(crate::panel::PrSubTab::Timeline) => &[
+        PanelTab::PullRequest => match panel.pr.as_ref().map(|p| (p.sub_tab, p.code.filtering)) {
+            Some((crate::panel::PrSubTab::Code, true)) => {
+                return vec![("⏎".into(), "done"), ("esc".into(), "clear")];
+            }
+            Some((crate::panel::PrSubTab::Timeline, _)) => &[
                 ("h/l", "tab"),
                 ("space", "toggle"),
                 ("s", "send"),
                 ("m", "merge"),
                 ("o", "github"),
             ],
-            Some(crate::panel::PrSubTab::Code) => &[
+            Some((crate::panel::PrSubTab::Code, _)) => &[
                 ("h/l", "tab"),
-                ("n/N", "file"),
-                ("⏎", "fold"),
+                ("v", "viewed"),
+                ("/", "filter"),
+                ("z", "fold all"),
                 ("m", "merge"),
-                ("r", "refresh"),
             ],
             _ => &[
                 ("h/l", "tab"),

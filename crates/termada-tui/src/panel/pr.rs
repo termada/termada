@@ -193,6 +193,16 @@ pub struct PrCodeState {
     pub loading: bool,
     /// Files folded to their heading, by path.
     pub folded: BTreeSet<PathBuf>,
+    /// Files marked viewed in this PR diff, by path.
+    pub viewed: BTreeSet<PathBuf>,
+    /// Collapsed folders in the PR Code file tree.
+    pub folded_dirs: BTreeSet<PathBuf>,
+    /// Independent scroll offset of the PR Code file tree.
+    pub tree_scroll: usize,
+    /// Active path substring filter in the PR Code sub-tab.
+    pub filter: String,
+    /// True while typing into the PR Code path filter (`/`).
+    pub filtering: bool,
     /// Flattened body rows built from `reply` and `folded`.
     pub rows: Vec<PrCodeRow>,
     /// Highlighted row index in `rows`.
@@ -206,13 +216,72 @@ pub struct PrCodeState {
 }
 
 impl PrCodeState {
-    /// Applies a loaded [`DiffReply`], highlights its hunks once, and rebuilds
-    /// flattened rows.
+    /// Applies a loaded [`DiffReply`], highlights its hunks once, auto-folds
+    /// lockfiles/deleted/massive files on first load, and rebuilds flattened rows.
     pub fn show(&mut self, reply: DiffReply) {
         self.loading = false;
+        let first_load = self.reply.is_none();
         self.tones = highlight_diff(&reply);
+        if first_load && reply.problem.is_none() {
+            for file in &reply.view.files {
+                if super::starts_folded(file, true) {
+                    self.folded.insert(file.path.clone());
+                }
+            }
+        }
         self.reply = Some(reply);
         self.relayout();
+    }
+
+    /// True when `file` matches the active path filter (always true when empty).
+    pub fn matches_filter(&self, path: &std::path::Path) -> bool {
+        if self.filter.is_empty() {
+            return true;
+        }
+        let needle = self.filter.to_ascii_lowercase();
+        path.to_string_lossy()
+            .to_ascii_lowercase()
+            .contains(&needle)
+    }
+
+    /// True when file `fi` is marked viewed.
+    pub fn is_viewed(&self, fi: usize) -> bool {
+        self.reply
+            .as_ref()
+            .and_then(|r| r.view.files.get(fi))
+            .is_some_and(|f| self.viewed.contains(&f.path))
+    }
+
+    /// Counts `(viewed, total)` files in the loaded PR diff.
+    pub fn viewed_count(&self) -> (usize, usize) {
+        let Some(reply) = self.reply.as_ref().filter(|r| r.problem.is_none()) else {
+            return (0, 0);
+        };
+        let viewed = reply
+            .view
+            .files
+            .iter()
+            .filter(|f| self.viewed.contains(&f.path))
+            .count();
+        (viewed, reply.view.files.len())
+    }
+
+    /// True when every visible file is currently folded.
+    pub fn all_folded(&self) -> bool {
+        let Some(reply) = self.reply.as_ref().filter(|r| r.problem.is_none()) else {
+            return false;
+        };
+        let mut any = false;
+        for f in &reply.view.files {
+            if !self.matches_filter(&f.path) {
+                continue;
+            }
+            any = true;
+            if !self.folded.contains(&f.path) {
+                return false;
+            }
+        }
+        any
     }
 
     /// Syntax tones for a single diff line, or an empty slice when unavailable.
@@ -224,11 +293,14 @@ impl PrCodeState {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// Rebuilds [`Self::rows`] from [`Self::reply`] and [`Self::folded`].
+    /// Rebuilds [`Self::rows`] from [`Self::reply`], [`Self::folded`], and [`Self::filter`].
     pub fn relayout(&mut self) {
         self.rows.clear();
         if let Some(reply) = self.reply.as_ref().filter(|r| r.problem.is_none()) {
             for (fi, file) in reply.view.files.iter().enumerate() {
+                if !self.matches_filter(&file.path) {
+                    continue;
+                }
                 self.rows.push(PrCodeRow::File(fi));
                 if self.folded.contains(&file.path) {
                     continue;
@@ -276,7 +348,79 @@ impl PrCodeState {
         self.jump_to_file(fi);
     }
 
-    /// Folds all files when any is open, or unfolds all files when every file is folded.
+    /// Folds or unfolds file `fi` with stable viewport positioning: collapsing
+    /// from the sticky header lands on its heading at the top, while toggling a
+    /// visible heading keeps it at the same screen offset.
+    pub fn toggle_fold_stable(&mut self, fi: usize, was_sticky: bool, screen_offset: usize) {
+        let Some(path) = self
+            .reply
+            .as_ref()
+            .and_then(|r| r.view.files.get(fi))
+            .map(|f| f.path.clone())
+        else {
+            return;
+        };
+        if !self.folded.remove(&path) {
+            self.folded.insert(path);
+        }
+        self.relayout();
+        if let Some(pos) = self.rows.iter().position(|r| *r == PrCodeRow::File(fi)) {
+            self.cursor = pos;
+            self.file = fi;
+            self.scroll = if was_sticky {
+                pos
+            } else {
+                pos.saturating_sub(screen_offset)
+            };
+        }
+    }
+
+    /// Marks file `fi` viewed and folds it, or unmarks and unfolds it.
+    /// Returns true when the file is now viewed.
+    pub fn toggle_viewed(&mut self, fi: usize) -> bool {
+        let Some(path) = self
+            .reply
+            .as_ref()
+            .and_then(|r| r.view.files.get(fi))
+            .map(|f| f.path.clone())
+        else {
+            return false;
+        };
+        let now_viewed = if self.viewed.remove(&path) {
+            self.folded.remove(&path);
+            false
+        } else {
+            self.viewed.insert(path.clone());
+            self.folded.insert(path);
+            true
+        };
+        self.relayout();
+        if let Some(pos) = self.rows.iter().position(|r| *r == PrCodeRow::File(fi)) {
+            self.cursor = pos;
+            self.file = fi;
+            self.scroll = pos;
+        }
+        now_viewed
+    }
+
+    /// Toggles whether `dir` is collapsed in the PR Code file tree.
+    pub fn toggle_dir_fold(&mut self, dir: PathBuf) {
+        if !self.folded_dirs.remove(&dir) {
+            self.folded_dirs.insert(dir);
+        }
+    }
+
+    /// Updates the PR Code path filter and rebuilds visible rows.
+    pub fn set_filter(&mut self, filter: String) {
+        self.filter = filter;
+        self.tree_scroll = 0;
+        self.scroll = 0;
+        self.cursor = 0;
+        self.relayout();
+    }
+
+    /// Folds all files when any is open, or unfolds all files (except viewed
+    /// ones) when every file is folded.
     pub fn toggle_all_folds(&mut self) {
         let Some(reply) = self.reply.as_ref().filter(|r| r.problem.is_none()) else {
             return;
@@ -284,13 +428,8 @@ impl PrCodeState {
         if reply.view.files.is_empty() {
             return;
         }
-        let all_folded = reply
-            .view
-            .files
-            .iter()
-            .all(|f| self.folded.contains(&f.path));
-        if all_folded {
-            self.folded.clear();
+        if self.all_folded() {
+            self.folded = self.viewed.clone();
         } else {
             self.folded = reply.view.files.iter().map(|f| f.path.clone()).collect();
         }

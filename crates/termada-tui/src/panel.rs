@@ -274,6 +274,14 @@ pub struct Panel {
     pub all_open: bool,
     /// The file picked in the tree.
     pub file: usize,
+    /// Independent scroll offset of the file tree beside the diff.
+    pub tree_scroll: usize,
+    /// Folders collapsed in the Diff file tree.
+    pub folded_dirs: BTreeSet<PathBuf>,
+    /// Active path substring filter in the Diff tab (empty = show all files).
+    pub filter: String,
+    /// True while typing into the Diff path filter (`/`).
+    pub filtering: bool,
     /// The first body row shown.
     pub scroll: usize,
     /// The body row under the cursor.
@@ -389,6 +397,10 @@ impl Panel {
             wrap: false,
             all_open: false,
             file: 0,
+            tree_scroll: 0,
+            folded_dirs: BTreeSet::new(),
+            filter: String::new(),
+            filtering: false,
             scroll: 0,
             cursor: 0,
             hscroll: 0,
@@ -420,6 +432,7 @@ impl Panel {
         fresh.tab = self.tab;
         fresh.files = std::mem::take(&mut self.files);
         fresh.processes = self.processes;
+        fresh.pr = self.pr.take();
         fresh.mode = self.mode;
         fresh.wrap = self.wrap;
         fresh.all_open = self.all_open;
@@ -428,6 +441,7 @@ impl Panel {
         fresh.folded = std::mem::take(&mut self.folded);
         fresh.opened = std::mem::take(&mut self.opened);
         fresh.viewed = std::mem::take(&mut self.viewed);
+        fresh.folded_dirs = std::mem::take(&mut self.folded_dirs);
         fresh.place = self.place.take();
         fresh.checkouts = std::mem::take(&mut self.checkouts);
         *self = fresh;
@@ -568,6 +582,62 @@ impl Panel {
         self.relayout_at(file);
     }
 
+    /// Unfolds `file` (if currently folded) and refreshes rows, keeping
+    /// cursor on `file`'s heading.
+    pub fn unfold(&mut self, file: usize) {
+        let Some(found) = self.file_at(file).cloned() else {
+            return;
+        };
+        if self.is_folded(&found) {
+            self.set_folded(&found, false);
+            self.relayout_at(file);
+        }
+    }
+
+    /// Toggles fold on `file` while preserving viewport stability: collapsing
+    /// via the sticky header lands cleanly on the file's heading at the top,
+    /// while toggling a visible heading keeps it at the same screen offset.
+    pub fn toggle_fold_stable(&mut self, file: usize, was_sticky: bool, screen_offset: usize) {
+        let Some(found) = self.file_at(file).cloned() else {
+            return;
+        };
+        self.set_folded(&found, !self.is_folded(&found));
+        self.relayout_at(file);
+        if was_sticky {
+            self.scroll = self.cursor;
+        } else {
+            self.scroll = self.cursor.saturating_sub(screen_offset);
+        }
+    }
+
+    /// Toggles whether `dir` is collapsed in the Diff file tree.
+    pub fn toggle_dir_fold(&mut self, dir: PathBuf) {
+        if !self.folded_dirs.remove(&dir) {
+            self.folded_dirs.insert(dir);
+        }
+    }
+
+    /// Updates the Diff path filter and rebuilds visible rows.
+    pub fn set_filter(&mut self, filter: String) {
+        self.filter = filter;
+        self.tree_scroll = 0;
+        self.scroll = 0;
+        self.cursor = 0;
+        self.relayout();
+    }
+
+    /// True when `file` matches the active path filter (always true when empty).
+    pub fn matches_filter(&self, file: &DiffFile) -> bool {
+        if self.filter.is_empty() {
+            return true;
+        }
+        let needle = self.filter.to_ascii_lowercase();
+        file.path
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .contains(&needle)
+    }
+
     /// Opens every file, or folds every file, forgetting each file's own
     /// fold but keeping viewed files folded; the cursor stays on its
     /// file's heading.
@@ -658,11 +728,20 @@ impl Panel {
                 })
                 .collect();
         }
-        // A folded file keeps its heading and its comments.
+        // A folded file keeps its heading and its comments; files filtered out
+        // by `/` are hidden from the diff body.
         if let Some(reply) = &self.reply {
             let folded: Vec<bool> = reply.view.files.iter().map(|f| self.is_folded(f)).collect();
+            let shown: Vec<bool> = reply
+                .view
+                .files
+                .iter()
+                .map(|f| self.matches_filter(f))
+                .collect();
             laid.retain(|r| {
-                matches!(r, PanelRow::File(_) | PanelRow::Comment { .. }) || !folded[r.file()]
+                shown[r.file()]
+                    && (matches!(r, PanelRow::File(_) | PanelRow::Comment { .. })
+                        || !folded[r.file()])
             });
         }
         self.rows = laid;

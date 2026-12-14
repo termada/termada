@@ -70,6 +70,7 @@ pub enum PrScrollTarget {
     List,
     Detail,
     Code,
+    CodeTree,
 }
 
 /// One laid-out visible row in the Timeline triage list.
@@ -337,11 +338,18 @@ fn compute_layout(
     l
 }
 
-/// Returns the height in rows of the Code content area inside `area`.
+/// Returns the height in rows of the Code diff body inside `area`.
 pub fn code_page_height(view: &ClientView, area: Rect, panel: &Panel, pr_tab: &PrTab) -> usize {
     let pr = current_reply(view, panel).and_then(|r| r.pr.as_ref());
     let l = compute_layout(view, area, panel, pr_tab, pr);
-    usize::from(l.content.height.max(1))
+    pr_code::body_height(l.content, &pr_tab.code)
+}
+
+/// Returns the maximum vertical scroll offset of the PR Code file tree inside `area`.
+pub fn code_tree_max_scroll(view: &ClientView, area: Rect, panel: &Panel, pr_tab: &PrTab) -> usize {
+    let pr = current_reply(view, panel).and_then(|r| r.pr.as_ref());
+    let l = compute_layout(view, area, panel, pr_tab, pr);
+    pr_code::tree_max_scroll(l.content, &pr_tab.code)
 }
 
 fn toggle_all_label(pr_tab: &PrTab, narrow: bool) -> String {
@@ -632,7 +640,13 @@ pub fn scroll_target(
         return PrScrollTarget::Summary;
     }
     if pr_tab.sub_tab == PrSubTab::Code {
-        return PrScrollTarget::Code;
+        let pr = current_reply(view, panel).and_then(|r| r.pr.as_ref());
+        let l = compute_layout(view, area, panel, pr_tab, pr);
+        return if pr_code::is_tree_at(l.content, &pr_tab.code, at) {
+            PrScrollTarget::CodeTree
+        } else {
+            PrScrollTarget::Code
+        };
     }
     let pr = current_reply(view, panel).and_then(|r| r.pr.as_ref());
     let l = compute_layout(view, area, panel, pr_tab, pr);
