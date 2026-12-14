@@ -95,8 +95,6 @@ pub(in crate::draw) fn scrolled_row(
 pub enum StickyHit {
     /// Collapse the sticky file and land on its heading.
     Fold(usize),
-    /// Toggle the sticky file's Viewed mark.
-    Viewed(usize),
     /// Jump to the previous changed file.
     PrevFile(usize),
     /// Jump to the next changed file.
@@ -104,9 +102,9 @@ pub enum StickyHit {
 }
 
 /// Interactive hitboxes placed on the right end of the sticky file heading.
-fn sticky_controls(line: Rect) -> (Option<Rect>, Option<Rect>, Option<Rect>) {
+fn sticky_controls(line: Rect) -> (Option<Rect>, Option<Rect>) {
     let mut right = line.right().saturating_sub(u16::from(line.width >= 64));
-    let (prev, next) = if line.width >= 48 {
+    if line.width >= 48 {
         right = right.saturating_sub(2);
         let n = Rect {
             x: right,
@@ -121,30 +119,10 @@ fn sticky_controls(line: Rect) -> (Option<Rect>, Option<Rect>, Option<Rect>) {
             width: 2,
             height: 1,
         };
-        right = right.saturating_sub(1);
         (Some(p), Some(n))
     } else {
         (None, None)
-    };
-    let viewed_w = if line.width >= 38 {
-        10u16 // "[✓] Viewed" / "[ ] Viewed"
-    } else if line.width >= 20 {
-        3u16 // "[✓]" / "[ ]"
-    } else {
-        0
-    };
-    let viewed_rect = if viewed_w > 0 && right > line.x + viewed_w + 8 {
-        right = right.saturating_sub(viewed_w + 1);
-        Some(Rect {
-            x: right,
-            y: line.y,
-            width: viewed_w,
-            height: 1,
-        })
-    } else {
-        None
-    };
-    (viewed_rect, prev, next)
+    }
 }
 
 /// Hit-tests a click at `at` against the sticky file heading, if one is drawn
@@ -158,10 +136,7 @@ pub fn sticky_hit(panel: &Panel, area: Rect, at: ratatui::layout::Position) -> O
     let first = first_row(reply, panel, area, numbers, None);
     let file = sticky(panel, area, first)?;
     let line = Rect { height: 1, ..area };
-    let (viewed_rect, prev, next) = sticky_controls(line);
-    if viewed_rect.is_some_and(|r| r.contains(at)) {
-        return Some(StickyHit::Viewed(file));
-    }
+    let (prev, next) = sticky_controls(line);
     if prev.is_some_and(|r| r.contains(at)) {
         return Some(StickyHit::PrevFile(file));
     }
@@ -274,31 +249,13 @@ pub(in crate::draw) fn diff_body(
         let bg = Style::reset().bg(p.surface0);
         fill(buf, line, " ", bg);
         let diff_file = &reply.view.files[file];
-        let viewed = panel.is_viewed(diff_file);
-        let (viewed_rect, prev_rect, next_rect) = sticky_controls(line);
-        let left_end = viewed_rect
-            .or(prev_rect)
-            .map_or(line.right(), |r| r.x.saturating_sub(1));
+        let (prev_rect, next_rect) = sticky_controls(line);
+        let left_end = prev_rect.map_or(line.right(), |r| r.x.saturating_sub(1));
         let heading_rect = Rect {
             width: left_end.saturating_sub(line.x),
             ..line
         };
         file_heading(buf, heading_rect, panel, diff_file);
-        if let Some(vr) = viewed_rect {
-            let label = if vr.width >= 10 {
-                if viewed { "[✓] Viewed" } else { "[ ] Viewed" }
-            } else if viewed {
-                "[✓]"
-            } else {
-                "[ ]"
-            };
-            let style = if viewed {
-                bg.fg(p.green).add_modifier(Modifier::BOLD)
-            } else {
-                bg.fg(p.subtext0)
-            };
-            put(buf, vr, 0, label, style);
-        }
         if let Some(pr) = prev_rect {
             put(buf, pr, 0, "▲ ", bg.fg(p.subtext0));
         }
@@ -307,6 +264,14 @@ pub(in crate::draw) fn diff_body(
         }
     }
     draw_scrollbar(buf, area, panel.rows.len(), first, p);
+}
+
+fn wrapped_rows(line: &DiffLine, room: u16) -> u16 {
+    if room == 0 {
+        return 1;
+    }
+    let cells: Vec<Glyph> = line_glyphs(line, Style::new(), Style::new(), &[]).collect();
+    layout::cells(wrap_lines(&cells, room).len().max(1))
 }
 
 /// The rows `row` takes at `width`: more than one for a wrapped line or a
@@ -327,29 +292,49 @@ pub(in crate::draw) fn row_height(
                 card_height(&comment_rows(c, card_room(width, numbers), CardInk::PLAIN))
             });
     }
-    let shown;
-    let (file, line) = match row {
+    let half_room = |w: u16| w.saturating_sub(numbers + 3);
+    match row {
         PanelRow::Line { file, hunk, line } => {
             let file = &reply.view.files[file];
-            (file, &file.hunks[hunk].lines[line])
+            if !wraps(panel, file) {
+                return 1;
+            }
+            let room = width.saturating_sub(gutter_width(numbers) + 2);
+            wrapped_rows(&file.hunks[hunk].lines[line], room)
         }
-        PanelRow::Context { file, old, new } if panel.mode == DiffMode::Unified => {
+        PanelRow::Context { file, old, new } => {
             let file = &reply.view.files[file];
-            shown = context_line(panel, file, old, new);
-            (file, &shown)
+            if !wraps(panel, file) {
+                return 1;
+            }
+            let shown = context_line(panel, file, old, new);
+            if panel.mode == DiffMode::Unified {
+                let room = width.saturating_sub(gutter_width(numbers) + 2);
+                wrapped_rows(&shown, room)
+            } else {
+                let half_w = width.saturating_sub(1) / 2;
+                wrapped_rows(&shown, half_room(half_w))
+            }
         }
-        _ => return 1,
-    };
-    if !wraps(panel, file) {
-        return 1;
+        PanelRow::Pair {
+            file,
+            hunk,
+            old,
+            new,
+        } => {
+            let file = &reply.view.files[file];
+            if !wraps(panel, file) {
+                return 1;
+            }
+            let lines = &file.hunks[hunk].lines;
+            let left_w = width.saturating_sub(1) / 2;
+            let right_w = width.saturating_sub(left_w + 1);
+            let lh = old.map_or(1, |i| wrapped_rows(&lines[i], half_room(left_w)));
+            let rh = new.map_or(1, |i| wrapped_rows(&lines[i], half_room(right_w)));
+            lh.max(rh).max(1)
+        }
+        _ => 1,
     }
-    let room = width.saturating_sub(gutter_width(numbers) + 2);
-    if room == 0 {
-        return 1;
-    }
-    let cells: Vec<Glyph> = line_glyphs(line, Style::new(), Style::new(), &[]).collect();
-    let lines = wrap_lines(&cells, room).len();
-    layout::cells(lines.max(1))
 }
 
 /// Columns before a unified line's sign: both line numbers and a space
@@ -551,10 +536,13 @@ pub(in crate::draw) fn draw_row(
                     )
                 }
                 DiffMode::SideBySide => {
-                    let (left, right) = halves(buf, area);
-                    half(buf, left, Side::Old, look(file), &diff_line);
-                    half(buf, right, Side::New, look(file), &diff_line);
-                    1
+                    let height =
+                        row_height(reply, panel, row, area.width, numbers).min(area.height);
+                    let wrap = wraps(panel, file);
+                    let (left, right) = halves(buf, area, height);
+                    half(buf, left, Side::Old, wrap, look(file), &diff_line);
+                    half(buf, right, Side::New, wrap, look(file), &diff_line);
+                    height
                 }
             }
         }
@@ -566,16 +554,18 @@ pub(in crate::draw) fn draw_row(
         } => {
             let file = &files[file];
             let lines = &file.hunks[hunk].lines;
-            let (left, right) = halves(buf, area);
+            let height = row_height(reply, panel, row, area.width, numbers).min(area.height);
+            let wrap = wraps(panel, file);
+            let (left, right) = halves(buf, area, height);
             for (rect, at, which) in [(left, old, Side::Old), (right, new, Side::New)] {
                 match at {
-                    Some(at) => half(buf, rect, which, look(file), &lines[at]),
+                    Some(at) => half(buf, rect, which, wrap, look(file), &lines[at]),
                     // A side with no line here is hatched, so it reads as
                     // absent rather than blank.
                     None => fill(buf, rect, "╱", dim()),
                 }
             }
-            1
+            height
         }
     }
 }
@@ -659,28 +649,31 @@ pub(in crate::draw) fn unified(
     )
 }
 
-/// The two halves of a side-by-side row, with the rule between them drawn.
-pub(in crate::draw) fn halves(buf: &mut Buffer, area: Rect) -> (Rect, Rect) {
+/// The two halves of a side-by-side row of `height` lines, with the rule between them drawn.
+pub(in crate::draw) fn halves(buf: &mut Buffer, area: Rect, height: u16) -> (Rect, Rect) {
     let half = area.width.saturating_sub(1) / 2;
-    let line = Rect { height: 1, ..area };
+    let band = Rect {
+        height: height.min(area.height),
+        ..area
+    };
     fill(
         buf,
         Rect {
             x: area.x + half,
             width: 1,
-            ..line
+            ..band
         },
         "│",
         dim(),
     );
     let left = Rect {
         width: half,
-        ..line
+        ..band
     };
     let right = Rect {
         x: area.x + half + 1,
         width: area.width.saturating_sub(half + 1),
-        ..line
+        ..band
     };
     (left, right)
 }
@@ -690,6 +683,7 @@ pub(in crate::draw) fn half(
     buf: &mut Buffer,
     rect: Rect,
     which: Side,
+    wrap: bool,
     look: Look,
     diff_line: &DiffLine,
 ) {
@@ -706,7 +700,8 @@ pub(in crate::draw) fn half(
     let tones = line_tones(panel, file, diff_line, which);
     tint(buf, rect, diff_line, tints);
     let style = gutter_style(diff_line, tones);
-    let col = put(buf, rect, 0, &format!("{} ", number(n, numbers)), style);
+    let top = Rect { height: 1, ..rect };
+    let col = put(buf, top, 0, &format!("{} ", number(n, numbers)), style);
     let text_area = Rect {
         x: rect.x + col,
         width: rect.width.saturating_sub(col),
@@ -717,7 +712,7 @@ pub(in crate::draw) fn half(
         text_area,
         diff_line,
         panel.hscroll,
-        false,
+        wrap,
         tones,
         changed_words(diff_line, tints),
     );

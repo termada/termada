@@ -1853,37 +1853,53 @@ fn diff_tree_unfolds_on_click_collapses_folders_filters_and_scrolls_independentl
     assert!(view.panel().unwrap().focused);
     assert!(view.panel().unwrap().filter.is_empty());
 
-    // Sticky header controls: scroll inside file 0, verify `[ ] Viewed` and `▲ ▼`,
-    // click `[ ] Viewed` to mark viewed + fold without jumping erratically.
+    // Sticky header controls: scroll inside file 0, verify clean `▲ ▼` without
+    // `[ ] Viewed` clutter, and click `▼` to jump cleanly to file 1.
     let panel = view.panel_mut().unwrap();
     panel.unfold(0);
     panel.scroll = 5;
     panel.cursor = 6;
     let sticky_screen = render(&view, 200, 40);
-    assert!(sticky_screen.contains("[ ] Viewed"), "{sticky_screen}");
+    assert!(!sticky_screen.contains("[ ] Viewed"), "{sticky_screen}");
     assert!(sticky_screen.contains("▲ ▼"), "{sticky_screen}");
     let body = parts.body;
-    // Locate `[ ] Viewed` column in the sticky row.
     let line_text = sticky_screen.lines().nth(usize::from(body.y)).unwrap();
-    let viewed_col = u16::try_from(
-        line_text[..line_text.find("[ ] Viewed").unwrap()]
-            .chars()
-            .count(),
-    )
-    .unwrap();
+    let next_col =
+        u16::try_from(line_text[..line_text.find("▼").unwrap()].chars().count()).unwrap();
     control::mouse(
         &mut view,
         AREA,
         MouseInput {
             kind: MouseKind::Down(MouseButton::Left),
-            col: viewed_col + 1,
+            col: next_col,
             row: body.y,
             mods: Mods::NONE,
         },
     );
-    let after = view.panel().unwrap();
+    assert_eq!(
+        view.panel().unwrap().file,
+        1,
+        "clicking ▼ on the sticky header should jump to the next file"
+    );
+
+    // Side-by-side mode wraps long code lines by default so the end is never cut off.
+    let mut long_view = view_at(200);
+    let long_diff = "diff --git a/src/long.rs b/src/long.rs\n\
+         index 1111111..2222222 100644\n\
+         --- a/src/long.rs\n+++ b/src/long.rs\n@@ -1,1 +1,1 @@\n\
+         -let before = \"old_value\";\n\
+         +let after = \"a_long_line_that_must_wrap_cleanly_in_side_by_side_diff_end_marker\";\n";
+    let long_reply = DiffReply {
+        top: Some(PathBuf::from("/srv/api")),
+        view: termada_review::diff::parse(long_diff.as_bytes()),
+        ..DiffReply::default()
+    };
+    open(&mut long_view, DiffScope::Uncommitted, long_reply);
+    press(&mut long_view, KeyCode::Char('d'));
+    assert_eq!(long_view.panel().unwrap().mode, DiffMode::SideBySide);
+    let sbs = render(&long_view, 200, 40);
     assert!(
-        after.is_viewed(&after.reply.as_ref().unwrap().view.files[0]),
-        "clicking [ ] Viewed on the sticky header should mark the file viewed"
+        sbs.contains("_marker") && !sbs.contains('›'),
+        "side-by-side diff must wrap long lines by default:\n{sbs}"
     );
 }

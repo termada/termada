@@ -43,6 +43,14 @@ pub enum PrHit {
     MergeMenu(Rect),
     /// Open the overflow PR actions (`⋯`) menu anchored at this hitbox.
     MoreMenu(Rect),
+    /// Confirm the open inline PR action / merge drawer.
+    ConfirmYes,
+    /// Cancel the open inline PR action / merge drawer.
+    ConfirmCancel,
+    /// Toggle auto-merge inside the open inline merge drawer.
+    ConfirmToggleAuto,
+    /// Open the merge-method picker anchored inside the inline merge drawer.
+    ConfirmMethodMenu(Rect),
     /// Refresh PR metadata from GitHub.
     Refresh,
     /// Switch to a PR Preview sub-tab.
@@ -649,7 +657,7 @@ pub fn hit(view: &ClientView, area: Rect, panel: &Panel, pr_tab: &PrTab, at: Pos
         }
     }
     if pr_tab.sub_tab == PrSubTab::Code && l.content.contains(at) {
-        return PrHit::Code(pr_code::hit(l.content, &pr_tab.code, at));
+        return PrHit::Code(pr_code::hit(l.content, &pr_tab.code, view.review_wrap, at));
     }
     PrHit::Inside
 }

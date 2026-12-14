@@ -46,29 +46,6 @@ pub enum Prompt {
         /// What happens on yes.
         on_yes: Confirmed,
     },
-    /// Chooser before merging (or enabling auto-merge on) a pull request on GitHub.
-    PrMerge {
-        /// The pane associated with the pull request.
-        pane: PaneId,
-        /// Canonical PR URL.
-        url: String,
-        /// Pull request number.
-        number: u64,
-        /// Pull request title.
-        title: String,
-        /// Repository-allowed merge methods in display order.
-        methods: Vec<termada_proto::PrMergeMethod>,
-        /// Highlighted index in `methods`.
-        cursor: usize,
-        /// True when enabling GitHub auto-merge instead of merging immediately.
-        auto: bool,
-        /// True when the repository permits toggling auto-merge.
-        auto_allowed: bool,
-        /// Expected head commit SHA (`--match-head-commit`), when known.
-        head_oid: Option<String>,
-        /// Optional warning when checks/reviews/rules are not clean.
-        warning: Option<String>,
-    },
     /// A scriptable native UI prompt (`termada prompt`).
     Script {
         /// Daemon prompt ID to answer.
@@ -185,26 +162,6 @@ pub enum Confirmed {
     /// Get these agents, which save no transcript, to save their
     /// conversations.
     SaveNotSaving(Vec<PaneId>),
-    /// Run a pull request lifecycle action on GitHub.
-    PrAction {
-        /// The pane associated with the pull request.
-        pane: PaneId,
-        /// Canonical PR URL.
-        url: String,
-        /// Lifecycle action to execute.
-        action: termada_proto::PrLifecycleAction,
-    },
-    /// Ask the pane's agent to resolve merge conflicts on a pull request.
-    PrResolveConflicts {
-        /// The pane hosting the agent session.
-        pane: PaneId,
-        /// Pull request number.
-        number: u64,
-        /// Base branch name.
-        base: String,
-        /// Head branch name.
-        head: String,
-    },
 }
 
 /// An overlay drawn over the panes.

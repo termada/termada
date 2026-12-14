@@ -39,10 +39,10 @@ pub(in crate::control) fn panel_key(
     let typing = (panel.tab == PanelTab::Files && panel.files.searching)
         || (panel.tab == PanelTab::Diff && panel.filtering)
         || (panel.tab == PanelTab::PullRequest
-            && panel
-                .pr
-                .as_ref()
-                .is_some_and(|pr| pr.sub_tab == crate::panel::PrSubTab::Code && pr.code.filtering));
+            && panel.pr.as_ref().is_some_and(|pr| {
+                pr.confirm.is_some()
+                    || (pr.sub_tab == crate::panel::PrSubTab::Code && pr.code.filtering)
+            }));
     match key.code {
         _ if typing => {}
         KeyCode::Char('q') => {
@@ -260,9 +260,6 @@ pub(in crate::control) fn panel_key(
             let wrap = view.review_wrap;
             for panel in view.panels.values_mut() {
                 panel.wrap = wrap;
-            }
-            if view.review_split {
-                view.message = Some("lines wrap in the unified view: press d".into());
             }
         }
         KeyCode::Char('i') => {

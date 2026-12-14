@@ -130,9 +130,10 @@ pub struct Review {
     /// last one's.
     #[serde(default)]
     pub files_hidden: bool,
-    /// Long lines of code wrap; a new window takes the last one's.
+    /// Long lines of code are cut instead of wrapped; a new window takes the
+    /// last one's.
     #[serde(default)]
-    pub wrap: bool,
+    pub unwrap: bool,
     /// Changes that only touch whitespace are left out; a new window takes
     /// the last one's.
     #[serde(default)]
@@ -210,7 +211,7 @@ impl Review {
             split: view.review_split,
             full: view.review_full,
             files_hidden: view.review_files_hidden,
-            wrap: view.review_wrap,
+            unwrap: !view.review_wrap,
             hide_whitespace: view.review_hide_whitespace,
             all_open: view.review_all_open,
             share: view.panel_share,
@@ -638,7 +639,7 @@ impl Shown {
             view.review_split = review.split;
             view.review_full = review.full;
             view.review_files_hidden = review.files_hidden;
-            view.review_wrap = review.wrap;
+            view.review_wrap = !review.unwrap;
             view.review_hide_whitespace = review.hide_whitespace;
             view.review_all_open = review.all_open;
         }

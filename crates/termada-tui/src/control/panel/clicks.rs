@@ -169,21 +169,6 @@ pub(in crate::control) fn panel_mouse(
                         panel_draw::StickyHit::Fold(file) => {
                             panel.toggle_fold_stable(file, true, 0);
                         }
-                        panel_draw::StickyHit::Viewed(file) => {
-                            if panel.toggle_viewed(file) {
-                                let next = (panel.cursor + 1..panel.rows.len())
-                                    .find(|i| heading(panel, *i));
-                                if let Some(row) = next {
-                                    panel.cursor = row;
-                                    panel.scroll = row;
-                                    panel.file = panel.rows[row].file();
-                                } else {
-                                    panel.scroll = panel.cursor;
-                                }
-                            } else {
-                                panel.scroll = panel.cursor;
-                            }
-                        }
                         panel_draw::StickyHit::PrevFile(file) => {
                             if let Some(prev) = file.checked_sub(1) {
                                 panel.unfold(prev);

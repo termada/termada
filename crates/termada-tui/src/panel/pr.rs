@@ -5,7 +5,9 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use termada_proto::{DiffReply, PrCheckState, PrMergeMethod, PullRequest, ToneSpan, TrackedPr};
+use termada_proto::{
+    DiffReply, PrCheckState, PrLifecycleAction, PrMergeMethod, PullRequest, ToneSpan, TrackedPr,
+};
 
 /// The primary header state/action derived from a pull request's live GitHub status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -522,6 +524,39 @@ pub enum FeedbackKind {
     Conversation { author: String, automated: bool },
 }
 
+/// Inline confirmation drawer shown inside the PR Preview side panel (below
+/// the PR header, never covering the agent's pane).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrConfirm {
+    /// Confirm merging (or arming auto-merge on) the pull request.
+    Merge {
+        url: String,
+        number: u64,
+        title: String,
+        head: String,
+        base: String,
+        head_oid: Option<String>,
+        method: PrMergeMethod,
+        methods: Vec<PrMergeMethod>,
+        auto: bool,
+        auto_allowed: bool,
+        warning: Option<String>,
+    },
+    /// Confirm a lifecycle action (ready, draft, update branch, disable auto-merge, close, reopen).
+    Action {
+        url: String,
+        number: u64,
+        action: PrLifecycleAction,
+        detail: String,
+    },
+    /// Confirm asking the pane's agent to resolve merge conflicts.
+    ResolveConflicts {
+        number: u64,
+        head: String,
+        base: String,
+    },
+}
+
 /// State for an open PR Preview inside the review panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrTab {
@@ -549,6 +584,8 @@ pub struct PrTab {
     pub detail_scroll: usize,
     /// True while a PR lifecycle or merge job is running for this PR.
     pub merging: bool,
+    /// Active inline confirmation drawer inside the PR side panel, if any.
+    pub confirm: Option<PrConfirm>,
     /// Full PR diff state for the `Code` sub-tab.
     pub code: PrCodeState,
     /// True after the first `sync_from` so routine refreshes preserve `show_all`
@@ -571,6 +608,7 @@ impl PrTab {
             show_all: false,
             detail_scroll: 0,
             merging: false,
+            confirm: None,
             code: PrCodeState::default(),
             initialized: false,
         }
@@ -645,6 +683,9 @@ impl PrTab {
             self.show_all =
                 !self.items.is_empty() && self.items.iter().all(FeedbackItem::is_settled);
             self.initialized = true;
+        }
+        if pr.state != "OPEN" && matches!(self.confirm, Some(PrConfirm::Merge { .. })) {
+            self.confirm = None;
         }
         let visible = self.visible_indices();
         if let Some(id) = prev_current

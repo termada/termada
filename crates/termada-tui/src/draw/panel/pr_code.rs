@@ -40,8 +40,6 @@ pub enum CodeHit {
         was_sticky: bool,
         screen_offset: usize,
     },
-    /// Toggle the Viewed mark on file `usize`.
-    ToggleViewed(usize),
     /// Jump to the previous file from the sticky header.
     PrevFile(usize),
     /// Jump to the next file from the sticky header.
@@ -177,10 +175,10 @@ fn sticky_file(code: &PrCodeState, body: Rect) -> Option<usize> {
     }
 }
 
-/// Right-hand interactive controls on a PR Code file heading (`Viewed` + optional `▲`/`▼` on sticky).
-fn heading_controls(line: Rect, sticky: bool) -> (Option<Rect>, Option<Rect>, Option<Rect>) {
-    let mut right = line.right().saturating_sub(1); // leave 1 col for scrollbar
-    let (prev, next) = if sticky && line.width >= 48 {
+/// Right-hand interactive controls on a sticky PR Code file heading (`▲`/`▼`).
+fn heading_controls(line: Rect, sticky: bool) -> (Option<Rect>, Option<Rect>) {
+    let mut right = line.right().saturating_sub(u16::from(line.width >= 64));
+    if sticky && line.width >= 48 {
         right = right.saturating_sub(2);
         let n = Rect {
             x: right,
@@ -195,34 +193,48 @@ fn heading_controls(line: Rect, sticky: bool) -> (Option<Rect>, Option<Rect>, Op
             width: 2,
             height: 1,
         };
-        right = right.saturating_sub(1);
         (Some(p), Some(n))
     } else {
         (None, None)
+    }
+}
+
+/// Text area columns available to a PR Code diff line at `body_width`.
+fn code_text_start(body_width: u16, num_w: u16) -> u16 {
+    let mut x = 1u16;
+    if body_width > num_w * 2 + 8 {
+        x += num_w + 1 + num_w + 1;
+    }
+    x + 1 // sign column (`+`, `-`, ` `)
+}
+
+fn code_row_height(
+    reply: &DiffReply,
+    row: PrCodeRow,
+    body_width: u16,
+    num_w: u16,
+    wrap: bool,
+) -> u16 {
+    if !wrap {
+        return 1;
+    }
+    let PrCodeRow::Line { file, hunk, line } = row else {
+        return 1;
     };
-    let viewed_w = if line.width >= 42 {
-        10u16 // "[✓] Viewed" / "[ ] Viewed"
-    } else if line.width >= 24 {
-        3u16 // "[✓]" / "[ ]"
-    } else {
-        0
-    };
-    let viewed = if viewed_w > 0 && right > line.x + viewed_w + 10 {
-        right = right.saturating_sub(viewed_w + 1);
-        Some(Rect {
-            x: right,
-            y: line.y,
-            width: viewed_w,
-            height: 1,
-        })
-    } else {
-        None
-    };
-    (viewed, prev, next)
+    let dl = &reply.view.files[file].hunks[hunk].lines[line];
+    let text_x = code_text_start(body_width, num_w);
+    let scrollbar = u16::from(body_width >= 64);
+    let room = body_width.saturating_sub(text_x + 1 + scrollbar);
+    if room == 0 {
+        return 1;
+    }
+    let cells: Vec<super::diff::Glyph> =
+        super::diff::glyphs(&dl.text, &[], Style::new(), Style::new(), &[]).collect();
+    layout::cells(super::diff::wrap_lines(&cells, room).len().max(1))
 }
 
 /// Hit-tests a click at `at` inside the `Code` content `area`.
-pub fn hit(area: Rect, code: &PrCodeState, at: Position) -> CodeHit {
+pub fn hit(area: Rect, code: &PrCodeState, wrap: bool, at: Position) -> CodeHit {
     let Some(reply) = code
         .reply
         .as_ref()
@@ -267,10 +279,7 @@ pub fn hit(area: Rect, code: &PrCodeState, at: Position) -> CodeHit {
                 height: 1,
                 ..l.body
             };
-            let (viewed, prev, next) = heading_controls(line, true);
-            if viewed.is_some_and(|r| r.contains(at)) {
-                return CodeHit::ToggleViewed(file);
-            }
+            let (prev, next) = heading_controls(line, true);
             if prev.is_some_and(|r| r.contains(at)) {
                 return CodeHit::PrevFile(file);
             }
@@ -283,26 +292,26 @@ pub fn hit(area: Rect, code: &PrCodeState, at: Position) -> CodeHit {
                 screen_offset: 0,
             };
         }
-        let offset = usize::from(at.y - l.body.y);
-        let idx = code.scroll + offset;
-        if let Some(row) = code.rows.get(idx).copied() {
-            if let PrCodeRow::File(file) = row {
-                let line = Rect {
-                    y: at.y,
-                    height: 1,
-                    ..l.body
-                };
-                let (viewed, _, _) = heading_controls(line, false);
-                if viewed.is_some_and(|r| r.contains(at)) {
-                    return CodeHit::ToggleViewed(file);
-                }
-                return CodeHit::FoldFile {
-                    file,
-                    was_sticky: false,
-                    screen_offset: offset,
-                };
+        let num_w = super::number_width(reply).max(2);
+        let skip = code.scroll.min(code.rows.len());
+        let mut y = l.body.y;
+        for (idx, row) in code.rows.iter().enumerate().skip(skip) {
+            if y >= l.body.bottom() {
+                break;
             }
-            return CodeHit::BodyRow(idx);
+            let h =
+                code_row_height(reply, *row, l.body.width, num_w, wrap).min(l.body.bottom() - y);
+            if at.y >= y && at.y < y + h {
+                if let PrCodeRow::File(file) = *row {
+                    return CodeHit::FoldFile {
+                        file,
+                        was_sticky: false,
+                        screen_offset: usize::from(y - l.body.y),
+                    };
+                }
+                return CodeHit::BodyRow(idx);
+            }
+            y += h;
         }
     }
     CodeHit::Inside
@@ -363,23 +372,22 @@ pub fn draw(
     }
     let tints = crate::theme::diff_tints(view.host_colors, view.light_terminal)
         .quantized(view.term_caps.color_depth);
-    draw_diff_body(buf, l.body, reply, code, tints, p, cursor_style);
+    draw_diff_body(
+        buf,
+        l.body,
+        reply,
+        code,
+        view.review_wrap,
+        tints,
+        p,
+        cursor_style,
+    );
 }
 
 fn draw_toolbar(buf: &mut Buffer, bar: Rect, l: &CodeLayout, code: &PrCodeState, p: &Palette) {
-    let (viewed, total) = code.viewed_count();
+    let (_, total) = code.viewed_count();
     let word = if total == 1 { "file" } else { "files" };
     let mut x = put(buf, bar, 1, &format!("{total} {word}"), dim());
-    if viewed > 0 {
-        x = put(buf, bar, x, " · ", dim());
-        x = put(
-            buf,
-            bar,
-            x,
-            &format!("{viewed}/{total} viewed"),
-            Style::new().fg(p.green),
-        );
-    }
     let right_limit = l
         .btn_fold_all
         .map_or(bar.width, |r| r.x.saturating_sub(bar.x));
@@ -525,29 +533,28 @@ fn draw_file_list(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_diff_body(
     buf: &mut Buffer,
     area: Rect,
     reply: &DiffReply,
     code: &PrCodeState,
+    wrap: bool,
     tints: DiffTints,
     p: &Palette,
     cursor_style: Style,
 ) {
     let num_w = super::number_width(reply).max(2);
-    let cap = usize::from(area.height);
     let skip = code.scroll.min(code.rows.len());
-    for (slot, (idx, row)) in code
-        .rows
-        .iter()
-        .enumerate()
-        .skip(skip)
-        .take(cap)
-        .enumerate()
-    {
+    let mut y = area.y;
+    for (idx, row) in code.rows.iter().enumerate().skip(skip) {
+        if y >= area.bottom() {
+            break;
+        }
+        let h = code_row_height(reply, *row, area.width, num_w, wrap).min(area.bottom() - y);
         let rect = Rect {
-            y: area.y + u16::try_from(slot).unwrap_or(0),
-            height: 1,
+            y,
+            height: h,
             ..area
         };
         let selected = idx == code.cursor;
@@ -574,14 +581,14 @@ fn draw_diff_body(
                 put(buf, rect, 1, note, dim());
             }
             PrCodeRow::Hunk { file, hunk } => {
-                let h = &reply.view.files[file].hunks[hunk];
+                let h_data = &reply.view.files[file].hunks[hunk];
                 if selected {
                     fill(buf, rect, " ", cursor_style);
                 }
-                let text = if h.header.is_empty() {
+                let text = if h_data.header.is_empty() {
                     "@@".to_owned()
                 } else {
-                    format!("@@ {} @@", h.header)
+                    format!("@@ {} @@", h_data.header)
                 };
                 put(
                     buf,
@@ -594,9 +601,10 @@ fn draw_diff_body(
             PrCodeRow::Line { file, hunk, line } => {
                 let dl = &reply.view.files[file].hunks[hunk].lines[line];
                 let tones = code.line_tones(file, hunk, line);
-                draw_diff_line(buf, rect, dl, tones, num_w, tints, p, selected);
+                draw_diff_line(buf, rect, dl, tones, num_w, wrap, tints, p, selected);
             }
         }
+        y += h;
     }
     if let Some(fi) = sticky_file(code, area)
         && let Some(file) = reply.view.files.get(fi)
@@ -635,10 +643,11 @@ fn draw_file_heading(
     };
     let (badge, colour) = file_badge(file, p);
     let viewed = code.is_viewed(fi);
-    let (viewed_rect, prev_rect, next_rect) = heading_controls(rect, sticky);
-    let controls_start = viewed_rect
-        .or(prev_rect)
-        .map_or(rect.right().saturating_sub(1), |r| r.x.saturating_sub(1));
+    let (prev_rect, next_rect) = heading_controls(rect, sticky);
+    let scrollbar = u16::from(rect.width >= 64);
+    let controls_start = prev_rect.map_or(rect.right().saturating_sub(scrollbar), |r| {
+        r.x.saturating_sub(1)
+    });
     let usable_w = controls_start.saturating_sub(rect.x);
 
     let mut x = put(buf, rect, 1, marker, bg.fg(p.overlay0));
@@ -649,7 +658,11 @@ fn draw_file_heading(
         badge,
         bg.fg(colour).add_modifier(Modifier::BOLD),
     );
-    let stats = format!(" +{} -{}", file.added, file.removed);
+    let stats = if viewed {
+        format!(" ✓ +{} -{}", file.added, file.removed)
+    } else {
+        format!(" +{} -{}", file.added, file.removed)
+    };
     let stats_w = layout::cells(stats.width());
     let path_room = usize::from(usable_w.saturating_sub(x + 2 + stats_w + 1));
     let path_str = file.path.to_string_lossy();
@@ -662,8 +675,13 @@ fn draw_file_heading(
             .add_modifier(Modifier::BOLD),
     );
     if x + stats_w < usable_w {
-        let sx = usable_w.saturating_sub(stats_w);
-        let sx = put(buf, rect, sx, &format!("+{}", file.added), bg.fg(p.green));
+        let mut sx = usable_w.saturating_sub(stats_w);
+        if viewed {
+            sx = put(buf, rect, sx, " ✓ ", bg.fg(p.green));
+        } else {
+            sx += 1;
+        }
+        sx = put(buf, rect, sx, &format!("+{}", file.added), bg.fg(p.green));
         put(
             buf,
             rect,
@@ -671,21 +689,6 @@ fn draw_file_heading(
             &format!("-{}", file.removed),
             bg.fg(p.red),
         );
-    }
-    if let Some(vr) = viewed_rect {
-        let label = if vr.width >= 10 {
-            if viewed { "[✓] Viewed" } else { "[ ] Viewed" }
-        } else if viewed {
-            "[✓]"
-        } else {
-            "[ ]"
-        };
-        let style = if viewed {
-            bg.fg(p.green).add_modifier(Modifier::BOLD)
-        } else {
-            bg.fg(p.subtext0)
-        };
-        put(buf, vr, 0, label, style);
     }
     if let Some(pr) = prev_rect {
         put(buf, pr, 0, "▲ ", bg.fg(p.subtext0));
@@ -702,6 +705,7 @@ fn draw_diff_line(
     line: &DiffLine,
     tones: &[ToneSpan],
     num_w: u16,
+    wrap: bool,
     tints: DiffTints,
     p: &Palette,
     selected: bool,
@@ -739,27 +743,49 @@ fn draw_diff_line(
         LineKind::Removed => ("-", p.red),
         LineKind::Context => (" ", p.text),
     };
+    let top = Rect { height: 1, ..rect };
     let mut x = 1u16;
     if rect.width > num_w * 2 + 8 {
-        x = put(buf, rect, x, &old_s, base.fg(p.overlay0));
-        x = put(buf, rect, x + 1, &new_s, base.fg(p.overlay0));
+        x = put(buf, top, x, &old_s, base.fg(p.overlay0));
+        x = put(buf, top, x + 1, &new_s, base.fg(p.overlay0));
         x += 1;
     }
-    x = put(buf, rect, x, sign, base.fg(fg));
-    let max_x = rect.right().saturating_sub(2);
+    x = put(buf, top, x, sign, base.fg(fg));
+    let scrollbar = u16::from(rect.width >= 64);
+    let max_x = rect.right().saturating_sub(1 + scrollbar);
+    let text_x = rect.x.saturating_add(x);
+    let room = max_x.saturating_sub(text_x);
+    if room == 0 {
+        return;
+    }
     let text_base = if tones.is_empty() {
         base.fg(fg)
     } else {
         base.fg(p.text)
     };
     let changed = word_bg.map_or(Style::new(), |bg| Style::new().bg(bg));
-    let mut col = rect.x.saturating_add(x);
-    for g in super::diff::glyphs(&line.text, &line.words, changed, text_base, tones) {
+    let cells: Vec<super::diff::Glyph> =
+        super::diff::glyphs(&line.text, &line.words, changed, text_base, tones).collect();
+    if wrap {
+        for (y, range) in (rect.y..rect.bottom()).zip(super::diff::wrap_lines(&cells, room)) {
+            let mut col = text_x;
+            for g in &cells[range] {
+                if col.saturating_add(g.width) > max_x {
+                    break;
+                }
+                super::diff::set(buf, col, y, g);
+                col = col.saturating_add(g.width);
+            }
+        }
+        return;
+    }
+    let mut col = text_x;
+    for g in &cells {
         if col.saturating_add(g.width) > max_x {
             if col < max_x {
                 put(
                     buf,
-                    rect,
+                    top,
                     col.saturating_sub(rect.x),
                     "›",
                     base.fg(p.overlay0),
@@ -767,7 +793,7 @@ fn draw_diff_line(
             }
             break;
         }
-        super::diff::set(buf, col, rect.y, &g);
+        super::diff::set(buf, col, rect.y, g);
         col = col.saturating_add(g.width);
     }
 }

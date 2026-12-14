@@ -20,10 +20,10 @@ use crate::draw::panel::pr::{
 };
 use crate::menu::MenuTarget;
 use crate::panel::{
-    FeedbackItem, FeedbackKind, PanelTab, PrCodeRow, PrPrimaryControl, PrSubTab, PrTab,
-    allowed_methods, initial_method_index, merge_warning, primary_control,
+    FeedbackItem, FeedbackKind, PanelTab, PrCodeRow, PrConfirm, PrPrimaryControl, PrSubTab, PrTab,
+    allowed_methods, merge_warning, primary_control, selected_merge_method,
 };
-use crate::view::{ClientView, Confirmed, Overlay, Prompt};
+use crate::view::{ClientView, Overlay};
 
 /// Returns all known PRs for `pane` as `(canonical_url, number, repo)`,
 /// open PRs first, deduplicated by URL.
@@ -429,6 +429,10 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
     let pr_tab = panel.pr.clone()?;
     let sub_tab = pr_tab.sub_tab;
 
+    if pr_tab.confirm.is_some() {
+        return Some(confirm_key(view, area, pane, key));
+    }
+
     if sub_tab == PrSubTab::Code && pr_tab.code.filtering {
         if let Some(code) = view
             .panel_mut()
@@ -645,6 +649,14 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
             Some(Vec::new())
         }
         PrSubTab::Code => {
+            if key.code == KeyCode::Char('W') {
+                view.review_wrap = !view.review_wrap;
+                let wrap = view.review_wrap;
+                for panel in view.panels.values_mut() {
+                    panel.wrap = wrap;
+                }
+                return Some(Vec::new());
+            }
             let page = pr_draw::code_page_height(view, area, panel, &pr_tab);
             let half = (page / 2).max(1);
             let last = pr_tab.code.rows.len().saturating_sub(1);
@@ -827,6 +839,35 @@ pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -
                     );
                     Vec::new()
                 }
+                PrHit::ConfirmYes => run_confirm(view, pane),
+                PrHit::ConfirmCancel => {
+                    if let Some(t) = view.panel_mut().and_then(|p| p.pr.as_mut()) {
+                        t.confirm = None;
+                    }
+                    Vec::new()
+                }
+                PrHit::ConfirmToggleAuto => {
+                    if let Some(PrConfirm::Merge {
+                        auto,
+                        auto_allowed: true,
+                        ..
+                    }) = view
+                        .panel_mut()
+                        .and_then(|p| p.pr.as_mut())
+                        .and_then(|t| t.confirm.as_mut())
+                    {
+                        *auto = !*auto;
+                    }
+                    Vec::new()
+                }
+                PrHit::ConfirmMethodMenu(rect) => {
+                    open_pr_menu(
+                        view,
+                        MenuTarget::PrMergeMethods(pane),
+                        Position::new(rect.x, rect.bottom()),
+                    );
+                    Vec::new()
+                }
                 PrHit::Refresh => {
                     let mut effects = fetch_pr(view, pane, pr_tab.url.clone());
                     if pr_tab.sub_tab == PrSubTab::Code {
@@ -901,14 +942,6 @@ pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -
                                 screen_offset,
                             } => {
                                 code.toggle_fold_stable(file, was_sticky, screen_offset);
-                            }
-                            pr_draw::CodeHit::ToggleViewed(file) => {
-                                if code.toggle_viewed(file)
-                                    && let Some(next) = (code.cursor + 1..code.rows.len())
-                                        .find(|&i| matches!(code.rows[i], PrCodeRow::File(_)))
-                                {
-                                    code.move_to(next, page);
-                                }
                             }
                             pr_draw::CodeHit::PrevFile(file) => {
                                 if let Some(pos) =
@@ -1008,6 +1041,13 @@ pub(super) fn dispatch_action(view: &mut ClientView, action: Action) -> Vec<Effe
     match action {
         Action::PrSetMergeMethod(method) => {
             view.last_pr_merge_method = Some(method);
+            if let Some(PrConfirm::Merge { method: cur, .. }) = view
+                .panel_mut()
+                .and_then(|p| p.pr.as_mut())
+                .and_then(|t| t.confirm.as_mut())
+            {
+                *cur = method;
+            }
             view.tell(format!("merge method: {}", method.label()));
             Vec::new()
         }
@@ -1108,7 +1148,103 @@ fn ask_merge(view: &mut ClientView, pane: PaneId) {
     }
 }
 
-fn open_merge_prompt(view: &mut ClientView, pane: PaneId, force_auto: bool) {
+fn confirm_key(view: &mut ClientView, area: Rect, pane: PaneId, key: &KeyInput) -> Vec<Effect> {
+    match key.code {
+        KeyCode::Enter | KeyCode::Char('y' | 'Y') => run_confirm(view, pane),
+        KeyCode::Esc | KeyCode::Char('n' | 'N') => {
+            if let Some(t) = view.panel_mut().and_then(|p| p.pr.as_mut()) {
+                t.confirm = None;
+            }
+            Vec::new()
+        }
+        KeyCode::Char('a') => {
+            if let Some(PrConfirm::Merge {
+                auto,
+                auto_allowed: true,
+                ..
+            }) = view
+                .panel_mut()
+                .and_then(|p| p.pr.as_mut())
+                .and_then(|t| t.confirm.as_mut())
+            {
+                *auto = !*auto;
+            }
+            Vec::new()
+        }
+        KeyCode::Char('M') => {
+            let anchor = Position::new(area.right().saturating_sub(6), area.y + 5);
+            open_pr_menu(view, MenuTarget::PrMergeMethods(pane), anchor);
+            Vec::new()
+        }
+        KeyCode::Char(c @ ('s' | 'm' | 'b')) => {
+            let want = match c {
+                's' => termada_proto::PrMergeMethod::Squash,
+                'm' => termada_proto::PrMergeMethod::Merge,
+                _ => termada_proto::PrMergeMethod::Rebase,
+            };
+            let switched = if let Some(PrConfirm::Merge {
+                method, methods, ..
+            }) = view
+                .panel_mut()
+                .and_then(|p| p.pr.as_mut())
+                .and_then(|t| t.confirm.as_mut())
+                && methods.contains(&want)
+            {
+                *method = want;
+                true
+            } else {
+                false
+            };
+            if switched {
+                view.last_pr_merge_method = Some(want);
+            }
+            Vec::new()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn run_confirm(view: &mut ClientView, pane: PaneId) -> Vec<Effect> {
+    let Some(confirm) = view
+        .panel_mut()
+        .and_then(|p| p.pr.as_mut())
+        .and_then(|t| t.confirm.take())
+    else {
+        return Vec::new();
+    };
+    match confirm {
+        PrConfirm::Merge {
+            url,
+            method,
+            auto,
+            head_oid,
+            ..
+        } => {
+            view.last_pr_merge_method = Some(method);
+            if let Some(t) = view.panel_on(pane).and_then(|p| p.pr.as_mut()) {
+                t.merging = true;
+            }
+            vec![Effect::PrMerge {
+                pane,
+                url,
+                method,
+                auto,
+                expected_head_oid: head_oid,
+            }]
+        }
+        PrConfirm::Action { url, action, .. } => {
+            if let Some(t) = view.panel_on(pane).and_then(|p| p.pr.as_mut()) {
+                t.merging = true;
+            }
+            vec![Effect::PrAction { pane, url, action }]
+        }
+        PrConfirm::ResolveConflicts {
+            number, head, base, ..
+        } => send_resolve_conflicts(view, pane, number, &base, &head),
+    }
+}
+
+fn open_merge_prompt(view: &mut ClientView, _pane: PaneId, force_auto: bool) {
     let Some(panel) = view.panel() else {
         return;
     };
@@ -1116,6 +1252,12 @@ fn open_merge_prompt(view: &mut ClientView, pane: PaneId, force_auto: bool) {
         return;
     };
     if pr_tab.merging {
+        return;
+    }
+    if !force_auto && matches!(pr_tab.confirm, Some(PrConfirm::Merge { .. })) {
+        if let Some(t) = view.panel_mut().and_then(|p| p.pr.as_mut()) {
+            t.confirm = None;
+        }
         return;
     }
     let Some(pr) = current_reply(view, panel).and_then(|r| r.pr.clone()) else {
@@ -1125,24 +1267,27 @@ fn open_merge_prompt(view: &mut ClientView, pane: PaneId, force_auto: bool) {
         return;
     }
     let methods = allowed_methods(&pr);
-    let cursor = initial_method_index(&methods, view.last_pr_merge_method);
+    let method = selected_merge_method(&pr, view.last_pr_merge_method);
     let auto = force_auto && pr.auto_merge_allowed;
     let warning = merge_warning(&pr);
-    view.prompt = Some(Prompt::PrMerge {
-        pane,
-        url: pr.url,
-        number: pr.number,
-        title: pr.title,
-        methods,
-        cursor,
-        auto,
-        auto_allowed: pr.auto_merge_allowed,
-        head_oid: pr.head_oid,
-        warning,
-    });
+    if let Some(t) = view.panel_mut().and_then(|p| p.pr.as_mut()) {
+        t.confirm = Some(PrConfirm::Merge {
+            url: pr.url,
+            number: pr.number,
+            title: pr.title,
+            head: pr.head,
+            base: pr.base,
+            head_oid: pr.head_oid,
+            method,
+            methods,
+            auto,
+            auto_allowed: pr.auto_merge_allowed,
+            warning,
+        });
+    }
 }
 
-fn ask_lifecycle_action(view: &mut ClientView, pane: PaneId, action: PrLifecycleAction) {
+fn ask_lifecycle_action(view: &mut ClientView, _pane: PaneId, action: PrLifecycleAction) {
     let Some(panel) = view.panel() else {
         return;
     };
@@ -1155,34 +1300,28 @@ fn ask_lifecycle_action(view: &mut ClientView, pane: PaneId, action: PrLifecycle
     let Some(pr) = current_reply(view, panel).and_then(|r| r.pr.clone()) else {
         return;
     };
-    let question = match action {
-        PrLifecycleAction::Ready => format!(
-            "Mark pull request #{} ready for review?\n{}",
-            pr.number, pr.title
-        ),
-        PrLifecycleAction::ConvertToDraft => format!(
-            "Convert pull request #{} to draft?\n{}",
-            pr.number, pr.title
-        ),
-        PrLifecycleAction::UpdateBranch => format!(
-            "Update branch {} from {} on pull request #{}?",
-            pr.head, pr.base, pr.number
-        ),
-        PrLifecycleAction::DisableAutoMerge => format!(
-            "Disable auto-merge on pull request #{}?\n{}",
-            pr.number, pr.title
-        ),
-        PrLifecycleAction::Close => format!("Close pull request #{}?\n{}", pr.number, pr.title),
-        PrLifecycleAction::Reopen => format!("Reopen pull request #{}?\n{}", pr.number, pr.title),
+    let detail = match action {
+        PrLifecycleAction::Ready => format!("Mark #{} ready for review? {}", pr.number, pr.title),
+        PrLifecycleAction::ConvertToDraft => {
+            format!("Convert #{} to draft? {}", pr.number, pr.title)
+        }
+        PrLifecycleAction::UpdateBranch => {
+            format!("Update {} from {} on #{}?", pr.head, pr.base, pr.number)
+        }
+        PrLifecycleAction::DisableAutoMerge => {
+            format!("Disable auto-merge on #{}? {}", pr.number, pr.title)
+        }
+        PrLifecycleAction::Close => format!("Close #{} without merging? {}", pr.number, pr.title),
+        PrLifecycleAction::Reopen => format!("Reopen #{}? {}", pr.number, pr.title),
     };
-    view.prompt = Some(Prompt::Confirm {
-        question,
-        on_yes: Confirmed::PrAction {
-            pane,
+    if let Some(t) = view.panel_mut().and_then(|p| p.pr.as_mut()) {
+        t.confirm = Some(PrConfirm::Action {
             url: pr.url,
+            number: pr.number,
             action,
-        },
-    });
+            detail,
+        });
+    }
 }
 
 fn ask_resolve_conflicts(view: &mut ClientView, pane: PaneId) {
@@ -1199,18 +1338,13 @@ fn ask_resolve_conflicts(view: &mut ClientView, pane: PaneId) {
         ));
         return;
     }
-    view.prompt = Some(Prompt::Confirm {
-        question: format!(
-            "Ask the agent to resolve merge conflicts on pull request #{} ({} ← {})?",
-            pr.number, pr.base, pr.head
-        ),
-        on_yes: Confirmed::PrResolveConflicts {
-            pane,
+    if let Some(t) = view.panel_mut().and_then(|p| p.pr.as_mut()) {
+        t.confirm = Some(PrConfirm::ResolveConflicts {
             number: pr.number,
-            base: pr.base,
             head: pr.head,
-        },
-    });
+            base: pr.base,
+        });
+    }
 }
 
 /// Queues a conflict-resolution request onto `pane`'s agent session and sends

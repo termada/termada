@@ -324,13 +324,33 @@ fn enter_on_the_pull_request_opens_pr_preview_and_merge_prompt() {
         assert!(screen.contains(want), "missing {want:?}\n{screen}");
     }
 
-    // Pressing `m` opens the merge chooser; `s` selects Squash, `Enter` confirms
-    // with the expected head commit SHA, and completion clears `merging`.
+    // Pressing `m` opens the inline confirm drawer inside the PR side panel
+    // (never a center-screen modal); `s` selects Squash, `Enter` confirms with
+    // the expected head commit SHA, and completion clears `merging`.
     press(&mut view, KeyCode::Char('m'));
+    assert!(
+        view.prompt.is_none(),
+        "PR merge confirm must stay inside the side panel, not open a global modal"
+    );
     assert!(matches!(
-        view.prompt,
-        Some(termada_tui::view::Prompt::PrMerge { number: 12, .. })
+        view.panel().unwrap().pr.as_ref().unwrap().confirm,
+        Some(termada_tui::panel::PrConfirm::Merge { number: 12, .. })
     ));
+    let drawer = render(&view, 200, 40);
+    let panel_rect = termada_tui::draw::regions(&view, AREA).panel.unwrap();
+    let (confirm_y, confirm_x) = drawer
+        .lines()
+        .enumerate()
+        .find_map(|(y, line)| {
+            line.find("Confirm squash and merge")
+                .map(|b| (y, line[..b].chars().count()))
+        })
+        .expect("inline Confirm squash and merge button missing");
+    assert!(
+        u16::try_from(confirm_x).unwrap() >= panel_rect.x
+            && u16::try_from(confirm_y).unwrap() > panel_rect.y,
+        "confirm button must be drawn inside the PR side panel"
+    );
     let selected = press(&mut view, KeyCode::Char('s'));
     assert!(selected.is_empty(), "selecting a method must not merge yet");
     let merged = press(&mut view, KeyCode::Enter);
@@ -1537,15 +1557,22 @@ fn pr_preview_details_ci_chips_links_and_header_crumb_respond_to_clicks_and_ctrl
         vec![Effect::Open("https://example.com/pull/12".into())]
     );
 
-    // Merge chooser exposes a clickable auto-merge toggle when repo allows it.
-    // Because checks are failing and auto_merge_allowed is true, auto starts enabled.
+    // Inline merge drawer inside the side panel exposes a clickable auto-merge toggle
+    // when the repo allows it. Because checks are failing and auto_merge_allowed is true,
+    // auto starts enabled.
     press(&mut view, KeyCode::Char('m'));
-    let modal = render(&view, 160, 40);
+    assert!(view.prompt.is_none());
+    let drawer = render(&view, 160, 40);
+    let panel_rect = termada_tui::draw::regions(&view, area).panel.unwrap();
     assert!(
-        modal.contains("[✓] Auto-merge when checks pass"),
-        "expected auto-merge checked initially:\n{modal}"
+        drawer.contains("[✓] Auto-merge when checks pass"),
+        "expected auto-merge checked initially:\n{drawer}"
     );
-    let auto_pos = find_pos(&modal, "Auto-merge when checks pass");
+    let auto_pos = find_pos(&drawer, "Auto-merge when checks pass");
+    assert!(
+        auto_pos.x >= panel_rect.x,
+        "inline merge drawer must render inside the side panel"
+    );
     control::mouse(
         &mut view,
         area,
@@ -1559,7 +1586,7 @@ fn pr_preview_details_ci_chips_links_and_header_crumb_respond_to_clicks_and_ctrl
     let toggled_off = render(&view, 160, 40);
     assert!(
         toggled_off.contains("[ ] Auto-merge when checks pass")
-            && toggled_off.contains("Merge pull request #12"),
+            && toggled_off.contains("Squash and merge into main"),
         "clicking auto-merge row should toggle it off:\n{toggled_off}"
     );
     control::mouse(
@@ -1575,9 +1602,13 @@ fn pr_preview_details_ci_chips_links_and_header_crumb_respond_to_clicks_and_ctrl
     let toggled_on = render(&view, 160, 40);
     assert!(
         toggled_on.contains("[✓] Auto-merge when checks pass")
-            && toggled_on.contains("Auto-merge pull request #12"),
+            && toggled_on.contains("Auto-merge (squash) into main"),
         "clicking auto-merge row again should toggle it back on:\n{toggled_on}"
     );
+    // Phone width (46 cols) also renders the inline confirm drawer cleanly.
+    view.width_class = termada_tui::layout::WidthClass::Phone;
+    let phone = render(&view, 46, 30);
+    assert!(phone.contains("Cancel"), "{phone}");
 }
 
 #[test]
@@ -1744,7 +1775,13 @@ fn pr_code_tab_supports_auto_fold_viewed_collapse_all_filter_sticky_and_tree_scr
              --- /dev/null\n+++ b/{dir}/m{i:02}.rs\n@@ -0,0 +1,20 @@\n"
         ));
         for ln in 0..20 {
-            diff.push_str(&format!("+fn line_{i}_{ln}() {{}}\n"));
+            if i == 0 && ln == 5 {
+                diff.push_str(
+                    "+fn line_0_5_with_very_long_identifier_name_that_must_wrap_cleanly_tail_token() {}\n",
+                );
+            } else {
+                diff.push_str(&format!("+fn line_{i}_{ln}() {{}}\n"));
+            }
         }
     }
     diff.push_str(
@@ -1781,46 +1818,40 @@ fn pr_code_tab_supports_auto_fold_viewed_collapse_all_filter_sticky_and_tree_scr
         "normal files should start open in PR Code"
     );
 
-    // Scroll inside src/m00.rs to trigger the sticky header with `[ ] Viewed` and `▲ ▼`.
+    // Scroll inside src/m00.rs: sticky header shows clean `▲ ▼` (no `[ ] Viewed` clutter),
+    // and long code lines wrap by default so the end of the line is never cut off.
     view.panel_mut().unwrap().pr.as_mut().unwrap().code.scroll = 5;
     view.panel_mut().unwrap().pr.as_mut().unwrap().code.cursor = 6;
     let screen = render(&view, 200, 40);
     assert!(screen.contains("36 files"), "{screen}");
     assert!(screen.contains("▸ Collapse all"), "{screen}");
-    assert!(screen.contains("[ ] Viewed"), "{screen}");
     assert!(screen.contains("▲ ▼"), "{screen}");
+    assert!(!screen.contains("[ ] Viewed"), "{screen}");
+    assert!(
+        screen.contains("tail_token"),
+        "long code lines in PR Code must wrap instead of getting cut off:\n{screen}"
+    );
 
-    // Clicking `[ ] Viewed` marks src/m00.rs viewed, folds it, and advances to src/m01.rs.
-    let (viewed_y, viewed_x) = screen
+    // Clicking `▼` on the sticky header jumps cleanly to src/m01.rs.
+    let (next_y, next_x) = screen
         .lines()
         .enumerate()
-        .find_map(|(y, line)| {
-            line.find("[ ] Viewed")
-                .map(|byte| (y, line[..byte].chars().count()))
-        })
-        .expect("missing [ ] Viewed button");
+        .find_map(|(y, line)| line.find("▼").map(|byte| (y, line[..byte].chars().count())))
+        .expect("missing ▼ button");
     control::mouse(
         &mut view,
         AREA,
         MouseInput {
             kind: MouseKind::Down(MouseButton::Left),
-            col: u16::try_from(viewed_x + 1).unwrap(),
-            row: u16::try_from(viewed_y).unwrap(),
+            col: u16::try_from(next_x).unwrap(),
+            row: u16::try_from(next_y).unwrap(),
             mods: Mods::NONE,
         },
     );
-    let code = &view.panel().unwrap().pr.as_ref().unwrap().code;
-    assert!(code.is_viewed(0));
-    assert!(code.folded.contains(std::path::Path::new("src/m00.rs")));
-    assert_eq!(code.viewed_count(), (1, 36));
-    assert_eq!(
-        code.file, 1,
-        "marking viewed should advance to the next file"
-    );
-    let after_viewed = render(&view, 200, 40);
-    assert!(after_viewed.contains("1/36 viewed"), "{after_viewed}");
+    assert_eq!(view.panel().unwrap().pr.as_ref().unwrap().code.file, 1);
 
     // Clicking `▸ Collapse all` folds every file and flips the button to `▾ Expand all`.
+    let after_viewed = render(&view, 200, 40);
     let (fold_y, fold_x) = after_viewed
         .lines()
         .enumerate()

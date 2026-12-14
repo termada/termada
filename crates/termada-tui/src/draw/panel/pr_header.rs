@@ -5,7 +5,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use termada_proto::{PrCheckState, PrMergeMethod, PullRequest};
+use termada_proto::{PrCheckState, PrLifecycleAction, PrMergeMethod, PullRequest};
 use unicode_width::UnicodeWidthStr;
 
 use super::pr::{PrHit, pr_switcher_position};
@@ -13,7 +13,7 @@ use super::{dim, fill, put, truncate};
 use crate::layout;
 use crate::navigator::age;
 use crate::panel::{
-    Panel, PrPrimaryControl, PrSubTab, PrTab, allowed_methods, primary_control,
+    Panel, PrConfirm, PrPrimaryControl, PrSubTab, PrTab, allowed_methods, primary_control,
     selected_merge_method,
 };
 use crate::theme::{DiffTints, Palette};
@@ -87,6 +87,11 @@ pub(super) struct HeaderLayout {
     pub merge_menu: Option<Rect>,
     pub more_menu: Option<Rect>,
     pub refresh: Option<Rect>,
+    pub confirm_box: Option<Rect>,
+    pub confirm_yes: Option<Rect>,
+    pub confirm_cancel: Option<Rect>,
+    pub confirm_auto: Option<Rect>,
+    pub confirm_method: Option<Rect>,
     pub sub_tabs: Vec<(PrSubTab, Rect)>,
     pub ci_pill: Option<Rect>,
     pub ci_compact: bool,
@@ -117,6 +122,16 @@ pub(super) fn layout(
     let r2 = take_top(rest, 1);
     let r3 = take_top(rest, 1);
     let sep_meta = take_top(rest, 1);
+    let confirm_box = pr_tab
+        .confirm
+        .as_ref()
+        .filter(|_| rest.height >= 6 && rest.width >= 20)
+        .map(|confirm| {
+            let need = confirm_height(confirm);
+            let avail = rest.height.saturating_sub(3);
+            let h = need.min(avail).max(3);
+            take_top(rest, h)
+        });
     let r4 = take_top(rest, 1);
     let sep_tabs = take_top(rest, 1);
 
@@ -125,8 +140,12 @@ pub(super) fn layout(
         rows: [r0, r1, r2, r3, r4],
         sep_meta,
         sep_tabs,
+        confirm_box,
         ..HeaderLayout::default()
     };
+    if let (Some(confirm), Some(box_rect)) = (pr_tab.confirm.as_ref(), confirm_box) {
+        layout_confirm(&mut h, confirm, box_rect, narrow);
+    }
 
     let icons = PrIcons::for_view(view);
     let mut right_x = r0.right();
@@ -308,6 +327,18 @@ pub(super) fn hit(h: &HeaderLayout, at: Position) -> Option<PrHit> {
     }
     if h.refresh.is_some_and(|r| r.contains(at)) {
         return Some(PrHit::Refresh);
+    }
+    if h.confirm_yes.is_some_and(|r| r.contains(at)) {
+        return Some(PrHit::ConfirmYes);
+    }
+    if h.confirm_cancel.is_some_and(|r| r.contains(at)) {
+        return Some(PrHit::ConfirmCancel);
+    }
+    if h.confirm_auto.is_some_and(|r| r.contains(at)) {
+        return Some(PrHit::ConfirmToggleAuto);
+    }
+    if let Some(rect) = h.confirm_method.filter(|r| r.contains(at)) {
+        return Some(PrHit::ConfirmMethodMenu(rect));
     }
     if h.ci_pill.is_some_and(|r| r.contains(at)) {
         return Some(PrHit::SubTab(PrSubTab::Timeline));
@@ -511,6 +542,10 @@ pub(super) fn draw(
     }
 
     fill(buf, h.sep_meta, "─", dim());
+
+    if let (Some(confirm), Some(box_rect)) = (pr_tab.confirm.as_ref(), h.confirm_box) {
+        draw_confirm(buf, h, confirm, box_rect, icons, tints, p);
+    }
 
     // Row 4: Segmented sub-tabs on left + right-aligned CI checks pill.
     let timeline_count = pr_tab.items.iter().filter(|i| !i.is_settled()).count();
@@ -755,5 +790,446 @@ fn ci_summary(
         Some((label, p.green))
     } else {
         None
+    }
+}
+
+fn confirm_height(confirm: &PrConfirm) -> u16 {
+    match confirm {
+        PrConfirm::Merge {
+            warning,
+            auto_allowed,
+            ..
+        } => {
+            // Top border + commit preview + optional warning + optional auto-merge + buttons + bottom border
+            4 + u16::from(warning.is_some()) + u16::from(*auto_allowed)
+        }
+        PrConfirm::Action { .. } | PrConfirm::ResolveConflicts { .. } => {
+            // Top border + detail + buttons + bottom border
+            4
+        }
+    }
+}
+
+fn confirm_yes_label(confirm: &PrConfirm, compact: bool) -> String {
+    match confirm {
+        PrConfirm::Merge { method, auto, .. } => {
+            if *auto {
+                if compact {
+                    " Auto-merge ".to_owned()
+                } else {
+                    format!(" Confirm auto-merge ({}) ", method.short())
+                }
+            } else if compact {
+                format!(" Confirm {} ", short_method_title(*method).to_lowercase())
+            } else {
+                format!(" Confirm {} ", method.label().to_lowercase())
+            }
+        }
+        PrConfirm::Action { action, .. } => {
+            let verb = match action {
+                PrLifecycleAction::Ready => "Confirm ready",
+                PrLifecycleAction::ConvertToDraft => "Convert to draft",
+                PrLifecycleAction::UpdateBranch => "Update branch",
+                PrLifecycleAction::DisableAutoMerge => "Disable auto-merge",
+                PrLifecycleAction::Close => "Confirm close PR",
+                PrLifecycleAction::Reopen => "Reopen PR",
+            };
+            format!(" {verb} ")
+        }
+        PrConfirm::ResolveConflicts { .. } => " Ask agent ".to_owned(),
+    }
+}
+
+fn layout_confirm(h: &mut HeaderLayout, confirm: &PrConfirm, area: Rect, narrow: bool) {
+    if area.height < 3 || area.width < 18 {
+        return;
+    }
+    let inner = Rect {
+        x: area.x + 2,
+        y: area.y + 1,
+        width: area.width.saturating_sub(4),
+        height: area.height.saturating_sub(2),
+    };
+    let btn_y = area.bottom().saturating_sub(2);
+    let compact = narrow || inner.width < 52;
+    let yes_label = confirm_yes_label(confirm, compact);
+    let yes_w = layout::cells(yes_label.width()).min(inner.width);
+    let cancel_label = " Cancel ";
+    let cancel_w = layout::cells(cancel_label.width());
+    let mut x = inner.x;
+    if yes_w > 0 {
+        h.confirm_yes = Some(Rect {
+            x,
+            y: btn_y,
+            width: yes_w,
+            height: 1,
+        });
+        x = x.saturating_add(yes_w + 1);
+    }
+    if x + cancel_w <= inner.right() {
+        h.confirm_cancel = Some(Rect {
+            x,
+            y: btn_y,
+            width: cancel_w,
+            height: 1,
+        });
+        x = x.saturating_add(cancel_w + 1);
+    }
+    if let PrConfirm::Merge {
+        methods,
+        auto_allowed,
+        warning,
+        ..
+    } = confirm
+    {
+        if *auto_allowed {
+            let auto_y = inner.y + 1 + u16::from(warning.is_some());
+            if auto_y < btn_y {
+                h.confirm_auto = Some(Rect {
+                    x: inner.x,
+                    y: auto_y,
+                    width: inner.width,
+                    height: 1,
+                });
+            }
+        }
+        if methods.len() > 1 {
+            let method_label = " method ▾ ";
+            let mw = layout::cells(method_label.width());
+            if x + mw <= inner.right() {
+                h.confirm_method = Some(Rect {
+                    x: inner.right().saturating_sub(mw),
+                    y: btn_y,
+                    width: mw,
+                    height: 1,
+                });
+            }
+        }
+    }
+}
+
+fn draw_confirm(
+    buf: &mut Buffer,
+    h: &HeaderLayout,
+    confirm: &PrConfirm,
+    area: Rect,
+    icons: PrIcons,
+    tints: DiffTints,
+    p: &Palette,
+) {
+    if area.height < 3 || area.width < 18 {
+        return;
+    }
+    let frame_rect = Rect {
+        x: area.x + 1,
+        y: area.y,
+        width: area.width.saturating_sub(2),
+        height: area.height,
+    };
+    let border_style = match confirm {
+        PrConfirm::Merge {
+            warning: Some(_),
+            auto: false,
+            ..
+        } => Style::new().fg(p.yellow),
+        PrConfirm::Merge { auto: true, .. } => Style::new().fg(p.blue),
+        PrConfirm::Merge { .. } => Style::new().fg(p.green),
+        PrConfirm::Action {
+            action: PrLifecycleAction::Close,
+            ..
+        }
+        | PrConfirm::ResolveConflicts { .. } => Style::new().fg(p.red),
+        PrConfirm::Action { .. } => Style::new().fg(p.accent),
+    };
+    let heading = match confirm {
+        PrConfirm::Merge {
+            method, base, auto, ..
+        } => {
+            if *auto {
+                format!(" Auto-merge ({}) into {base} ", method.short())
+            } else {
+                format!(" {} into {base} ", method.label())
+            }
+        }
+        PrConfirm::Action { action, number, .. } => format!(" {} #{number} ", action.label()),
+        PrConfirm::ResolveConflicts { number, .. } => {
+            format!(" Resolve conflicts on #{number} ")
+        }
+    };
+
+    // Draw rounded box inside the PR side panel.
+    let top_y = frame_rect.y;
+    let bot_y = frame_rect.bottom().saturating_sub(1);
+    let left_x = frame_rect.x;
+    let right_x = frame_rect.right().saturating_sub(1);
+    let inner_w = usize::from(frame_rect.width.saturating_sub(2));
+    for y in frame_rect.y..frame_rect.bottom() {
+        fill(
+            buf,
+            Rect {
+                x: frame_rect.x,
+                y,
+                width: frame_rect.width,
+                height: 1,
+            },
+            " ",
+            Style::reset(),
+        );
+    }
+    put(
+        buf,
+        Rect {
+            x: left_x,
+            y: top_y,
+            width: 1,
+            height: 1,
+        },
+        0,
+        "╭",
+        border_style,
+    );
+    let top_fill = "─".repeat(inner_w);
+    put(
+        buf,
+        Rect {
+            x: left_x + 1,
+            y: top_y,
+            width: frame_rect.width.saturating_sub(2),
+            height: 1,
+        },
+        0,
+        &top_fill,
+        border_style,
+    );
+    let title_room = inner_w.saturating_sub(2);
+    if title_room > 2 {
+        put(
+            buf,
+            Rect {
+                x: left_x + 2,
+                y: top_y,
+                width: layout::cells(title_room),
+                height: 1,
+            },
+            0,
+            &truncate(&heading, title_room),
+            border_style.add_modifier(Modifier::BOLD),
+        );
+    }
+    put(
+        buf,
+        Rect {
+            x: right_x,
+            y: top_y,
+            width: 1,
+            height: 1,
+        },
+        0,
+        "╮",
+        border_style,
+    );
+    for y in (top_y + 1)..bot_y {
+        put(
+            buf,
+            Rect {
+                x: left_x,
+                y,
+                width: 1,
+                height: 1,
+            },
+            0,
+            "│",
+            border_style,
+        );
+        put(
+            buf,
+            Rect {
+                x: right_x,
+                y,
+                width: 1,
+                height: 1,
+            },
+            0,
+            "│",
+            border_style,
+        );
+    }
+    put(
+        buf,
+        Rect {
+            x: left_x,
+            y: bot_y,
+            width: 1,
+            height: 1,
+        },
+        0,
+        "╰",
+        border_style,
+    );
+    put(
+        buf,
+        Rect {
+            x: left_x + 1,
+            y: bot_y,
+            width: frame_rect.width.saturating_sub(2),
+            height: 1,
+        },
+        0,
+        &top_fill,
+        border_style,
+    );
+    put(
+        buf,
+        Rect {
+            x: right_x,
+            y: bot_y,
+            width: 1,
+            height: 1,
+        },
+        0,
+        "╯",
+        border_style,
+    );
+
+    let inner = Rect {
+        x: area.x + 2,
+        y: area.y + 1,
+        width: area.width.saturating_sub(4),
+        height: area.height.saturating_sub(2),
+    };
+    let room = usize::from(inner.width);
+    let mut y = inner.y;
+    let btn_y = area.bottom().saturating_sub(2);
+    match confirm {
+        PrConfirm::Merge {
+            number,
+            title,
+            head,
+            base,
+            method,
+            auto,
+            auto_allowed,
+            warning,
+            ..
+        } => {
+            if y < btn_y {
+                let summary = match method {
+                    PrMergeMethod::Rebase => format!("Rebase {head} onto {base}"),
+                    PrMergeMethod::Squash | PrMergeMethod::Merge => {
+                        format!("Commit: {title} (#{number})")
+                    }
+                };
+                put(
+                    buf,
+                    Rect {
+                        y,
+                        height: 1,
+                        ..inner
+                    },
+                    0,
+                    &truncate(&summary, room),
+                    Style::new().fg(p.text),
+                );
+                y += 1;
+            }
+            if let Some(warn) = warning
+                && y < btn_y
+            {
+                let text = format!("{} {warn}", icons.conflict);
+                put(
+                    buf,
+                    Rect {
+                        y,
+                        height: 1,
+                        ..inner
+                    },
+                    0,
+                    &truncate(&text, room),
+                    Style::new().fg(p.yellow),
+                );
+            }
+            if *auto_allowed && let Some(auto_rect) = h.confirm_auto {
+                let mark = if *auto { "[✓]" } else { "[ ]" };
+                let label = format!("{mark} Auto-merge when checks pass (a)");
+                let style = if *auto {
+                    Style::new().fg(p.blue).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::new().fg(p.subtext0)
+                };
+                put(buf, auto_rect, 0, &truncate(&label, room), style);
+            }
+        }
+        PrConfirm::Action { detail, .. } => {
+            if y < btn_y {
+                put(
+                    buf,
+                    Rect {
+                        y,
+                        height: 1,
+                        ..inner
+                    },
+                    0,
+                    &truncate(detail, room),
+                    Style::new().fg(p.text),
+                );
+            }
+        }
+        PrConfirm::ResolveConflicts { head, base, .. } => {
+            if y < btn_y {
+                let text = format!("Ask agent to merge {base} into {head} and resolve conflicts?");
+                put(
+                    buf,
+                    Rect {
+                        y,
+                        height: 1,
+                        ..inner
+                    },
+                    0,
+                    &truncate(&text, room),
+                    Style::new().fg(p.text),
+                );
+            }
+        }
+    }
+
+    let compact = h.narrow || inner.width < 52;
+    if let Some(yes_rect) = h.confirm_yes {
+        let (fg, bg) = match confirm {
+            PrConfirm::Merge {
+                warning: Some(_),
+                auto: false,
+                ..
+            } => (p.yellow, p.surface0),
+            PrConfirm::Merge { auto: true, .. } => (p.blue, p.surface0),
+            PrConfirm::Merge { .. } => (p.green, tints.added),
+            PrConfirm::Action {
+                action: PrLifecycleAction::Close,
+                ..
+            }
+            | PrConfirm::ResolveConflicts { .. } => (p.red, tints.removed),
+            PrConfirm::Action { .. } => (p.accent, p.surface0),
+        };
+        let style = Style::new().fg(fg).bg(bg).add_modifier(Modifier::BOLD);
+        fill(buf, yes_rect, " ", style);
+        put(
+            buf,
+            yes_rect,
+            0,
+            &truncate(
+                &confirm_yes_label(confirm, compact),
+                usize::from(yes_rect.width),
+            ),
+            style,
+        );
+    }
+    if let Some(cancel_rect) = h.confirm_cancel {
+        let style = Style::new().fg(p.subtext0).bg(p.surface0);
+        fill(buf, cancel_rect, " ", style);
+        put(buf, cancel_rect, 0, " Cancel ", style);
+    }
+    if let Some(method_rect) = h.confirm_method {
+        let style = Style::new().fg(p.subtext0).bg(p.surface0);
+        fill(buf, method_rect, " ", style);
+        put(buf, method_rect, 0, " method ▾ ", style);
     }
 }

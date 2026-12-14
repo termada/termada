@@ -107,36 +107,14 @@ pub(super) fn prompt_mouse(
         return Vec::new();
     }
     if let Some((idx, _)) = b.choices.iter().find(|(_, rect)| rect.contains(at)) {
-        match view.prompt.as_mut() {
-            Some(crate::view::Prompt::Script { cursor, .. }) => {
-                *cursor = *idx;
-                return super::super::key(view, area, KeyInput::press(KeyCode::Enter));
-            }
-            Some(crate::view::Prompt::PrMerge {
-                cursor,
-                methods,
-                auto,
-                auto_allowed,
-                ..
-            }) => {
-                if *auto_allowed && *idx == methods.len() {
-                    *auto = !*auto;
-                    return Vec::new();
-                }
-                // First tap selects the merge method; clicking the already-selected
-                // row or the action button confirms it.
-                if *cursor == *idx {
-                    return super::super::key(view, area, KeyInput::press(KeyCode::Enter));
-                }
-                *cursor = *idx;
-                return Vec::new();
-            }
-            _ => return Vec::new(),
+        if let Some(crate::view::Prompt::Script { cursor, .. }) = view.prompt.as_mut() {
+            *cursor = *idx;
+            return super::super::key(view, area, KeyInput::press(KeyCode::Enter));
         }
+        return Vec::new();
     }
     let (yes, no) = match &view.prompt {
         Some(crate::view::Prompt::Confirm { .. }) => (KeyCode::Char('y'), KeyCode::Esc),
-        Some(crate::view::Prompt::PrMerge { .. }) => (KeyCode::Enter, KeyCode::Esc),
         Some(crate::view::Prompt::Script {
             kind: termada_proto::UiPromptKind::Confirm,
             ..

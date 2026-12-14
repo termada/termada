@@ -23,8 +23,8 @@ pub use diff_rows::{Gap, gap_above, rows, same_place, starts_folded, wanted};
 use diff_rows::{gap_key, in_file, keep_lines};
 pub use files_tab::{FilesTab, OpenFile};
 pub use pr::{
-    FeedbackItem, FeedbackKind, PrCodeRow, PrCodeState, PrPrimaryControl, PrSubTab, PrTab,
-    allowed_methods, build_items, initial_method_index, merge_warning, primary_control,
+    FeedbackItem, FeedbackKind, PrCodeRow, PrCodeState, PrConfirm, PrPrimaryControl, PrSubTab,
+    PrTab, allowed_methods, build_items, initial_method_index, merge_warning, primary_control,
     selected_merge_method,
 };
 pub use tones::{CACHE_BYTES, ToneCache, fingerprint, tones_size};
@@ -394,7 +394,7 @@ impl Panel {
             reply: None,
             checkouts: Vec::new(),
             mode: DiffMode::Unified,
-            wrap: false,
+            wrap: true,
             all_open: false,
             file: 0,
             tree_scroll: 0,

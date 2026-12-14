@@ -94,7 +94,7 @@ fn keys_of(tab: PanelTab) -> &'static [(&'static str, &'static str)] {
             ("pgdn pgup ^d ^u", "page / half page"),
             ("n N", "next, previous file (Code)"),
             ("/", "filter files by path (Code)"),
-            ("v", "mark file viewed and fold (Code)"),
+            ("W", "wrap or cut long lines (Code)"),
             ("z", "fold or unfold all files (Code)"),
             ("J K", "scroll comment detail (Timeline)"),
             ("space x", "toggle feedback item"),
@@ -161,23 +161,46 @@ pub fn key_hints(view: &ClientView, panel: &Panel) -> Vec<(String, &'static str)
         PanelTab::Diff if panel.all_open => &[("⏎", "close"), ("v", "viewed"), ("c", "comment")],
         PanelTab::Diff => &[("⏎", "open"), ("v", "viewed"), ("c", "comment")],
         PanelTab::Processes => &[("⏎", "open"), ("x", "stop")],
-        PanelTab::PullRequest => match panel.pr.as_ref().map(|p| (p.sub_tab, p.code.filtering)) {
-            Some((crate::panel::PrSubTab::Code, true)) => {
+        PanelTab::PullRequest => match panel.pr.as_ref().map(|p| {
+            (
+                p.sub_tab,
+                p.code.filtering,
+                matches!(
+                    p.confirm,
+                    Some(crate::panel::PrConfirm::Merge {
+                        auto_allowed: true,
+                        ..
+                    })
+                ),
+                p.confirm.is_some(),
+            )
+        }) {
+            Some((_, _, true, true)) => {
+                return vec![
+                    ("⏎".into(), "confirm"),
+                    ("a".into(), "auto-merge"),
+                    ("esc".into(), "cancel"),
+                ];
+            }
+            Some((_, _, false, true)) => {
+                return vec![("⏎".into(), "confirm"), ("esc".into(), "cancel")];
+            }
+            Some((crate::panel::PrSubTab::Code, true, _, _)) => {
                 return vec![("⏎".into(), "done"), ("esc".into(), "clear")];
             }
-            Some((crate::panel::PrSubTab::Timeline, _)) => &[
+            Some((crate::panel::PrSubTab::Timeline, _, _, _)) => &[
                 ("h/l", "tab"),
                 ("space", "toggle"),
                 ("s", "send"),
                 ("m", "merge"),
                 ("o", "github"),
             ],
-            Some((crate::panel::PrSubTab::Code, _)) => &[
+            Some((crate::panel::PrSubTab::Code, _, _, _)) => &[
                 ("h/l", "tab"),
-                ("v", "viewed"),
+                ("n/N", "file"),
                 ("/", "filter"),
                 ("z", "fold all"),
-                ("m", "merge"),
+                ("W", "wrap"),
             ],
             _ => &[
                 ("h/l", "tab"),

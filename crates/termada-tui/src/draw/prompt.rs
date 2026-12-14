@@ -71,26 +71,8 @@ fn title(target: &TextTarget) -> (&'static str, Option<&'static str>) {
 }
 
 /// A question's title and its two buttons.
-fn asking(on_yes: &Confirmed) -> (String, (String, String)) {
-    match on_yes {
-        Confirmed::PrAction { action, .. } => {
-            use termada_proto::PrLifecycleAction as A;
-            let verb = match action {
-                A::Ready => "mark ready",
-                A::ConvertToDraft => "convert",
-                A::UpdateBranch => "update",
-                A::DisableAutoMerge => "disable",
-                A::Close => "close PR",
-                A::Reopen => "reopen",
-            };
-            (action.label().into(), (verb.into(), "cancel".into()))
-        }
-        Confirmed::PrResolveConflicts { .. } => (
-            "Resolve merge conflicts".into(),
-            ("ask agent".into(), "cancel".into()),
-        ),
-        _ => ("Are you sure?".into(), ("yes".into(), "no".into())),
-    }
+fn asking(_on_yes: &Confirmed) -> (String, (String, String)) {
+    ("Are you sure?".into(), ("yes".into(), "no".into()))
 }
 
 /// The end of `text` that fits `width` columns with the cursor after it.
@@ -171,81 +153,6 @@ pub fn layout(view: &ClientView, screen: Rect) -> Option<PromptBox> {
                 .map(|l| BodyRow::Plain(Line::raw(l)))
                 .collect();
             (title, width, body, labels, "y · n")
-        }
-        Prompt::PrMerge {
-            number,
-            title,
-            methods,
-            cursor,
-            auto,
-            auto_allowed,
-            warning,
-            ..
-        } => {
-            let heading = if *auto {
-                format!("Auto-merge pull request #{number}")
-            } else {
-                format!("Merge pull request #{number}")
-            };
-            let mut wanted = (layout::cols(&heading) + 4)
-                .max(layout::cols(title) + 4)
-                .max(WIDTHS.0);
-            if let Some(warn) = warning {
-                wanted = wanted.max(layout::cols(warn) + 4);
-            }
-            for (i, m) in methods.iter().enumerate() {
-                let row = format!("{}. {}", i + 1, m.label());
-                wanted = wanted.max(layout::cols(&row) + 6);
-            }
-            if *auto_allowed {
-                wanted = wanted.max(layout::cols("[✓] Auto-merge when checks pass (a)") + 6);
-            }
-            let width = wanted.min(room);
-            let inner_cols = usize::from(width.saturating_sub(4));
-            let mut body: Vec<BodyRow> = wrap_paragraphs(title, inner_cols)
-                .into_iter()
-                .map(|l| BodyRow::Plain(Line::raw(l)))
-                .collect();
-            if let Some(warn) = warning {
-                body.extend(
-                    wrap_paragraphs(warn, inner_cols)
-                        .into_iter()
-                        .map(BodyRow::Dim),
-                );
-            }
-            for (i, m) in methods.iter().enumerate() {
-                let key_hint = match m {
-                    termada_proto::PrMergeMethod::Squash => "s",
-                    termada_proto::PrMergeMethod::Merge => "m",
-                    termada_proto::PrMergeMethod::Rebase => "b",
-                };
-                body.push(BodyRow::Choice {
-                    index: i,
-                    label: format!("{}. {} ({key_hint})", i + 1, m.label()),
-                    selected: i == *cursor,
-                });
-            }
-            if *auto_allowed {
-                let box_mark = if *auto { "✓" } else { " " };
-                body.push(BodyRow::Choice {
-                    index: methods.len(),
-                    label: format!("[{box_mark}] Auto-merge when checks pass (a)"),
-                    selected: false,
-                });
-            }
-            let yes_label = if *auto { "auto-merge" } else { "merge" };
-            let hint = if *auto_allowed {
-                "↑↓ · enter confirm · a auto-merge · esc cancel"
-            } else {
-                "↑↓ · enter confirm · esc cancel"
-            };
-            (
-                heading,
-                width,
-                body,
-                (yes_label.into(), "cancel".into()),
-                hint,
-            )
         }
         Prompt::Script {
             title,

@@ -532,7 +532,7 @@ pub fn paste(view: &mut ClientView, text: String) -> Vec<Effect> {
             typed.push_str(&one_line(&text));
             return Vec::new();
         }
-        Some(Prompt::Confirm { .. } | Prompt::PrMerge { .. } | Prompt::Script { .. }) => {
+        Some(Prompt::Confirm { .. } | Prompt::Script { .. }) => {
             return refuse(view);
         }
         None => {}

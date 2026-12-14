@@ -454,7 +454,7 @@ impl ClientView {
             review_split: false,
             review_full: false,
             review_files_hidden: false,
-            review_wrap: false,
+            review_wrap: true,
             review_hide_whitespace: false,
             last_pr_merge_method: None,
             review_all_open: false,
