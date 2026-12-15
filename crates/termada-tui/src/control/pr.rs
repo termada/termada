@@ -223,105 +223,140 @@ pub fn tick(view: &mut ClientView) -> Vec<Effect> {
     }
 }
 
-/// Reacts to daemon `SessionPrUpdated` / `SessionPrRedirected` events so an
-/// open PR Preview refreshes immediately when the background watcher notices a
-/// state, review, title, or check change (such as a merge).
+/// Reacts to daemon `SessionPrUpdated` / `SessionPrRedirected` events across
+/// all open panels (including background tabs) so PR Previews refresh when the
+/// background watcher notices a state, review, title, or check change.
 pub fn on_pr_event(
     view: &mut ClientView,
     session: SessionId,
     old_url: Option<&str>,
     pr: &TrackedPr,
 ) -> Vec<Effect> {
-    let Some((pane, redirected)) = view.panel().and_then(|panel| {
-        if view.model.session_in(panel.pane).map(|s| s.id) != Some(session) {
-            return None;
+    let matches: Vec<(termada_proto::TabId, PaneId, bool)> = view
+        .panels
+        .iter()
+        .filter_map(|(&tab_id, panel)| {
+            if view.model.session_in(panel.pane).map(|s| s.id) != Some(session) {
+                return None;
+            }
+            let tab = panel.pr.as_ref()?;
+            if !tab.url.is_empty() && same_pr_url(&tab.url, &pr.url) {
+                return Some((tab_id, panel.pane, false));
+            }
+            if let Some(old) = old_url
+                && !tab.url.is_empty()
+                && same_pr_url(&tab.url, old)
+            {
+                return Some((tab_id, panel.pane, true));
+            }
+            if tab.url.is_empty() && tab.number > 0 && tab.number == pr.number {
+                return Some((tab_id, panel.pane, false));
+            }
+            None
+        })
+        .collect();
+    let mut effects = Vec::new();
+    for (tab_id, pane, redirected) in matches {
+        if redirected && let Some(tab) = view.panels.get_mut(&tab_id).and_then(|p| p.pr.as_mut()) {
+            tab.url = pr.url.clone();
+            tab.number = pr.number;
+            if !pr.repo.is_empty() {
+                tab.repo = pr.repo.clone();
+            }
         }
-        let tab = panel.pr.as_ref()?;
-        if !tab.url.is_empty() && same_pr_url(&tab.url, &pr.url) {
-            return Some((panel.pane, false));
-        }
-        if let Some(old) = old_url
-            && !tab.url.is_empty()
-            && same_pr_url(&tab.url, old)
-        {
-            return Some((panel.pane, true));
-        }
-        if tab.url.is_empty() && tab.number > 0 && tab.number == pr.number {
-            return Some((panel.pane, false));
-        }
-        None
-    }) else {
-        return Vec::new();
-    };
-    if redirected && let Some(tab) = view.panel_mut().and_then(|p| p.pr.as_mut()) {
-        tab.url = pr.url.clone();
-        tab.number = pr.number;
-        if !pr.repo.is_empty() {
-            tab.repo = pr.repo.clone();
+        let changed = view.panels.get(&tab_id).is_none_or(|panel| {
+            let Some(cached) = current_reply(view, panel).and_then(|r| r.pr.as_ref()) else {
+                return true;
+            };
+            let state_differs = pr
+                .state
+                .as_deref()
+                .is_some_and(|state| state != cached.state);
+            let review_differs = pr.review.is_some() && pr.review != cached.review;
+            let title_differs = pr
+                .title
+                .as_deref()
+                .is_some_and(|title| title != cached.title);
+            let cached_failed = u16::try_from(
+                cached
+                    .checks
+                    .iter()
+                    .filter(|c| c.state == PrCheckState::Failed)
+                    .count(),
+            )
+            .unwrap_or(u16::MAX);
+            let cached_pending = u16::try_from(
+                cached
+                    .checks
+                    .iter()
+                    .filter(|c| c.state == PrCheckState::Pending)
+                    .count(),
+            )
+            .unwrap_or(u16::MAX);
+            let cached_passed = u16::try_from(
+                cached
+                    .checks
+                    .iter()
+                    .filter(|c| c.state == PrCheckState::Passed)
+                    .count(),
+            )
+            .unwrap_or(u16::MAX);
+            let checks_differ = pr.checks_failed != cached_failed
+                || pr.checks_pending != cached_pending
+                || pr.checks_passed != cached_passed;
+            redirected || state_differs || review_differs || title_differs || checks_differ
+        });
+        if changed {
+            effects.extend(fetch_pr(view, pane, pr.url.clone()));
         }
     }
-    let changed = view.panel().is_none_or(|panel| {
-        let Some(cached) = current_reply(view, panel).and_then(|r| r.pr.as_ref()) else {
-            return true;
-        };
-        let state_differs = pr
-            .state
-            .as_deref()
-            .is_some_and(|state| state != cached.state);
-        let review_differs = pr.review.is_some() && pr.review != cached.review;
-        let title_differs = pr
-            .title
-            .as_deref()
-            .is_some_and(|title| title != cached.title);
-        let cached_failed = u16::try_from(
-            cached
-                .checks
-                .iter()
-                .filter(|c| c.state == PrCheckState::Failed)
-                .count(),
-        )
-        .unwrap_or(u16::MAX);
-        let cached_pending = u16::try_from(
-            cached
-                .checks
-                .iter()
-                .filter(|c| c.state == PrCheckState::Pending)
-                .count(),
-        )
-        .unwrap_or(u16::MAX);
-        let cached_passed = u16::try_from(
-            cached
-                .checks
-                .iter()
-                .filter(|c| c.state == PrCheckState::Passed)
-                .count(),
-        )
-        .unwrap_or(u16::MAX);
-        let checks_differ = pr.checks_failed != cached_failed
-            || pr.checks_pending != cached_pending
-            || pr.checks_passed != cached_passed;
-        redirected || state_differs || review_differs || title_differs || checks_differ
-    });
-    if changed {
-        fetch_pr(view, pane, pr.url.clone())
-    } else {
-        Vec::new()
+    effects
+}
+
+/// Closes any open PR Preview for `url` on `session` when removed via API or
+/// another client.
+pub fn on_pr_removed(view: &mut ClientView, session: SessionId, url: &str) {
+    let tab_ids: Vec<termada_proto::TabId> = view
+        .panels
+        .iter()
+        .filter_map(|(&tab_id, panel)| {
+            if view.model.session_in(panel.pane).map(|s| s.id) != Some(session) {
+                return None;
+            }
+            let pr_tab = panel.pr.as_ref()?;
+            (!pr_tab.url.is_empty() && same_pr_url(&pr_tab.url, url)).then_some(tab_id)
+        })
+        .collect();
+    for tab_id in tab_ids {
+        if let Some(panel) = view.panels.get_mut(&tab_id) {
+            panel.pr = None;
+            if panel.tab == PanelTab::PullRequest {
+                panel.tab = PanelTab::Diff;
+            }
+        }
     }
 }
 
-/// Syncs any open PR Preview panel when a `PullRequest` or
-/// `TrackedPullRequest` query reply arrives for `pane`.
+/// Syncs any open PR Preview panel (active or background) when a `PullRequest`
+/// or `TrackedPullRequest` query reply arrives for `pane`.
 pub fn on_reply(view: &mut ClientView, pane: PaneId) {
-    let Some(panel) = view.panel().filter(|p| p.pane == pane) else {
-        return;
-    };
-    let Some(pr) = current_reply(view, panel).and_then(|r| r.pr.clone()) else {
-        return;
-    };
-    if let Some(panel) = view.panel_mut()
-        && let Some(pr_tab) = panel.pr.as_mut()
-    {
-        pr_tab.sync_from(&pr);
+    let tab_ids: Vec<termada_proto::TabId> = view
+        .panels
+        .iter()
+        .filter(|(_, p)| p.pane == pane && p.pr.is_some())
+        .map(|(&id, _)| id)
+        .collect();
+    for tab_id in tab_ids {
+        let pr = view
+            .panels
+            .get(&tab_id)
+            .and_then(|panel| current_reply(view, panel))
+            .and_then(|r| r.pr.clone());
+        if let Some(pr) = pr
+            && let Some(pr_tab) = view.panels.get_mut(&tab_id).and_then(|p| p.pr.as_mut())
+        {
+            pr_tab.sync_from(&pr);
+        }
     }
 }
 
@@ -392,9 +427,8 @@ fn fetch_diff(view: &mut ClientView, pane: PaneId, url: String) -> Vec<Effect> {
     )]
 }
 
-/// Handles completion of a PR lifecycle job (`PrMerge`, `PrReady`,
-/// `PrDisableAutoMerge`): clears the busy indicator, displays the result,
-/// and refreshes the PR state immediately.
+/// Handles completion of a PR job (`PrMerge` or `PrAction`): clears the busy
+/// indicator, displays the result, and refreshes the PR state immediately.
 pub fn on_merge_done(
     view: &mut ClientView,
     pane: PaneId,
@@ -657,52 +691,48 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
                 }
                 return Some(Vec::new());
             }
-            let page = pr_draw::code_page_height(view, area, panel, &pr_tab);
+            let panel_snap = panel.clone();
+            let page = pr_draw::code_page_height(view, area, &panel_snap, &pr_tab);
             let half = (page / 2).max(1);
             let last = pr_tab.code.rows.len().saturating_sub(1);
+            let move_target = match key.code {
+                KeyCode::Down | KeyCode::Char('j') if !ctrl => Some(pr_tab.code.cursor + 1),
+                KeyCode::Up | KeyCode::Char('k') if !ctrl => {
+                    Some(pr_tab.code.cursor.saturating_sub(1))
+                }
+                KeyCode::PageDown => Some(pr_tab.code.cursor + page),
+                KeyCode::PageUp => Some(pr_tab.code.cursor.saturating_sub(page)),
+                KeyCode::Char('d') if ctrl => Some(pr_tab.code.cursor + half),
+                KeyCode::Char('u') if ctrl => Some(pr_tab.code.cursor.saturating_sub(half)),
+                KeyCode::Char('g') | KeyCode::Home if !ctrl => Some(0),
+                KeyCode::Char('G') | KeyCode::End => Some(last),
+                KeyCode::Char('n') => (pr_tab.code.cursor + 1..pr_tab.code.rows.len())
+                    .find(|&i| matches!(pr_tab.code.rows[i], PrCodeRow::File(_))),
+                KeyCode::Char('N') => (0..pr_tab.code.cursor)
+                    .rev()
+                    .find(|&i| matches!(pr_tab.code.rows[i], PrCodeRow::File(_))),
+                _ => None,
+            };
+            if let Some(target) = move_target {
+                let target = target.min(last);
+                let scroll = pr_draw::code_scroll_to_fit(view, area, &panel_snap, &pr_tab, target);
+                if let Some(code) = view
+                    .panel_mut()
+                    .and_then(|p| p.pr.as_mut())
+                    .map(|t| &mut t.code)
+                {
+                    code.move_to_with_scroll(target, scroll);
+                }
+                return Some(Vec::new());
+            }
             if let Some(code) = view
                 .panel_mut()
                 .and_then(|p| p.pr.as_mut())
                 .map(|t| &mut t.code)
             {
                 match key.code {
-                    KeyCode::Down | KeyCode::Char('j') if !ctrl => {
-                        code.move_to(code.cursor + 1, page);
-                    }
-                    KeyCode::Up | KeyCode::Char('k') if !ctrl => {
-                        code.move_to(code.cursor.saturating_sub(1), page);
-                    }
-                    KeyCode::PageDown => {
-                        code.move_to(code.cursor + page, page);
-                    }
-                    KeyCode::PageUp => {
-                        code.move_to(code.cursor.saturating_sub(page), page);
-                    }
-                    KeyCode::Char('d') if ctrl => {
-                        code.move_to(code.cursor + half, page);
-                    }
-                    KeyCode::Char('u') if ctrl => {
-                        code.move_to(code.cursor.saturating_sub(half), page);
-                    }
-                    KeyCode::Char('g') | KeyCode::Home if !ctrl => code.move_to(0, page),
-                    KeyCode::Char('G') | KeyCode::End => code.move_to(last, page),
                     KeyCode::Char('/') if !ctrl => {
                         code.filtering = true;
-                    }
-                    KeyCode::Char('n') => {
-                        if let Some(next) = (code.cursor + 1..code.rows.len())
-                            .find(|&i| matches!(code.rows[i], PrCodeRow::File(_)))
-                        {
-                            code.move_to(next, page);
-                        }
-                    }
-                    KeyCode::Char('N') => {
-                        if let Some(prev) = (0..code.cursor)
-                            .rev()
-                            .find(|&i| matches!(code.rows[i], PrCodeRow::File(_)))
-                        {
-                            code.move_to(prev, page);
-                        }
                     }
                     KeyCode::Enter => {
                         let file = code.rows.get(code.cursor).map_or(code.file, |r| r.file());
@@ -1150,7 +1180,19 @@ fn ask_merge(view: &mut ClientView, pane: PaneId) {
 
 fn confirm_key(view: &mut ClientView, area: Rect, pane: PaneId, key: &KeyInput) -> Vec<Effect> {
     match key.code {
-        KeyCode::Enter | KeyCode::Char('y' | 'Y') => run_confirm(view, pane),
+        KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
+            let visible = view.panel().is_some_and(|panel| {
+                panel
+                    .pr
+                    .as_ref()
+                    .is_some_and(|pr_tab| pr_draw::confirm_visible(view, area, panel, pr_tab))
+            });
+            if !visible {
+                view.message = Some("enlarge the review panel to confirm (Esc cancels)".into());
+                return Vec::new();
+            }
+            run_confirm(view, pane)
+        }
         KeyCode::Esc | KeyCode::Char('n' | 'N') => {
             if let Some(t) = view.panel_mut().and_then(|p| p.pr.as_mut()) {
                 t.confirm = None;
@@ -1512,6 +1554,14 @@ fn submit(view: &mut ClientView, send_now: bool) -> Vec<Effect> {
         })
         .collect();
     if send_now {
+        if let Some(pr_tab) = view.panel_mut().and_then(|p| p.pr.as_mut()) {
+            let show_all = pr_tab.show_all;
+            for item in &mut pr_tab.items {
+                if item.checked && (show_all || !item.is_settled()) {
+                    item.checked = false;
+                }
+            }
+        }
         view.tell(format!("sent {count} to the agent's queue"));
         effects.push(Effect::Command(
             Command::CommentSend { session },

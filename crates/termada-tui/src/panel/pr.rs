@@ -218,12 +218,12 @@ pub struct PrCodeState {
 }
 
 impl PrCodeState {
-    /// Applies a loaded [`DiffReply`], highlights its hunks once, auto-folds
-    /// lockfiles/deleted/massive files on first load, and rebuilds flattened rows.
+    /// Applies a loaded [`DiffReply`], auto-folds lockfiles/deleted/massive
+    /// files on first load, highlights only unfolded files (lazily highlighting
+    /// folded files when expanded), and rebuilds flattened rows.
     pub fn show(&mut self, reply: DiffReply) {
         self.loading = false;
         let first_load = self.reply.is_none();
-        self.tones = highlight_diff(&reply);
         if first_load && reply.problem.is_none() {
             for file in &reply.view.files {
                 if super::starts_folded(file, true) {
@@ -231,8 +231,30 @@ impl PrCodeState {
                 }
             }
         }
+        self.tones = highlight_unfolded(&reply, &self.folded);
         self.reply = Some(reply);
         self.relayout();
+    }
+
+    /// Highlights file `fi` lazily on first expansion if not yet highlighted.
+    fn ensure_highlighted(&mut self, fi: usize) {
+        let Some(reply) = self.reply.as_ref().filter(|r| r.problem.is_none()) else {
+            return;
+        };
+        let Some(file) = reply.view.files.get(fi) else {
+            return;
+        };
+        if file.binary || file.hunks.is_empty() {
+            return;
+        }
+        if self.tones.len() < reply.view.files.len() {
+            self.tones.resize_with(reply.view.files.len(), Vec::new);
+        }
+        if !self.tones[fi].is_empty() {
+            return;
+        }
+        let mut budget = MAX_HIGHLIGHT_LINES;
+        self.tones[fi] = highlight_file(file, &mut budget);
     }
 
     /// True when `file` matches the active path filter (always true when empty).
@@ -362,7 +384,9 @@ impl PrCodeState {
         else {
             return;
         };
-        if !self.folded.remove(&path) {
+        if self.folded.remove(&path) {
+            self.ensure_highlighted(fi);
+        } else {
             self.folded.insert(path);
         }
         self.relayout();
@@ -390,6 +414,7 @@ impl PrCodeState {
         };
         let now_viewed = if self.viewed.remove(&path) {
             self.folded.remove(&path);
+            self.ensure_highlighted(fi);
             false
         } else {
             self.viewed.insert(path.clone());
@@ -432,6 +457,9 @@ impl PrCodeState {
         }
         if self.all_folded() {
             self.folded = self.viewed.clone();
+            if let Some(reply) = self.reply.as_ref() {
+                self.tones = highlight_unfolded(reply, &self.folded);
+            }
         } else {
             self.folded = reply.view.files.iter().map(|f| f.path.clone()).collect();
         }
@@ -449,6 +477,7 @@ impl PrCodeState {
             .map(|f| f.path.clone())
             && self.folded.remove(&path)
         {
+            self.ensure_highlighted(fi);
             self.relayout();
         }
         self.jump_to_file(fi);
@@ -463,6 +492,16 @@ impl PrCodeState {
         } else if row >= self.scroll + page.max(1) {
             self.scroll = row + 1 - page.max(1);
         }
+        if let Some(r) = self.rows.get(row) {
+            self.file = r.file();
+        }
+    }
+
+    /// Moves cursor to `row` with a precomputed wrap-aware `scroll` offset.
+    pub fn move_to_with_scroll(&mut self, row: usize, scroll: usize) {
+        let row = row.min(self.rows.len().saturating_sub(1));
+        self.cursor = row;
+        self.scroll = scroll.min(row);
         if let Some(r) = self.rows.get(row) {
             self.file = r.file();
         }
@@ -571,9 +610,9 @@ pub struct PrTab {
     pub sub_tab: PrSubTab,
     /// Scroll offset in the Summary sub-tab.
     pub summary_scroll: usize,
-    /// Expanded `<details>` blocks, keyed by `(timeline_item_index, block_index)`
-    /// where `None` is the Summary description and `Some(i)` is Timeline item `i`.
-    pub expanded_details: BTreeSet<(Option<usize>, usize)>,
+    /// Expanded `<details>` blocks, keyed by `(stable_item_identity, block_index)`
+    /// where `None` is the Summary description and `Some(id)` is a Timeline item.
+    pub expanded_details: BTreeSet<(Option<String>, usize)>,
     /// Triage items built from the loaded PR's failing checks and comments.
     pub items: Vec<FeedbackItem>,
     /// Highlighted row among visible Timeline triage items.
@@ -614,16 +653,29 @@ impl PrTab {
         }
     }
 
+    fn detail_scope_key(&self, scope: Option<usize>) -> Option<Option<String>> {
+        match scope {
+            None => Some(None),
+            Some(i) => self.items.get(i).map(|item| Some(item_identity(item))),
+        }
+    }
+
     /// True when `<details>` block `block` is expanded in `scope` (`None` = Summary,
     /// `Some(item_idx)` = Timeline item `item_idx`).
     pub fn is_detail_expanded(&self, scope: Option<usize>, block: usize) -> bool {
-        self.expanded_details.contains(&(scope, block))
+        let Some(key) = self.detail_scope_key(scope) else {
+            return false;
+        };
+        self.expanded_details.contains(&(key, block))
     }
 
     /// Toggles one `<details>` block in `scope`.
     pub fn toggle_detail(&mut self, scope: Option<usize>, block: usize) {
-        if !self.expanded_details.remove(&(scope, block)) {
-            self.expanded_details.insert((scope, block));
+        let Some(key) = self.detail_scope_key(scope) else {
+            return;
+        };
+        if !self.expanded_details.remove(&(key.clone(), block)) {
+            self.expanded_details.insert((key, block));
         }
     }
 
@@ -633,12 +685,15 @@ impl PrTab {
         if count == 0 {
             return;
         }
-        let all_open = (0..count).all(|b| self.expanded_details.contains(&(scope, b)));
+        let Some(key) = self.detail_scope_key(scope) else {
+            return;
+        };
+        let all_open = (0..count).all(|b| self.expanded_details.contains(&(key.clone(), b)));
         if all_open {
-            self.expanded_details.retain(|(s, _)| *s != scope);
+            self.expanded_details.retain(|(s, _)| *s != key);
         } else {
             for b in 0..count {
-                self.expanded_details.insert((scope, b));
+                self.expanded_details.insert((key.clone(), b));
             }
         }
     }
@@ -684,7 +739,11 @@ impl PrTab {
                 !self.items.is_empty() && self.items.iter().all(FeedbackItem::is_settled);
             self.initialized = true;
         }
-        if pr.state != "OPEN" && matches!(self.confirm, Some(PrConfirm::Merge { .. })) {
+        if self
+            .confirm
+            .as_ref()
+            .is_some_and(|confirm| !confirm_still_valid(confirm, pr))
+        {
             self.confirm = None;
         }
         let visible = self.visible_indices();
@@ -796,7 +855,53 @@ pub fn build_items(pr: &PullRequest) -> Vec<FeedbackItem> {
     checks.chain(comments).collect()
 }
 
-fn highlight_diff(reply: &DiffReply) -> Vec<Vec<Vec<Vec<ToneSpan>>>> {
+fn confirm_still_valid(confirm: &PrConfirm, pr: &PullRequest) -> bool {
+    let conflicting = pr.mergeable.as_deref() == Some("CONFLICTING")
+        || pr.merge_state.as_deref() == Some("DIRTY");
+    match confirm {
+        PrConfirm::Merge { head_oid, .. } => {
+            pr.state == "OPEN" && !pr.draft && !conflicting && *head_oid == pr.head_oid
+        }
+        PrConfirm::Action { action, .. } => match action {
+            PrLifecycleAction::Ready => pr.state == "OPEN" && pr.draft,
+            PrLifecycleAction::ConvertToDraft => pr.state == "OPEN" && !pr.draft,
+            PrLifecycleAction::UpdateBranch | PrLifecycleAction::Close => pr.state == "OPEN",
+            PrLifecycleAction::DisableAutoMerge => pr.state == "OPEN" && pr.auto_merge.is_some(),
+            PrLifecycleAction::Reopen => pr.state == "CLOSED",
+        },
+        PrConfirm::ResolveConflicts { .. } => pr.state == "OPEN" && conflicting,
+    }
+}
+
+fn highlight_file(file: &termada_proto::DiffFile, budget: &mut usize) -> Vec<Vec<Vec<ToneSpan>>> {
+    if file.binary || *budget == 0 {
+        return Vec::new();
+    }
+    file.hunks
+        .iter()
+        .map(|hunk| {
+            if *budget == 0 || hunk.lines.is_empty() {
+                return Vec::new();
+            }
+            if hunk.lines.len() > *budget {
+                *budget = 0;
+                return Vec::new();
+            }
+            *budget -= hunk.lines.len();
+            let mut text = String::new();
+            for line in &hunk.lines {
+                text.push_str(line.text.strip_suffix('\r').unwrap_or(&line.text));
+                text.push('\n');
+            }
+            termada_review::highlight::tones(&file.path, &text)
+        })
+        .collect()
+}
+
+fn highlight_unfolded(
+    reply: &DiffReply,
+    folded: &BTreeSet<PathBuf>,
+) -> Vec<Vec<Vec<Vec<ToneSpan>>>> {
     if reply.problem.is_some() {
         return Vec::new();
     }
@@ -806,28 +911,11 @@ fn highlight_diff(reply: &DiffReply) -> Vec<Vec<Vec<Vec<ToneSpan>>>> {
         .files
         .iter()
         .map(|file| {
-            if file.binary || budget == 0 {
-                return Vec::new();
+            if folded.contains(&file.path) {
+                Vec::new()
+            } else {
+                highlight_file(file, &mut budget)
             }
-            file.hunks
-                .iter()
-                .map(|hunk| {
-                    if budget == 0 || hunk.lines.is_empty() {
-                        return Vec::new();
-                    }
-                    if hunk.lines.len() > budget {
-                        budget = 0;
-                        return Vec::new();
-                    }
-                    budget -= hunk.lines.len();
-                    let mut text = String::new();
-                    for line in &hunk.lines {
-                        text.push_str(line.text.strip_suffix('\r').unwrap_or(&line.text));
-                        text.push('\n');
-                    }
-                    termada_review::highlight::tones(&file.path, &text)
-                })
-                .collect()
         })
         .collect()
 }
@@ -962,5 +1050,70 @@ mod tests {
         pr.comments[0].resolved = true;
         tab.sync_from(&pr);
         assert!(tab.items[0].is_settled());
+    }
+
+    #[test]
+    fn expanded_details_follow_item_identity_and_stale_confirm_clears_on_sync() {
+        let mut pr = open_pr();
+        pr.head_oid = Some("aaa111".into());
+        pr.comments.push(termada_proto::PrComment {
+            author: "alice".into(),
+            body: "<details><summary>Log</summary>info</details>".into(),
+            path: None,
+            line: None,
+            hunk: Vec::new(),
+            at_ms: 100,
+            url: Some("https://github.com/acme/app/pull/10#c1".into()),
+            resolved: false,
+            outdated: false,
+            automated: false,
+        });
+        let mut tab = PrTab::new(
+            pr.url.clone(),
+            pr.number,
+            "acme/app".into(),
+            PrSubTab::Timeline,
+        );
+        tab.sync_from(&pr);
+        tab.toggle_detail(Some(0), 0);
+        assert!(tab.is_detail_expanded(Some(0), 0));
+
+        // Open a merge confirmation pinned to head_oid "aaa111".
+        tab.confirm = Some(PrConfirm::Merge {
+            url: pr.url.clone(),
+            number: pr.number,
+            title: pr.title.clone(),
+            head: pr.head.clone(),
+            base: pr.base.clone(),
+            head_oid: Some("aaa111".into()),
+            method: PrMergeMethod::Squash,
+            methods: vec![PrMergeMethod::Squash],
+            auto: false,
+            auto_allowed: false,
+            warning: None,
+        });
+
+        // A failing check prepends at index 0 (shifting alice's comment to index 1)
+        // and a new push changes head_oid to "bbb222".
+        pr.checks.push(PrCheck {
+            name: "tests".into(),
+            state: PrCheckState::Failed,
+            url: None,
+        });
+        pr.head_oid = Some("bbb222".into());
+        tab.sync_from(&pr);
+
+        assert!(
+            !tab.is_detail_expanded(Some(0), 0),
+            "prepended check must not inherit comment's expanded state"
+        );
+        assert!(
+            tab.is_detail_expanded(Some(1), 0),
+            "shifted comment must keep its expanded state"
+        );
+        assert!(
+            tab.confirm.is_none(),
+            "stale merge confirm must clear when head_oid changes"
+        );
     }
 }

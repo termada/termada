@@ -5,6 +5,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
+use ratatui::widgets::{Block, BorderType, Clear, Widget};
 use termada_proto::{PrCheckState, PrLifecycleAction, PrMergeMethod, PullRequest};
 use unicode_width::UnicodeWidthStr;
 
@@ -125,10 +126,10 @@ pub(super) fn layout(
     let confirm_box = pr_tab
         .confirm
         .as_ref()
-        .filter(|_| rest.height >= 6 && rest.width >= 20)
+        .filter(|_| rest.height >= 5 && rest.width >= 16)
         .map(|confirm| {
             let need = confirm_height(confirm);
-            let avail = rest.height.saturating_sub(3);
+            let avail = rest.height.saturating_sub(2);
             let h = need.min(avail).max(3);
             take_top(rest, h)
         });
@@ -957,139 +958,17 @@ fn draw_confirm(
         }
     };
 
-    // Draw rounded box inside the PR side panel.
-    let top_y = frame_rect.y;
-    let bot_y = frame_rect.bottom().saturating_sub(1);
-    let left_x = frame_rect.x;
-    let right_x = frame_rect.right().saturating_sub(1);
-    let inner_w = usize::from(frame_rect.width.saturating_sub(2));
-    for y in frame_rect.y..frame_rect.bottom() {
-        fill(
-            buf,
-            Rect {
-                x: frame_rect.x,
-                y,
-                width: frame_rect.width,
-                height: 1,
-            },
-            " ",
-            Style::reset(),
-        );
-    }
-    put(
-        buf,
-        Rect {
-            x: left_x,
-            y: top_y,
-            width: 1,
-            height: 1,
-        },
-        0,
-        "╭",
-        border_style,
-    );
-    let top_fill = "─".repeat(inner_w);
-    put(
-        buf,
-        Rect {
-            x: left_x + 1,
-            y: top_y,
-            width: frame_rect.width.saturating_sub(2),
-            height: 1,
-        },
-        0,
-        &top_fill,
-        border_style,
-    );
-    let title_room = inner_w.saturating_sub(2);
+    Clear.render(frame_rect, buf);
+    let title_room = usize::from(frame_rect.width.saturating_sub(4));
+    let mut block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(border_style);
     if title_room > 2 {
-        put(
-            buf,
-            Rect {
-                x: left_x + 2,
-                y: top_y,
-                width: layout::cells(title_room),
-                height: 1,
-            },
-            0,
-            &truncate(&heading, title_room),
-            border_style.add_modifier(Modifier::BOLD),
-        );
+        block = block
+            .title(truncate(&heading, title_room))
+            .title_style(border_style.add_modifier(Modifier::BOLD));
     }
-    put(
-        buf,
-        Rect {
-            x: right_x,
-            y: top_y,
-            width: 1,
-            height: 1,
-        },
-        0,
-        "╮",
-        border_style,
-    );
-    for y in (top_y + 1)..bot_y {
-        put(
-            buf,
-            Rect {
-                x: left_x,
-                y,
-                width: 1,
-                height: 1,
-            },
-            0,
-            "│",
-            border_style,
-        );
-        put(
-            buf,
-            Rect {
-                x: right_x,
-                y,
-                width: 1,
-                height: 1,
-            },
-            0,
-            "│",
-            border_style,
-        );
-    }
-    put(
-        buf,
-        Rect {
-            x: left_x,
-            y: bot_y,
-            width: 1,
-            height: 1,
-        },
-        0,
-        "╰",
-        border_style,
-    );
-    put(
-        buf,
-        Rect {
-            x: left_x + 1,
-            y: bot_y,
-            width: frame_rect.width.saturating_sub(2),
-            height: 1,
-        },
-        0,
-        &top_fill,
-        border_style,
-    );
-    put(
-        buf,
-        Rect {
-            x: right_x,
-            y: bot_y,
-            width: 1,
-            height: 1,
-        },
-        0,
-        "╯",
-        border_style,
-    );
+    block.render(frame_rect, buf);
 
     let inner = Rect {
         x: area.x + 2,

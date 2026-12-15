@@ -112,9 +112,35 @@ pub fn pull_request_by_url(
     }
 }
 
-/// Maximum diff bytes read from `gh pr diff` before truncating cleanly so a
-/// huge PR cannot exceed protocol frame limits.
-const PR_DIFF_MAX_BYTES: usize = 4 << 20;
+/// Maximum diff bytes read from `gh pr diff` before cutting cleanly on a file
+/// boundary so a huge PR never exceeds protocol frame limits (`MAX_FRAME`).
+const PR_DIFF_MAX_BYTES: usize = 1 << 20;
+
+/// Validates and canonicalizes a GitHub pull request URL before forwarding it
+/// to `gh` argv so leading-dash or non-PR strings are never passed to `gh`.
+fn canonical_pr(url: &str) -> Result<TrackedPr, String> {
+    TrackedPr::from_url(url, 0).ok_or_else(|| format!("invalid pull request URL: {url}"))
+}
+
+/// Slices `raw` to at most `max_bytes` on a `diff --git ` file boundary (or a
+/// UTF-8 line boundary if the first file alone exceeds `max_bytes`).
+fn truncate_diff_at_file_boundary(raw: &str, max_bytes: usize) -> (&[u8], bool) {
+    if raw.len() <= max_bytes {
+        return (raw.as_bytes(), false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    let prefix = &raw[..end];
+    if let Some(pos) = prefix.rfind("\ndiff --git ") {
+        return (&raw.as_bytes()[..pos + 1], true);
+    }
+    if let Some(pos) = prefix.rfind('\n') {
+        return (&raw.as_bytes()[..pos + 1], true);
+    }
+    (&raw.as_bytes()[..end], true)
+}
 
 /// Fetches and parses a pull request's unified diff via `gh pr diff <url>`.
 /// Works even for cross-repo or merged PRs whose local worktree is gone.
@@ -124,6 +150,15 @@ pub fn pull_request_diff(
     gh: &OsStr,
     limit: Duration,
 ) -> termada_proto::DiffReply {
+    let tracked = match canonical_pr(url) {
+        Ok(t) => t,
+        Err(why) => {
+            return termada_proto::DiffReply {
+                problem: Some(why),
+                ..Default::default()
+            };
+        }
+    };
     let dir = if dir.is_dir() {
         dir.to_path_buf()
     } else {
@@ -132,7 +167,7 @@ pub fn pull_request_diff(
     let raw = match run(
         &dir,
         gh,
-        &["pr", "diff", url],
+        &["pr", "diff", &tracked.url],
         Instant::now() + limit,
         limit,
     ) {
@@ -144,14 +179,11 @@ pub fn pull_request_diff(
             };
         }
     };
-    let bytes = if raw.len() > PR_DIFF_MAX_BYTES {
-        &raw.as_bytes()[..PR_DIFF_MAX_BYTES]
-    } else {
-        raw.as_bytes()
-    };
+    let (bytes, truncated) = truncate_diff_at_file_boundary(&raw, PR_DIFF_MAX_BYTES);
     let view = termada_review::diff::parse(bytes);
     termada_proto::DiffReply {
         view,
+        truncated,
         ..Default::default()
     }
 }
@@ -168,6 +200,7 @@ pub fn merge_pull_request(
     gh: &OsStr,
     limit: Duration,
 ) -> Result<String, String> {
+    let tracked = canonical_pr(url)?;
     let dir = if dir.is_dir() {
         dir.to_path_buf()
     } else {
@@ -178,7 +211,7 @@ pub fn merge_pull_request(
         PrMergeMethod::Merge => ("--merge", "merged"),
         PrMergeMethod::Rebase => ("--rebase", "rebased and merged"),
     };
-    let mut args = vec!["pr", "merge", url, flag];
+    let mut args = vec!["pr", "merge", tracked.url.as_str(), flag];
     if auto {
         args.push("--auto");
     }
@@ -187,20 +220,14 @@ pub fn merge_pull_request(
         args.push(oid);
     }
     run(&dir, gh, &args, Instant::now() + limit, limit)?;
-    let num = TrackedPr::from_url(url, 0).map(|t| t.number);
+    let n = tracked.number;
     Ok(if auto {
-        match num {
-            Some(n) => format!(
-                "enabled auto-merge ({}) on pull request #{n}",
-                method.short()
-            ),
-            None => format!("enabled auto-merge ({}) on pull request", method.short()),
-        }
+        format!(
+            "enabled auto-merge ({}) on pull request #{n}",
+            method.short()
+        )
     } else {
-        match num {
-            Some(n) => format!("{verb} pull request #{n}"),
-            None => format!("{verb} pull request"),
-        }
+        format!("{verb} pull request #{n}")
     })
 }
 
@@ -213,25 +240,23 @@ pub fn run_pr_action(
     gh: &OsStr,
     limit: Duration,
 ) -> Result<String, String> {
+    let tracked = canonical_pr(url)?;
     let dir = if dir.is_dir() {
         dir.to_path_buf()
     } else {
         std::env::temp_dir()
     };
+    let u = tracked.url.as_str();
     let args: Vec<&str> = match action {
-        PrLifecycleAction::Ready => vec!["pr", "ready", url],
-        PrLifecycleAction::ConvertToDraft => vec!["pr", "ready", "--undo", url],
-        PrLifecycleAction::UpdateBranch => vec!["pr", "update-branch", url],
-        PrLifecycleAction::DisableAutoMerge => vec!["pr", "merge", url, "--disable-auto"],
-        PrLifecycleAction::Close => vec!["pr", "close", url],
-        PrLifecycleAction::Reopen => vec!["pr", "reopen", url],
+        PrLifecycleAction::Ready => vec!["pr", "ready", u],
+        PrLifecycleAction::ConvertToDraft => vec!["pr", "ready", "--undo", u],
+        PrLifecycleAction::UpdateBranch => vec!["pr", "update-branch", u],
+        PrLifecycleAction::DisableAutoMerge => vec!["pr", "merge", u, "--disable-auto"],
+        PrLifecycleAction::Close => vec!["pr", "close", u],
+        PrLifecycleAction::Reopen => vec!["pr", "reopen", u],
     };
     run(&dir, gh, &args, Instant::now() + limit, limit)?;
-    let num = TrackedPr::from_url(url, 0).map(|t| t.number);
-    let subject = match num {
-        Some(n) => format!("pull request #{n}"),
-        None => "pull request".to_owned(),
-    };
+    let subject = format!("pull request #{}", tracked.number);
     Ok(match action {
         PrLifecycleAction::Ready => format!("marked {subject} ready for review"),
         PrLifecycleAction::ConvertToDraft => format!("converted {subject} to draft"),
@@ -2218,5 +2243,48 @@ fi"#
         assert_eq!(reply.view.files[0].path, PathBuf::from("src/lib.rs"));
         assert_eq!(reply.view.files[0].added, 1);
         assert_eq!(reply.view.files[0].removed, 1);
+        assert!(!reply.truncated);
+    }
+
+    #[test]
+    fn pr_gh_helpers_reject_non_pr_or_flag_like_urls() {
+        let s = Setup::new();
+        let fake = s.bin.path().join("never-run");
+        for bad in ["--help", "-R", "not-a-url", "https://example.com/foo/bar"] {
+            let diff = pull_request_diff(s.repo.path(), bad, fake.as_os_str(), LIMIT);
+            assert!(diff.problem.is_some(), "expected error for {bad}");
+            assert!(
+                merge_pull_request(
+                    s.repo.path(),
+                    bad,
+                    PrMergeMethod::Squash,
+                    false,
+                    None,
+                    fake.as_os_str(),
+                    LIMIT,
+                )
+                .is_err()
+            );
+            assert!(
+                run_pr_action(
+                    s.repo.path(),
+                    bad,
+                    PrLifecycleAction::Close,
+                    fake.as_os_str(),
+                    LIMIT,
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn truncate_diff_cuts_cleanly_at_file_boundary() {
+        let a = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+new\n";
+        let b = "diff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ b/b.rs\n@@ -1 +1 @@\n-x\n+y\n";
+        let combined = format!("{a}{b}");
+        let (cut, truncated) = truncate_diff_at_file_boundary(&combined, a.len() + 10);
+        assert!(truncated);
+        assert_eq!(std::str::from_utf8(cut).unwrap(), a);
     }
 }

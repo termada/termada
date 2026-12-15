@@ -1,7 +1,7 @@
 //! Renders the `Code` sub-tab inside PR Preview: a compact toolbar (`Collapse all`
-//! / `Viewed` count / `/` filter), an independently scrollable folder-grouped
-//! file tree, and a unified diff body with sticky file headers, clickable
-//! `Viewed` marks, syntax colours, word diffs, and a right-edge scrollbar.
+//! / file count / `/` filter), an independently scrollable folder-grouped
+//! file tree, and a unified diff body with sticky file headers, syntax colours,
+//! word diffs, and a right-edge scrollbar.
 
 use std::path::PathBuf;
 
@@ -175,28 +175,56 @@ fn sticky_file(code: &PrCodeState, body: Rect) -> Option<usize> {
     }
 }
 
-/// Right-hand interactive controls on a sticky PR Code file heading (`▲`/`▼`).
+/// Right-hand interactive controls on a sticky PR Code file heading (`▲`/`▼`),
+/// reusing the Diff panel's shared sticky control layout.
 fn heading_controls(line: Rect, sticky: bool) -> (Option<Rect>, Option<Rect>) {
-    let mut right = line.right().saturating_sub(u16::from(line.width >= 64));
-    if sticky && line.width >= 48 {
-        right = right.saturating_sub(2);
-        let n = Rect {
-            x: right,
-            y: line.y,
-            width: 2,
-            height: 1,
-        };
-        right = right.saturating_sub(2);
-        let p = Rect {
-            x: right,
-            y: line.y,
-            width: 2,
-            height: 1,
-        };
-        (Some(p), Some(n))
+    if sticky {
+        super::diff::sticky_controls(line)
     } else {
         (None, None)
     }
+}
+
+/// Computes the adjusted scroll offset so `target` stays visible inside `area`
+/// even when wrapped diff lines occupy multiple physical rows.
+pub fn scroll_to_fit(area: Rect, code: &PrCodeState, wrap: bool, target: usize) -> usize {
+    if target < code.scroll {
+        return target;
+    }
+    let Some(reply) = code
+        .reply
+        .as_ref()
+        .filter(|r| r.problem.is_none() && !r.view.files.is_empty())
+    else {
+        return code.scroll;
+    };
+    let l = compute_layout(area, code, true);
+    let height = usize::from(l.body.height.max(1));
+    if !wrap {
+        return if target >= code.scroll + height {
+            target + 1 - height
+        } else {
+            code.scroll
+        };
+    }
+    let num_w = super::number_width(reply).max(2);
+    let mut used = 0usize;
+    let mut scroll = target;
+    for idx in (code.scroll..=target).rev() {
+        let h = usize::from(code_row_height(
+            reply,
+            code.rows[idx],
+            l.body.width,
+            num_w,
+            true,
+        ));
+        if used + h > height && idx < target {
+            return idx + 1;
+        }
+        used += h;
+        scroll = idx;
+    }
+    scroll
 }
 
 /// Text area columns available to a PR Code diff line at `body_width`.
@@ -306,7 +334,7 @@ pub fn hit(area: Rect, code: &PrCodeState, wrap: bool, at: Position) -> CodeHit 
                     return CodeHit::FoldFile {
                         file,
                         was_sticky: false,
-                        screen_offset: usize::from(y - l.body.y),
+                        screen_offset: idx.saturating_sub(skip),
                     };
                 }
                 return CodeHit::BodyRow(idx);
@@ -391,6 +419,10 @@ fn draw_toolbar(buf: &mut Buffer, bar: Rect, l: &CodeLayout, code: &PrCodeState,
     let right_limit = l
         .btn_fold_all
         .map_or(bar.width, |r| r.x.saturating_sub(bar.x));
+    if code.reply.as_ref().is_some_and(|r| r.truncated) && x + 14 < right_limit {
+        x = put(buf, bar, x, " · ", dim());
+        x = put(buf, bar, x, "truncated", Style::new().fg(p.yellow));
+    }
     if (code.filtering || !code.filter.is_empty()) && x + 6 < right_limit {
         x = put(buf, bar, x, " · ", dim());
         let text = if code.filtering {

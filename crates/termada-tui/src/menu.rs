@@ -666,11 +666,18 @@ fn pr_action_items(view: &ClientView, pane: PaneId) -> Vec<MenuItem> {
     let conflicting = pr.mergeable.as_deref() == Some("CONFLICTING");
     let behind = pr.merge_state.as_deref() == Some("BEHIND");
     let has_agent = crate::draw::panel::pr::pane_has_agent(view, pane);
-    let tracked = view.model.session_in(pane).is_some_and(|s| {
-        s.prs
-            .iter()
-            .any(|known| crate::draw::panel::pr::same_pr_url(&known.url, &pr.url))
-    });
+    let is_branch_pr = view
+        .facts
+        .get(&pane)
+        .and_then(|facts| facts.pull_request.reply.as_ref())
+        .and_then(|r| r.pr.as_ref())
+        .is_some_and(|bpr| crate::draw::panel::pr::same_pr_url(&bpr.url, &pr.url));
+    let tracked = !is_branch_pr
+        && view.model.session_in(pane).is_some_and(|s| {
+            s.prs
+                .iter()
+                .any(|known| crate::draw::panel::pr::same_pr_url(&known.url, &pr.url))
+        });
     tidy([
         (open && pr.draft).then(|| leaf(view, "Ready for review", Action::PrLifecycle(A::Ready))),
         (open && !pr.draft).then(|| {

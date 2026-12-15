@@ -359,6 +359,12 @@ pub(super) fn answer(
             ok()
         }
         Method::PaneRemovePr(p) => {
+            if client.server_minor() < termada_proto::PR_PREVIEW_MINOR {
+                return Err(Fail::new(
+                    "unsupported_protocol",
+                    "that machine's Termada is too old for pane.remove_pr; update it",
+                ));
+            }
             let pane = find_pane(&client_model(client)?, &p.pane_id)?;
             let url = p.url.trim();
             if url.is_empty() {

@@ -102,7 +102,7 @@ pub enum StickyHit {
 }
 
 /// Interactive hitboxes placed on the right end of the sticky file heading.
-fn sticky_controls(line: Rect) -> (Option<Rect>, Option<Rect>) {
+pub(super) fn sticky_controls(line: Rect) -> (Option<Rect>, Option<Rect>) {
     let mut right = line.right().saturating_sub(u16::from(line.width >= 64));
     if line.width >= 48 {
         right = right.saturating_sub(2);

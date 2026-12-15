@@ -145,6 +145,9 @@ pub struct Review {
     /// to; a new window takes the last one's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share: Option<u16>,
+    /// Last merge strategy selected in PR Preview (`squash`, `merge`, `rebase`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_merge_method: Option<termada_proto::PrMergeMethod>,
     /// Each tab's open panel, by tab.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panels: Vec<SavedPanel>,
@@ -215,6 +218,7 @@ impl Review {
             hide_whitespace: view.review_hide_whitespace,
             all_open: view.review_all_open,
             share: view.panel_share,
+            pr_merge_method: view.last_pr_merge_method,
             panels,
         }
     }
@@ -642,6 +646,7 @@ impl Shown {
             view.review_wrap = !review.unwrap;
             view.review_hide_whitespace = review.hide_whitespace;
             view.review_all_open = review.all_open;
+            view.last_pr_merge_method = review.pr_merge_method;
         }
         view.panel_share = match &self.saved.review {
             Some(review) => review.share,

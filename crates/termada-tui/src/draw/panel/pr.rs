@@ -372,11 +372,35 @@ fn compute_layout(
     l
 }
 
+/// True when the inline confirmation drawer is actually visible in `area`
+/// (guarding destructive keys against hidden drawers in tiny panes).
+pub fn confirm_visible(view: &ClientView, area: Rect, panel: &Panel, pr_tab: &PrTab) -> bool {
+    let pr = current_reply(view, panel).and_then(|r| r.pr.as_ref());
+    compute_layout(view, area, panel, pr_tab, pr)
+        .header
+        .confirm_box
+        .is_some()
+}
+
 /// Returns the height in rows of the Code diff body inside `area`.
 pub fn code_page_height(view: &ClientView, area: Rect, panel: &Panel, pr_tab: &PrTab) -> usize {
     let pr = current_reply(view, panel).and_then(|r| r.pr.as_ref());
     let l = compute_layout(view, area, panel, pr_tab, pr);
     pr_code::body_height(l.content, &pr_tab.code)
+}
+
+/// Computes the wrap-aware scroll offset that keeps `target` visible in the PR
+/// Code body inside `area`.
+pub fn code_scroll_to_fit(
+    view: &ClientView,
+    area: Rect,
+    panel: &Panel,
+    pr_tab: &PrTab,
+    target: usize,
+) -> usize {
+    let pr = current_reply(view, panel).and_then(|r| r.pr.as_ref());
+    let l = compute_layout(view, area, panel, pr_tab, pr);
+    pr_code::scroll_to_fit(l.content, &pr_tab.code, view.review_wrap, target)
 }
 
 /// Returns the maximum vertical scroll offset of the PR Code file tree inside `area`.

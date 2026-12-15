@@ -3,10 +3,30 @@
 use super::*;
 
 impl App {
+    fn supports_pr_preview(&self, at: usize) -> bool {
+        self.machines
+            .get(at)
+            .and_then(|m| m.conn.as_ref())
+            .is_some_and(|c| c.server.minor >= termada_proto::PR_PREVIEW_MINOR)
+    }
+
     pub(super) fn run_effects(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
-                Effect::Command(command, after) => self.command(command, after),
+                Effect::Command(command, after) => {
+                    if let Command::SessionRemovePr { pane, .. } = &command
+                        && let Some(at) = crate::machines::of_pane(&self.machines, *pane)
+                        && !self.supports_pr_preview(at)
+                    {
+                        self.view.message = Some(
+                            "that machine's Termada is too old to remove tracked pull requests; \
+                             update it"
+                                .into(),
+                        );
+                        continue;
+                    }
+                    self.command(command, after);
+                }
                 Effect::Forward(input) => self.forward_or_paste(input),
                 Effect::Quit => self.quit = true,
                 Effect::Forget => {
@@ -32,6 +52,24 @@ impl App {
                 Effect::ReloadOnChange(on) => self.set_reload_on_change(on),
                 Effect::MouseCapture => self.apply_mouse_capture(),
                 Effect::Query(query, what) => {
+                    if let termada_proto::Query::PullRequestDiff { pane, ref url } = query
+                        && let Some(at) = crate::machines::of_pane(&self.machines, pane)
+                        && !self.supports_pr_preview(at)
+                    {
+                        let effects = control::on_query(
+                            &mut self.view,
+                            QueryFor::PullRequestDiff {
+                                pane,
+                                url: url.clone(),
+                            },
+                            Err(termada_proto::CommandError::Invalid {
+                                reason: "that machine's Termada is too old for PR diffs; update it"
+                                    .into(),
+                            }),
+                        );
+                        self.run_effects(effects);
+                        continue;
+                    }
                     let id = CommandId::new();
                     if what.newest_only() {
                         self.queries.retain(|_, asked| *asked != what);
@@ -86,6 +124,17 @@ impl App {
                     expected_head_oid,
                 } => {
                     if let Some(at) = crate::machines::of_pane(&self.machines, pane) {
+                        if !self.supports_pr_preview(at) {
+                            let effects = control::pr_merge_done(
+                                &mut self.view,
+                                pane,
+                                url,
+                                Err("that machine's Termada is too old for PR merge; update it"
+                                    .into()),
+                            );
+                            self.run_effects(effects);
+                            continue;
+                        }
                         self.run_job_on(
                             at,
                             Job::PrMerge {
@@ -95,12 +144,25 @@ impl App {
                                 auto,
                                 expected_head_oid,
                             },
-                            JobFor::PrMerge { pane, url },
+                            JobFor::PrAction { pane, url },
                         );
                     }
                 }
                 Effect::PrAction { pane, url, action } => {
                     if let Some(at) = crate::machines::of_pane(&self.machines, pane) {
+                        if !self.supports_pr_preview(at) {
+                            let effects = control::pr_merge_done(
+                                &mut self.view,
+                                pane,
+                                url,
+                                Err(
+                                    "that machine's Termada is too old for PR actions; update it"
+                                        .into(),
+                                ),
+                            );
+                            self.run_effects(effects);
+                            continue;
+                        }
                         self.run_job_on(
                             at,
                             Job::PrAction {
@@ -108,7 +170,7 @@ impl App {
                                 url: url.clone(),
                                 action,
                             },
-                            JobFor::PrMerge { pane, url },
+                            JobFor::PrAction { pane, url },
                         );
                     }
                 }
@@ -204,10 +266,10 @@ impl App {
             }
             JobFor::ToolUpdate => return self.agents_updated(at, result),
             JobFor::PluginListings => return self.plugins_found(result),
-            JobFor::PrMerge { pane, url } => {
+            JobFor::PrAction { pane, url } => {
                 let res = match result {
                     Ok(JobDone::Notice(msg)) => Ok(msg),
-                    Ok(_) => Ok("merged pull request".to_owned()),
+                    Ok(_) => Ok("completed pull request action".to_owned()),
                     Err(e) => Err(e),
                 };
                 let effects = control::pr_merge_done(&mut self.view, pane, url, res);

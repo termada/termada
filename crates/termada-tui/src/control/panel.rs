@@ -648,6 +648,10 @@ pub fn panel_event(view: &mut ClientView, event: &Event) -> Vec<Effect> {
             from_url,
             pr,
         } => super::pr::on_pr_event(view, *session, Some(from_url), pr),
+        Event::SessionPrRemoved { session, url } => {
+            super::pr::on_pr_removed(view, *session, url);
+            Vec::new()
+        }
         _ => Vec::new(),
     };
     let changed = match event {

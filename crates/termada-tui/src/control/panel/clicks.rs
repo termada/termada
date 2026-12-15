@@ -187,9 +187,9 @@ pub(in crate::control) fn panel_mouse(
                 }
                 if let Some(row) = panel_draw::body_row_at(panel, parts.body, at.y) {
                     panel.anchor = None;
-                    let screen_offset = usize::from(at.y.saturating_sub(parts.body.y));
+                    let row_offset = row.saturating_sub(panel.scroll);
                     if let Some(PanelRow::File(file)) = panel.rows.get(row).copied() {
-                        panel.toggle_fold_stable(file, false, screen_offset);
+                        panel.toggle_fold_stable(file, false, row_offset);
                     } else {
                         move_to(panel, row, page);
                     }
