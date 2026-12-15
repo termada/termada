@@ -29,8 +29,10 @@ pub use checkpoints::{
     Restorable, RestoreJob, checkpoints_of, last_end, prune_by_age, prune_for_size, restorable,
     restore_job, restored, turn_checkpoints,
 };
-pub use deliveries::{Parcel, deliveries, not_typed, typed, unconfirmed};
-use deliveries::{give_result, queued_comment, send_comments, send_message};
+pub use deliveries::{
+    Parcel, deliveries, interrupt_sessions, mid_turn_delivered, not_typed, typed, unconfirmed,
+};
+use deliveries::{ack_messages, give_result, queued_comment, send_comments, send_message};
 use layout::{
     clamp_index, close_tab_events, import_workspace, join_tab, move_pane, move_tab, new_tab,
     new_workspace, split_pane,
@@ -41,6 +43,7 @@ pub use panes::{
 use panes::{agent_split, agent_start, pane_restart, session_save, start_like};
 pub use reports::{
     Edits, close_outside, edits, heard, named, observe, owner, quiet, report, start_dirs,
+    steer_on_report,
 };
 pub use requests::{answer_failed, confirm, release, released_on_start};
 use requests::{answer_request, cancel_moot_requests};
@@ -150,6 +153,7 @@ fn decide_command(model: &Model, command: &Command, now_ms: i64) -> Result<Decis
         | Command::CommentDelete { .. }
         | Command::CommentSend { .. }
         | Command::MessageSend { .. }
+        | Command::MessagesAck { .. }
         | Command::MessageResult { .. }
         | Command::ScheduleSet { .. }
         | Command::ScheduleDelete { .. }

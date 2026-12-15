@@ -283,6 +283,58 @@ pub fn close_outside(model: &Model, now_ms: i64) -> Vec<Event> {
     out
 }
 
+/// Waiting `Auto` or `Steer` messages delivered mid-turn via a `TakeNotices`
+/// agent's hook context reply (e.g. `PostToolUse`, `PreToolUse`, or
+/// `UserPromptSubmit`), returning `(context_text, MessagesDelivered)`.
+pub fn steer_on_report(model: &Model, report: &PaneReport, now_ms: i64) -> Option<(String, Event)> {
+    let passes_notices = report
+        .source
+        .strip_prefix("termada:")
+        .is_some_and(|agent| termada_agents::can(agent, termada_proto::Ability::TakeNotices));
+    // Exclude PreToolUse (FilesEditing), whose hook reply can wait behind a git
+    // checkpoint and time out; deliver on fast PostToolUse / UserPromptSubmit hooks.
+    let eligible = matches!(
+        report.body,
+        ReportBody::Turn {
+            phase: TurnPhase::Start,
+            ..
+        } | ReportBody::FilesEdited { .. }
+            | ReportBody::RequestResolved { .. }
+            | ReportBody::Agent {
+                state: AgentState::Working,
+                ..
+            }
+    );
+    if !passes_notices || !eligible || report.unplaced.is_some() {
+        return None;
+    }
+    let s = model.session_in(report.pane)?;
+    if s.activity != AgentState::Working
+        && !matches!(
+            report.body,
+            ReportBody::Turn {
+                phase: TurnPhase::Start,
+                ..
+            }
+        )
+    {
+        return None;
+    }
+    let msgs = super::deliveries::hook_steer_messages(model, s.id);
+    if msgs.is_empty() {
+        return None;
+    }
+    let prompt = termada_proto::message_prompt(&msgs);
+    let ids = msgs.iter().map(|m| m.id).collect();
+    Some((
+        prompt,
+        Event::MessagesDelivered {
+            messages: ids,
+            at_ms: now_ms,
+        },
+    ))
+}
+
 /// The session's notice, delivered with a prompt that started a turn, when
 /// the reporter passes notices on.
 fn deliver_notice(model: &Model, report: &PaneReport, events: &[Event]) -> Option<Event> {

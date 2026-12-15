@@ -154,6 +154,7 @@ pub(crate) fn send(client: &mut Client, to: PaneId, text: String) -> anyhow::Res
         from: None,
         far: None,
         text,
+        mode: termada_proto::MessageMode::Auto,
         result_schema: None,
     })?;
     Ok(())
@@ -184,7 +185,15 @@ pub(crate) fn submit(
     let text = format!("My result: {}", m.result.as_deref().unwrap_or("null"));
     match (&m.from, &m.from_far) {
         (Some(asker), _) => {
-            super::message(client, asker.pane, Some(pane), None, text, None)?;
+            super::message(
+                client,
+                asker.pane,
+                Some(pane),
+                None,
+                text,
+                termada_proto::MessageMode::Auto,
+                None,
+            )?;
             Ok(format!(
                 "Your result matches its schema and went to {}.",
                 asker.name
@@ -199,7 +208,15 @@ pub(crate) fn submit(
             let mut far = Client::to_machine(paths, &asker.machine)?;
             let far_model = far.model()?;
             let to = resolve(&far_model, &asker.name)?;
-            super::message(&mut far, to, None, Some(me), text, None)?;
+            super::message(
+                &mut far,
+                to,
+                None,
+                Some(me),
+                text,
+                termada_proto::MessageMode::Auto,
+                None,
+            )?;
             Ok(format!(
                 "Your result matches its schema and went to {} on {}.",
                 asker.name, asker.machine

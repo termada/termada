@@ -24,7 +24,7 @@ use crate::search::TextMatch;
 /// Protocol major version. A different major is refused.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// Protocol minor version. Adding a field or message raises it.
-pub const PROTOCOL_MINOR: u16 = 38;
+pub const PROTOCOL_MINOR: u16 = 39;
 
 /// What kind of program is connecting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -589,6 +589,10 @@ pub const UNLEAD_MINOR: u16 = 36;
 /// The first protocol minor whose daemon returns PR preview metadata,
 /// handles `Job::PrMerge`, and answers `Query::PullRequestDiff`.
 pub const PR_PREVIEW_MINOR: u16 = 38;
+
+/// The first protocol minor whose daemon takes `MessageMode` steering on
+/// `Command::MessageSend` and `Command::MessagesAck`.
+pub const STEER_MINOR: u16 = 39;
 
 /// From a client to the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

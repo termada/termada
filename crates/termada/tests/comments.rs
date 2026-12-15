@@ -239,6 +239,7 @@ fn a_message_waits_for_the_comments_enter() {
         from: None,
         far: None,
         text: "Then this.".into(),
+        mode: termada_proto::MessageMode::Auto,
         result_schema: None,
     });
     assert!(reply.is_ok(), "{reply:?}");

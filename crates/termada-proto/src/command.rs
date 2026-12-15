@@ -267,8 +267,7 @@ pub enum Command {
     /// Send a session's queued comments to its agent as one prompt, once
     /// it is idle.
     CommentSend { session: SessionId },
-    /// Queue a message for the agent in a pane, typed as a prompt once it
-    /// is free.
+    /// Queue or steer a message for the agent in a pane.
     MessageSend {
         /// The receiver's pane.
         to: PaneId,
@@ -279,10 +278,22 @@ pub enum Command {
         far: Option<crate::FarSender>,
         /// What it says.
         text: String,
+        /// How to deliver when the receiver is working (`auto` by default).
+        #[serde(default, skip_serializing_if = "crate::MessageMode::is_auto")]
+        mode: crate::MessageMode,
         /// The JSON Schema, as JSON, of a result the receiver gives with
         /// `MessageResult`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         result_schema: Option<String>,
+    },
+    /// Marks waiting messages addressed to `pane`'s agent as delivered once
+    /// consumed directly (for example via `read_messages` or `wait_for_agent`),
+    /// preventing duplicate PTY delivery.
+    MessagesAck {
+        /// The receiving agent's pane.
+        pane: PaneId,
+        /// Message IDs to mark delivered.
+        messages: Vec<MessageId>,
     },
     /// The result, as JSON, the agent in `pane` gives for the newest message
     /// that asked it for one; refused unless it matches that schema.

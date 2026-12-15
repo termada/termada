@@ -285,16 +285,16 @@ pub fn run(cmd: ReportCmd) {
                 return;
             };
             unplaced = unplaced_target(&agent, &payload, plan.parent);
-            let notices =
-                termada_agents::can(&agent, Ability::TakeNotices).then(|| payload.clone());
+            let notices = (!plan.from_subagent
+                && termada_agents::can(&agent, Ability::TakeNotices))
+            .then(|| payload.clone());
+            let source = if plan.from_subagent {
+                format!("termada:{agent}:subagent")
+            } else {
+                format!("termada:{agent}")
+            };
             let held = plan.held.map(|body| (body, payload));
-            (
-                format!("termada:{agent}"),
-                clock(),
-                plan.reports,
-                held,
-                notices,
-            )
+            (source, clock(), plan.reports, held, notices)
         }
         other => {
             let Some((from, body)) = body(other) else {
@@ -347,8 +347,9 @@ pub fn run(cmd: ReportCmd) {
             Some(_) => {}
         }
     }
-    // Context is given only for a prompt, which holds no request.
-    if let (false, Some(payload)) = (context.is_empty(), &notice_payload)
+    // Context is emitted only when no held request reply will be printed on stdout.
+    if held.is_none()
+        && let (false, Some(payload)) = (context.is_empty(), &notice_payload)
         && let Some(reply) = termada_agents::hooks::context_reply(payload, &context.join("\n\n"))
     {
         println!("{reply}");

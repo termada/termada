@@ -179,6 +179,7 @@ pub fn spawn(
         last_report: HashMap::new(),
         waiters: HashMap::new(),
         delivering: HashSet::new(),
+        interrupted: HashSet::new(),
         git_writes: Arc::new(tokio::sync::Mutex::new(())),
         archiving: HashSet::new(),
         uploading: HashSet::new(),
@@ -207,6 +208,10 @@ struct Core {
     waiters: HashMap<RequestId, oneshot::Sender<Option<Answer>>>,
     /// Sessions whose comments are being pasted now.
     delivering: HashSet<SessionId>,
+    /// `Interrupt` messages that have already sent `Esc` to their pane;
+    /// cleared once those messages deliver or fail so newer interrupts can
+    /// always send `Esc` again.
+    interrupted: HashSet<termada_proto::MessageId>,
     /// Held while git writes a repository's index for the user.
     git_writes: Arc<tokio::sync::Mutex<()>>,
     /// Sessions whose bundles are being written now.
@@ -520,6 +525,7 @@ impl Core {
         };
         let (known_tx, known) = std::sync::mpsc::channel();
         let (edits_tx, edits) = std::sync::mpsc::channel();
+        let (steer_tx, steer_rx) = std::sync::mpsc::channel();
         let written = self
             .store
             .record_with(move |model, now| {
@@ -531,23 +537,44 @@ impl Core {
                 // Any report is a sign of life: it ends a quiet mark.
                 let mut events = crate::domain::heard(model, report.pane);
                 events.extend(crate::domain::report(model, &report, now));
+                if let Some((text, delivered)) = crate::domain::steer_on_report(model, &report, now)
+                {
+                    let _ = steer_tx.send(text);
+                    events.push(delivered);
+                }
                 let _ = edits_tx.send(crate::domain::edits(model, &report));
                 events
             })
             .await;
+        let steer_text = steer_rx.try_recv().ok();
         let answer = match (&written, known.try_recv()) {
             (Err(_), _) => ReportAck::Failed,
             (Ok(_), Ok(false)) => ReportAck::UnknownPane,
-            (Ok(written), _) => written
-                .iter()
-                .find_map(|env| match &env.event {
+            (Ok(written), _) => {
+                let opened = written.iter().find_map(|env| match &env.event {
                     Event::RequestOpened { request } => Some(ReportAck::Opened(request.id)),
-                    Event::SessionNoticeDelivered { text, .. } => {
-                        Some(ReportAck::Context(text.clone()))
-                    }
                     _ => None,
-                })
-                .unwrap_or(ReportAck::Recorded),
+                });
+                if let Some(opened) = opened {
+                    opened
+                } else {
+                    let mut parts: Vec<String> = written
+                        .iter()
+                        .filter_map(|env| match &env.event {
+                            Event::SessionNoticeDelivered { text, .. } => Some(text.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    if let Some(text) = steer_text {
+                        parts.push(text);
+                    }
+                    if parts.is_empty() {
+                        ReportAck::Recorded
+                    } else {
+                        ReportAck::Context(parts.join("\n\n"))
+                    }
+                }
+            }
         };
         // A report that was not applied must not make a resend stale,
         // nor leave an entry for a pane that does not exist.
@@ -631,6 +658,12 @@ impl Core {
                             .then(|| resolution.answer.clone())
                             .flatten();
                         let _ = waiter.send(answer);
+                    }
+                }
+                Event::MessagesDelivered { messages, .. }
+                | Event::MessagesFailed { messages, .. } => {
+                    for id in messages {
+                        self.interrupted.remove(id);
                     }
                 }
                 Event::PaneClosed { pane } => {

@@ -120,7 +120,13 @@ pub(super) fn message(client: &mut Client, p: termada_api::schema::AgentMessageP
     let model = client_model(client)?;
     let to = find_agent(&model, &p.target)?;
     let from = p.from_pane_id.map(|p| find_pane(&model, &p)).transpose()?;
-    let outcome = agent::message(client, to, from, None, p.text, None)
+    let mode = match p.mode.unwrap_or_default() {
+        termada_api::schema::AgentMessageMode::Auto => termada_proto::MessageMode::Auto,
+        termada_api::schema::AgentMessageMode::Steer => termada_proto::MessageMode::Steer,
+        termada_api::schema::AgentMessageMode::Queue => termada_proto::MessageMode::Queue,
+        termada_api::schema::AgentMessageMode::Interrupt => termada_proto::MessageMode::Interrupt,
+    };
+    let outcome = agent::message(client, to, from, None, p.text, mode, None)
         .map_err(|e| Fail::new("agent_message_failed", e))?;
     done(ResponseResult::AgentMessaged { outcome })
 }

@@ -9,12 +9,26 @@ impl Core {
     /// Enter, so the agent's report of the prompt always finds it typed.
     /// Nothing is retyped.
     pub(super) async fn deliver(&mut self) {
+        let busy = self.delivering.clone();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (interrupt_tx, interrupt_rx) = std::sync::mpsc::channel();
         let written = self
             .store
             .record_with(move |model, now| {
-                let (ready, events) = crate::domain::deliveries(model, now);
-                let _ = ready_tx.send(ready);
+                let (all_ready, mut events) = crate::domain::deliveries(model, now);
+                let mut claimed = HashSet::new();
+                let mut to_send = Vec::new();
+                for delivery in all_ready {
+                    if busy.contains(&delivery.session) || !claimed.insert(delivery.session) {
+                        continue;
+                    }
+                    // Claim the parcel durably BEFORE pasting so concurrent hook
+                    // reports or inbox reads cannot double-deliver it in flight.
+                    events.extend(crate::domain::typed(model, &delivery.parcel, now));
+                    to_send.push(delivery);
+                }
+                let _ = ready_tx.send(to_send);
+                let _ = interrupt_tx.send(crate::domain::interrupt_sessions(model));
                 events
             })
             .await;
@@ -25,6 +39,15 @@ impl Core {
                 return;
             }
         }
+        let mut interrupted_panes = HashSet::new();
+        for (msg_id, pane) in interrupt_rx.try_recv().unwrap_or_default() {
+            if self.interrupted.insert(msg_id)
+                && interrupted_panes.insert(pane)
+                && let Some(handle) = self.runtime.panes.get(pane)
+            {
+                handle.send(PaneCmd::Interrupt);
+            }
+        }
         for delivery in ready_rx.try_recv().unwrap_or_default() {
             if !self.delivering.insert(delivery.session) {
                 continue;
@@ -32,7 +55,8 @@ impl Core {
             let handle = self.runtime.panes.get(delivery.pane);
             let facts = self.facts_tx.clone();
             tokio::spawn(async move {
-                let (session, parcel) = (delivery.session, delivery.parcel);
+                let (session, parcel, mid_turn) =
+                    (delivery.session, delivery.parcel, delivery.mid_turn);
                 let pasted = match &handle {
                     Some(handle) => paste(handle, delivery.prompt).await,
                     None => Err("the pane is not running".to_owned()),
@@ -46,14 +70,15 @@ impl Core {
                     });
                     return;
                 };
-                let _ = facts.send(Fact::ParcelTyped {
-                    parcel: parcel.clone(),
-                });
                 tokio::time::sleep(ENTER_DELAY).await;
                 handle.send(PaneCmd::Keys(vec![KeyInput::press(KeyCode::Enter)]));
                 let _ = facts.send(Fact::ParcelEntered { session });
-                tokio::time::sleep(CONFIRM_WAIT).await;
-                let _ = facts.send(Fact::ParcelUnconfirmed { parcel });
+                if mid_turn {
+                    let _ = facts.send(Fact::ParcelMidTurnDelivered { parcel });
+                } else {
+                    tokio::time::sleep(CONFIRM_WAIT).await;
+                    let _ = facts.send(Fact::ParcelUnconfirmed { parcel });
+                }
             });
         }
     }

@@ -57,8 +57,8 @@ Termada runs coding agents side by side in keeper-backed terminals across this m
 
 Workers:
 - start_agent opens a worker with a task; set worktree: true for file-editing tasks so agents never race on one checkout, pass result_schema when you want checked JSON via submit_result, or pass detached: true to start a standalone thread for the user without parent turn notifications.
-- wait_for_agent blocks until one worker (or any worker when agent is omitted) finishes a turn or raises a request.
-- read_agent inspects a worker's status and diff (diff: true); send_message sends follow-up work once free; answer_request unblocks its prompts; detach_agent unparents a running worker without stopping it; stop_agent interrupts/closes it and removes clean worktrees.
+- wait_for_agent blocks until one worker (or any worker when agent is omitted) finishes a turn, raises a request, or an incoming message arrives for you (preventing A↔B deadlocks).
+- read_agent inspects a worker's status and diff (diff: true); send_message supports mode: auto (default: mid-turn steer when working), steer, queue (non-blocking), or interrupt (Esc + redirect); read_messages reads your unread inbox mid-turn; answer_request unblocks prompts; detach_agent unparents a running worker without stopping it; stop_agent interrupts/closes it and removes clean worktrees.
 
 Commands, PRs & Sessions:
 - run_command starts long-running servers/watchers in a background tab by default (auto-closes on exit; prefer your own shell tool for quick one-offs, and close_pane to stop servers).
@@ -199,6 +199,8 @@ struct WaitArgs {
 struct SendArgs {
     agent: String,
     message: String,
+    #[serde(default)]
+    mode: termada_proto::MessageMode,
     #[serde(default)]
     result_schema: Option<Value>,
 }
@@ -554,18 +556,36 @@ fn call_tool(
             let pane = agent::resolve(&model, &args.agent)?;
             let schema = args.result_schema.map(|s| s.to_string());
             match (&machine, me) {
-                (None, _) => agent::message(&mut client, pane, mine, None, args.message, schema),
-                (Some(m), Some(me)) => {
-                    agent::message(&mut client, pane, None, Some(me), args.message, schema).map(
-                        |said| {
-                            format!(
-                                "{said} It is on {m}; its reply comes back to you as a message."
-                            )
-                        },
-                    )
-                }
+                (None, _) => agent::message(
+                    &mut client,
+                    pane,
+                    mine,
+                    None,
+                    args.message,
+                    args.mode,
+                    schema,
+                ),
+                (Some(m), Some(me)) => agent::message(
+                    &mut client,
+                    pane,
+                    None,
+                    Some(me),
+                    args.message,
+                    args.mode,
+                    schema,
+                )
+                .map(|said| {
+                    format!("{said} It is on {m}; its reply comes back to you as a message.")
+                }),
                 // Without a pane of its own the caller has no name to reply to.
                 (Some(m), None) => {
+                    if args.mode != termada_proto::MessageMode::Auto {
+                        return Err(anyhow!(
+                            "delivery mode {} requires calling from a Termada pane when messaging \
+                             an agent on another machine",
+                            args.mode.word()
+                        ));
+                    }
                     agent::prompt(&mut client, &model, pane, args.message, None)?;
                     Ok(format!(
                         "Typed into {} on {m}. It cannot message you back; use wait_for_agent \
@@ -574,6 +594,13 @@ fn call_tool(
                     ))
                 }
             }
+        }
+        "read_messages" => {
+            let pane =
+                here.ok_or_else(|| anyhow!("only an agent in a Termada pane has an inbox"))?;
+            let mut local = connect(sock)?;
+            let unread = agent::read_inbox(&mut local, pane)?;
+            Ok(agent::format_inbox(&unread))
         }
         "start_agent" => {
             let args: StartArgs = serde_json::from_value(args())?;
@@ -679,16 +706,26 @@ fn call_tool(
                         .map(|_| "It has its prompt.".to_owned())
                 } else {
                     match (&machine, mine, me) {
-                        (None, Some(_), _) => {
-                            agent::message(&mut client, pane, mine, None, task, schema).map(
-                                |said| format!("{said} Its reply comes back to you as a message."),
-                            )
-                        }
-                        (Some(_), _, Some(me)) => {
-                            agent::message(&mut client, pane, None, Some(me), task, schema).map(
-                                |said| format!("{said} Its reply comes back to you as a message."),
-                            )
-                        }
+                        (None, Some(_), _) => agent::message(
+                            &mut client,
+                            pane,
+                            mine,
+                            None,
+                            task,
+                            termada_proto::MessageMode::Auto,
+                            schema,
+                        )
+                        .map(|said| format!("{said} Its reply comes back to you as a message.")),
+                        (Some(_), _, Some(me)) => agent::message(
+                            &mut client,
+                            pane,
+                            None,
+                            Some(me),
+                            task,
+                            termada_proto::MessageMode::Auto,
+                            schema,
+                        )
+                        .map(|said| format!("{said} Its reply comes back to you as a message.")),
                         _ => agent::prompt(&mut client, &model, pane, task, None)
                             .map(|_| "It has its task.".to_owned()),
                     }
@@ -852,7 +889,7 @@ fn call_tool(
                 return leading::wait_any(
                     &paths,
                     sock,
-                    mine,
+                    here,
                     me.as_ref(),
                     &until,
                     seconds,
@@ -861,12 +898,25 @@ fn call_tool(
             };
             let pane = agent::resolve(&model, &target)?;
             let ms = seconds * 1_000;
-            agent::wait_for(&mut client, pane, &until, Some(ms), Some(ms))?;
-            let model = client.model()?;
-            if let Some(s) = model.session_in(pane) {
-                kept.heard.insert(pane, s.last_change_ms);
+            let mut remote_inbox_conn = match (&machine, here) {
+                (Some(_), Some(_)) => Some(connect(sock)?),
+                _ => None,
+            };
+            let inbox = match (here, remote_inbox_conn.as_mut()) {
+                (Some(my_pane), Some(c)) => Some(agent::Inbox::Separate(c, my_pane)),
+                (Some(my_pane), None) => Some(agent::Inbox::Local(my_pane)),
+                (None, _) => None,
+            };
+            match agent::wait_for_or_inbox(&mut client, pane, &until, Some(ms), inbox)? {
+                agent::WaitResult::Messages(unread) => Ok(agent::format_inbox(&unread)),
+                agent::WaitResult::Agent => {
+                    let model = client.model()?;
+                    if let Some(s) = model.session_in(pane) {
+                        kept.heard.insert(pane, s.last_change_ms);
+                    }
+                    Ok(read(&model, pane, caller, None))
+                }
             }
-            Ok(read(&model, pane, caller, None))
         }
         "submit_result" => {
             let args: SubmitArgs = serde_json::from_value(args())?;

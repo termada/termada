@@ -68,6 +68,43 @@ impl MessageStatus {
     }
 }
 
+/// How a message should be delivered when the target agent is actively working.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageMode {
+    /// Deliver immediately when idle; when the target is working, deliver
+    /// cleanly mid-turn via inbox (`read_messages` / `wait_for_agent`) or
+    /// hook context without touching live PTY stdin, falling back to idle
+    /// delivery when the turn finishes.
+    #[default]
+    Auto,
+    /// Inject immediately into an active turn (via hook notice or live PTY
+    /// steer), or deliver now if idle.
+    Steer,
+    /// Queue for the next idle turn boundary without interrupting or steering.
+    Queue,
+    /// Interrupt an active turn (`Esc`) and deliver immediately once idle.
+    Interrupt,
+}
+
+impl MessageMode {
+    /// The mode in words: `auto`, `steer`, `queue`, `interrupt`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Steer => "steer",
+            Self::Queue => "queue",
+            Self::Interrupt => "interrupt",
+        }
+    }
+
+    /// True when this is the default `Auto` mode (omitted on the wire for
+    /// backwards compatibility with older daemons).
+    pub fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+}
+
 /// A message for an agent's session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentMessage {
@@ -89,6 +126,9 @@ pub struct AgentMessage {
     pub conversation: Option<String>,
     /// What it says.
     pub text: String,
+    /// Delivery mode when the receiver is working.
+    #[serde(default, skip_serializing_if = "MessageMode::is_auto")]
+    pub mode: MessageMode,
     /// The JSON Schema, as JSON, of the result the sender asks for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_schema: Option<String>,
