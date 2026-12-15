@@ -84,11 +84,12 @@ A view of the agents list, as `agent.view.set` gives it.
 
 ### `agent.message`
 
-`agent.message`: a message typed into an agent as a prompt once it is free, saying who sent it.
+`agent.message`: send a message to an agent, delivering immediately, steering mid-turn, queueing, or interrupting according to `mode`.
 
 - `target` (string, required): The agent's name, pane, or session.
 - `text` (string, required)
 - `from_pane_id` (string or null, optional): The sender's pane, when the sender is an agent.
+- `mode` (`auto` | `steer` | `queue` | `interrupt` or null, optional): How to deliver when the target is working (`auto`, `steer`, `queue`, or `interrupt`).
 
 ## briefing
 

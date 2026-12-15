@@ -344,11 +344,14 @@ pub(super) fn tools() -> Value {
                 "idempotentHint": false,
                 "openWorldHint": false
             },
-            "description": "Send another agent a message. It is typed into that agent as a \
-                prompt as soon as it is free, never in the middle of its turn or while it asks \
-                its user something, and starts by saying it came from you and how to reply. \
-                Its reply comes back to you the same way, as a new message. Says whether it \
-                was delivered or what it waits for.",
+            "description": "Send another agent a message. Supports delivery modes for busy \
+                agents: auto (default: delivers now if idle; when working, delivers cleanly via \
+                the target's inbox, wait_for_agent wakeup, or hook context without touching live \
+                terminal input, falling back to idle delivery on turn end), steer (injects \
+                immediately mid-turn into the target's terminal while working), queue (queues for \
+                the next turn boundary and returns immediately without blocking), and interrupt \
+                (sends Escape to stop the active turn and delivers immediately once idle). Starts \
+                by saying it came from you and how to reply.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -360,6 +363,13 @@ pub(super) fn tools() -> Value {
                         "type": "string",
                         "description": "What to tell it."
                     },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["auto", "steer", "queue", "interrupt"],
+                        "description": "How to deliver when the target is working: auto \
+                            (default), steer (mid-turn guidance), queue (next turn, non-blocking), \
+                            or interrupt (stop current turn and redirect)."
+                    },
                     "result_schema": {
                         "type": "object",
                         "description": "Ask it for a result as JSON that matches this JSON \
@@ -368,6 +378,23 @@ pub(super) fn tools() -> Value {
                     }
                 },
                 "required": ["agent", "message"]
+            }
+        },
+        {
+            "name": "read_messages",
+            "annotations": {
+                "title": "Read unread messages",
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
+            "description": "Read and acknowledge any unread messages waiting for you from \
+                other agents or Termada, without ending your current turn. Non-blocking; \
+                prevents duplicate terminal delivery.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
             }
         },
         {
@@ -533,9 +560,9 @@ pub(super) fn tools() -> Value {
                 "openWorldHint": false
             },
             "description": "Wait until another agent is idle, done or asking its user \
-                something, then show where it is, as read_agent does: what it said last and \
-                its recent turns. until waits for other states instead. Without agent, wait for \
-                whichever of your workers, the agents you started, is next to get there, on \
+                something — or until an incoming message arrives for you (preventing A↔B \
+                deadlocks) — then show what happened. until waits for other states instead. \
+                Without agent, wait for whichever of your workers is next to get there, on \
                 any machine, skipping news you already had.",
             "inputSchema": {
                 "type": "object",

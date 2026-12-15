@@ -324,8 +324,16 @@ when you ask it to.
   end of its screen (40 lines unless asked for more, up to 200). When it
   asks its user something, it shows each question's ID and options. With
   `diff`, it adds what the agent's newest turn changed, up to 400 lines.
-- `send_message` sends it a message. With `result_schema`, a JSON Schema,
+- `send_message` sends it a message. `mode` controls delivery when the target
+  is working: `auto` (default) delivers now if idle, or cleanly mid-turn via
+  the target's inbox (`read_messages` / `wait_for_agent`) or hook context
+  without touching live terminal input (falling back to idle delivery when the
+  turn ends); `steer` injects immediately mid-turn into the target's terminal;
+  `queue` enqueues non-blockingly for when the turn ends; `interrupt` sends
+  Escape first and delivers once stopped. With `result_schema`, a JSON Schema,
   it asks for a result in that shape (see [Results](#results)).
+- `read_messages` reads and acknowledges any unread messages in your own inbox
+  mid-turn without waiting for your current turn to end.
 - `start_agent` starts another agent (`claude`, `codex`, or any other kind
   Termada knows) in a new pane beside the caller, without taking your
   focus, and waits until it is ready; with `prompt`, it sends the agent its
@@ -357,7 +365,9 @@ when you ask it to.
   something (or the states in `until`), up to `timeout_seconds` (600 by
   default), then shows where it is, as `read_agent` does. Without `agent`,
   it waits for whichever of the caller's workers gets there next, on any
-  machine, skipping what the caller already heard of.
+  machine, skipping what the caller already heard of. If a peer messages you
+  while you are waiting, `wait_for_agent` wakes up immediately and returns
+  the incoming message so two agents cannot deadlock waiting on each other.
 - `detach_agent` detaches a worker from its lead without interrupting or
   closing it, so it keeps running as a standalone thread and stops notifying
   its lead when turns end or it asks something. Callable by the worker's lead
@@ -460,6 +470,8 @@ termada agent find auth migration          # agents that hold every word
 termada agent sessions '"rate limit"' retry  # sessions, live or ended, that hold them
 termada agent session <id> --turn 12       # read a session's turns
 termada agent message <name-or-pane> 'Is the migration done?'
+termada agent message <name-or-pane> --mode queue 'Run tests next'
+termada agent messages                     # read and acknowledge your unread inbox
 termada agent read <name-or-pane>          # its screen
 termada agent message <name-or-pane> 'Count the open issues' \
   --result-schema '{"type":"object","required":["count"]}'

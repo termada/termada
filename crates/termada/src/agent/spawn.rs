@@ -89,7 +89,15 @@ pub(super) fn spawn(
     if let Some(parent) = parent {
         super::leads::set(client, pane, Lead::Pane(parent))?;
     }
-    message(client, pane, None, None, text, None)
-        .map_err(|e| anyhow!("the worker started in pane {pane}, without its prompt: {e}"))?;
+    message(
+        client,
+        pane,
+        None,
+        None,
+        text,
+        termada_proto::MessageMode::Auto,
+        None,
+    )
+    .map_err(|e| anyhow!("the worker started in pane {pane}, without its prompt: {e}"))?;
     Ok(row)
 }

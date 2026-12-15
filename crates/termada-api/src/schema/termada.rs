@@ -178,13 +178,33 @@ pub struct BriefingGetParams {
     pub since_ms: Option<i64>,
 }
 
-/// `agent.message`: a message typed into an agent as a prompt once it is
-/// free, saying who sent it.
+/// Delivery mode for `agent.message` when the target agent is actively working.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentMessageMode {
+    /// Deliver immediately when idle, steer mid-turn when working, or queue if blocked.
+    #[default]
+    Auto,
+    /// Inject immediately into an active turn (via hook context or live PTY steer).
+    Steer,
+    /// Queue for the next idle turn boundary without interrupting or blocking.
+    Queue,
+    /// Interrupt an active turn (`Esc`) and deliver immediately once idle.
+    Interrupt,
+}
+
+/// `agent.message`: send a message to an agent, delivering immediately,
+/// steering mid-turn, queueing, or interrupting according to `mode`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentMessageParams {
     /// The agent's name, pane, or session.
     pub target: String,
     pub text: String,
+    /// How to deliver when the target is working (`auto`, `steer`, `queue`, or `interrupt`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<AgentMessageMode>,
     /// The sender's pane, when the sender is an agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_pane_id: Option<String>,

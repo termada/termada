@@ -6,7 +6,8 @@ use std::collections::HashSet;
 use crate::store::Decision;
 use termada_proto::{
     AgentMessage, AgentState, CommandError, Comment, CommentId, CommentStatus, Event, FarSender,
-    MessageId, MessageStatus, Model, PaneId, PaneStatus, ReplyBody, Sender, SessionId, StateSource,
+    MessageId, MessageMode, MessageStatus, Model, PaneId, PaneStatus, ReplyBody, Sender, SessionId,
+    StateSource,
 };
 
 use super::{decision, done, find_session, invalid, non_empty};
@@ -41,13 +42,15 @@ pub(super) fn send_comments(
 }
 
 /// Queues `text` for the agent in pane `to`, from the agent in pane
-/// `from` when there is one, to be typed once it is free.
+/// `from` when there is one, delivered according to `mode`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn send_message(
     model: &Model,
     to: PaneId,
     from: Option<PaneId>,
     far: Option<&FarSender>,
     text: &str,
+    mode: MessageMode,
     result_schema: Option<&str>,
     now_ms: i64,
 ) -> Result<Decision, CommandError> {
@@ -97,6 +100,7 @@ pub(super) fn send_message(
         to_name: pane.label.clone().unwrap_or_else(|| to.to_string()),
         conversation: receiver.agent_session_id.clone(),
         text,
+        mode,
         result_schema,
         result: None,
         status: MessageStatus::Waiting,
@@ -110,6 +114,37 @@ pub(super) fn send_message(
         },
         vec![Event::MessageQueued { message }],
     ))
+}
+
+/// Marks waiting messages addressed to `pane`'s session as delivered once
+/// consumed directly (via `read_messages` or `wait_for_agent`), preventing
+/// duplicate PTY delivery.
+pub(super) fn ack_messages(
+    model: &Model,
+    pane: PaneId,
+    ids: &[MessageId],
+    now_ms: i64,
+) -> Result<Decision, CommandError> {
+    let session = model
+        .session_in(pane)
+        .ok_or_else(|| CommandError::not_found("pane", pane))?;
+    let delivered: Vec<MessageId> = ids
+        .iter()
+        .copied()
+        .filter(|id| {
+            model.messages.get(id).is_some_and(|m| {
+                m.to == session.id
+                    && matches!(m.status, MessageStatus::Waiting | MessageStatus::Typed)
+            })
+        })
+        .collect();
+    if delivered.is_empty() {
+        return Ok(done(Vec::new()));
+    }
+    Ok(done(vec![Event::MessagesDelivered {
+        messages: delivered,
+        at_ms: now_ms,
+    }]))
 }
 
 /// The longest result an agent may give, as JSON.
@@ -213,6 +248,9 @@ pub struct Delivery {
     pub parcel: Parcel,
     /// The prompt that types it.
     pub prompt: String,
+    /// True when injected mid-turn into a `Working` agent (confirmed as soon
+    /// as Enter is sent, without waiting for a fresh `TurnStarted`).
+    pub mid_turn: bool,
 }
 
 /// Each session's parcels waiting to be typed, with their prompt and the
@@ -294,10 +332,108 @@ pub fn deliveries(model: &Model, now_ms: i64) -> (Vec<Delivery>, Vec<Event>) {
                 pane: pane.id,
                 parcel,
                 prompt,
+                mid_turn: false,
             });
+        } else if s.activity == AgentState::Working
+            && s.pending.is_none()
+            && let Parcel::Messages(all_ids) = parcel
+        {
+            // Only explicit `Steer` pastes into a working agent's live PTY.
+            // `Auto` delivers safely mid-turn via inbox/wait/hook context and
+            // falls back to idle delivery on turn end without touching live stdin.
+            let steerable: Vec<&AgentMessage> = all_ids
+                .iter()
+                .filter_map(|id| model.messages.get(id))
+                .filter(|m| m.status == MessageStatus::Waiting && m.mode == MessageMode::Steer)
+                .collect();
+            if !steerable.is_empty() {
+                ready.push(Delivery {
+                    session,
+                    pane: pane.id,
+                    parcel: Parcel::Messages(steerable.iter().map(|m| m.id).collect()),
+                    prompt: termada_proto::message_prompt(&steerable),
+                    mid_turn: true,
+                });
+            }
         }
     }
     (ready, events)
+}
+
+/// Working sessions with a valid `Waiting` message in [`MessageMode::Interrupt`]
+/// that need `PaneCmd::Interrupt` (`Esc`) so delivery proceeds once idle.
+pub fn interrupt_sessions(model: &Model) -> Vec<(MessageId, PaneId)> {
+    let mut out = Vec::new();
+    for m in model.messages.values() {
+        if m.status != MessageStatus::Waiting || m.mode != MessageMode::Interrupt {
+            continue;
+        }
+        let Some(s) = model.sessions.get(&m.to) else {
+            continue;
+        };
+        if s.activity != AgentState::Working || s.pending.is_some() {
+            continue;
+        }
+        let Some(pane) = model.panes.get(&s.pane) else {
+            continue;
+        };
+        if !matches!(pane.status, PaneStatus::Running { .. }) || pane.session != s.id {
+            continue;
+        }
+        if m.conversation
+            .as_ref()
+            .is_some_and(|c| Some(c) != s.agent_session_id.as_ref())
+        {
+            continue;
+        }
+        out.push((m.id, pane.id));
+    }
+    out.sort();
+    out
+}
+
+/// Waiting `Auto` or `Steer` messages for `session` that can be injected
+/// mid-turn via a `TakeNotices` agent's hook context reply.
+pub(super) fn hook_steer_messages(model: &Model, session: SessionId) -> Vec<&AgentMessage> {
+    let Some(s) = model.sessions.get(&session) else {
+        return Vec::new();
+    };
+    let mut msgs: Vec<&AgentMessage> = model
+        .messages_to(session)
+        .into_iter()
+        .filter(|m| {
+            m.status == MessageStatus::Waiting
+                && matches!(m.mode, MessageMode::Auto | MessageMode::Steer)
+                && m.conversation
+                    .as_ref()
+                    .is_none_or(|c| Some(c) == s.agent_session_id.as_ref())
+        })
+        .collect();
+    msgs.sort_by_key(|m| (m.created_ms, m.id));
+    msgs
+}
+
+/// Marks a mid-turn steered parcel as delivered once pasted and submitted.
+pub fn mid_turn_delivered(model: &Model, parcel: &Parcel, now_ms: i64) -> Vec<Event> {
+    let Parcel::Messages(ids) = parcel else {
+        return Vec::new();
+    };
+    let found: Vec<MessageId> =
+        ids.iter()
+            .copied()
+            .filter(|id| {
+                model.messages.get(id).is_some_and(|m| {
+                    matches!(m.status, MessageStatus::Waiting | MessageStatus::Typed)
+                })
+            })
+            .collect();
+    if found.is_empty() {
+        return Vec::new();
+    }
+    vec![Event::MessagesDelivered {
+        messages: found,
+        at_ms: now_ms,
+    }]
 }
 
 /// The parcel's comments or messages still waiting to be typed, now typed.
@@ -320,18 +456,39 @@ pub fn typed(model: &Model, parcel: &Parcel, now_ms: i64) -> Vec<Event> {
     .collect()
 }
 
-/// The parcel's comments or messages still waiting to be typed, out of
-/// delivery because typing failed.
+/// The parcel's comments or messages still waiting or claimed for typing, out
+/// of delivery because typing failed.
 pub fn not_typed(model: &Model, parcel: &Parcel, reason: &str, now_ms: i64) -> Vec<Event> {
-    still(
-        model,
-        parcel,
-        CommentStatus::Sending,
-        MessageStatus::Waiting,
-    )
-    .map(|p| p.undelivered(format!("not delivered: {reason}"), now_ms))
-    .into_iter()
-    .collect()
+    let failed = match parcel {
+        Parcel::Comments(ids) => {
+            let found: Vec<CommentId> = ids
+                .iter()
+                .filter(|id| {
+                    model.comments.get(id).is_some_and(|c| {
+                        matches!(c.status, CommentStatus::Sending | CommentStatus::Sent)
+                    })
+                })
+                .copied()
+                .collect();
+            (!found.is_empty()).then_some(Parcel::Comments(found))
+        }
+        Parcel::Messages(ids) => {
+            let found: Vec<MessageId> = ids
+                .iter()
+                .filter(|id| {
+                    model.messages.get(id).is_some_and(|m| {
+                        matches!(m.status, MessageStatus::Waiting | MessageStatus::Typed)
+                    })
+                })
+                .copied()
+                .collect();
+            (!found.is_empty()).then_some(Parcel::Messages(found))
+        }
+    };
+    failed
+        .map(|p| p.undelivered(format!("not delivered: {reason}"), now_ms))
+        .into_iter()
+        .collect()
 }
 
 /// The parcel's comments or messages typed and still unconfirmed, out of

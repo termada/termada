@@ -43,7 +43,9 @@ mod tokens;
 mod turn;
 
 pub use ability::Ability;
-pub use agent_message::{AgentMessage, FarSender, Lead, MessageStatus, Sender, message_prompt};
+pub use agent_message::{
+    AgentMessage, FarSender, Lead, MessageMode, MessageStatus, Sender, message_prompt,
+};
 pub use archive::{
     AgentFile, ArchiveEntry, ArchivedSession, ArchivedWorktree, FreePlan, FreeRefusal, FreeSession,
     Upload,
@@ -85,9 +87,9 @@ pub use message::{
     ChatMessage, ClientKind, ClientMsg, FLOAT_MINOR, Hello, HistoryLine, INSTALL_MINOR,
     INTERRUPT_MINOR, LEAD_MINOR, LinkDatagram, MachineInfo, NEW_PROJECT_MINOR, NOTIFY_MINOR,
     PR_PREVIEW_MINOR, PR_TRACK_MINOR, PROMPT_MINOR, PROTOCOL_MAJOR, PROTOCOL_MINOR, Query,
-    QueryReply, RELAY_MINOR, RELOAD_MINOR, SCOPE_MINOR, SESSIONS_MINOR, SHOWN_MINOR, ServerMsg,
-    Shown, Steer, StoreAsk, StoreReply, UNLEAD_MINOR, UNNAMED_START_MINOR, UNZOOM_MINOR, UiPrompt,
-    UiPromptAnswer, UiPromptKind, VIEW_MINOR,
+    QueryReply, RELAY_MINOR, RELOAD_MINOR, SCOPE_MINOR, SESSIONS_MINOR, SHOWN_MINOR, STEER_MINOR,
+    ServerMsg, Shown, Steer, StoreAsk, StoreReply, UNLEAD_MINOR, UNNAMED_START_MINOR, UNZOOM_MINOR,
+    UiPrompt, UiPromptAnswer, UiPromptKind, VIEW_MINOR,
 };
 pub use model::{
     AgentState, Direction, ExitReason, Layout, Model, Pane, PaneStatus, Pending, PendingKind,

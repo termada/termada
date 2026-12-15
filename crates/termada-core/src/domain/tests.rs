@@ -364,6 +364,7 @@ fn a_scoped_agent_answers_only_who_wrote_to_it() {
         from: Some(from),
         far: None,
         text: "done".into(),
+        mode: termada_proto::MessageMode::Auto,
         result_schema: None,
     };
     assert!(scope::check(&m, &scopes, &send(lead, worker)).is_err());
@@ -3107,4 +3108,256 @@ fn session_remove_pr_detaches_tracked_pr_and_is_idempotent() {
     )
     .unwrap();
     assert!(again.events.is_empty());
+}
+
+#[test]
+fn message_delivery_modes_steer_auto_queue_and_interrupt_on_working_agent() {
+    let mut m = Model::default();
+    let (pane, session) = working(&mut m);
+    m.sessions.get_mut(&session).unwrap().agent = Some("codex".into());
+
+    // Queue waits while the agent is working.
+    let d_queue = decide(
+        &m,
+        &Command::MessageSend {
+            to: pane,
+            from: None,
+            far: None,
+            text: "wait for idle".into(),
+            mode: termada_proto::MessageMode::Queue,
+            result_schema: None,
+        },
+        1_000,
+    )
+    .unwrap();
+    for e in &d_queue.events {
+        m.apply(e);
+    }
+    let (ready, _) = deliveries(&m, 5_000);
+    assert!(ready.is_empty(), "Queue must wait while Working");
+    assert!(interrupt_sessions(&m).is_empty());
+
+    // Auto never blasts raw PTY stdin while Working; it waits for inbox/hook
+    // consumption or turn end.
+    let d_auto = decide(
+        &m,
+        &Command::MessageSend {
+            to: pane,
+            from: None,
+            far: None,
+            text: "auto inbox".into(),
+            mode: termada_proto::MessageMode::Auto,
+            result_schema: None,
+        },
+        10_000,
+    )
+    .unwrap();
+    for e in &d_auto.events {
+        m.apply(e);
+    }
+    assert!(
+        deliveries(&m, 60_000).0.is_empty(),
+        "Auto must not paste into live PTY while Working"
+    );
+
+    // Explicit Steer pastes immediately into a Working agent's PTY.
+    let d_steer = decide(
+        &m,
+        &Command::MessageSend {
+            to: pane,
+            from: None,
+            far: None,
+            text: "immediate steer".into(),
+            mode: termada_proto::MessageMode::Steer,
+            result_schema: None,
+        },
+        10_050,
+    )
+    .unwrap();
+    for e in &d_steer.events {
+        m.apply(e);
+    }
+    let (ready, _) = deliveries(&m, 10_050);
+    assert_eq!(ready.len(), 1);
+    assert!(ready[0].mid_turn);
+    assert!(ready[0].prompt.contains("immediate steer"));
+    assert!(!ready[0].prompt.contains("auto inbox"));
+    assert!(!ready[0].prompt.contains("wait for idle"));
+
+    // Interrupt marks the message for Escape and validates conversation identity.
+    m.sessions.get_mut(&session).unwrap().agent_session_id = Some("conv-1".into());
+    let d_int = decide(
+        &m,
+        &Command::MessageSend {
+            to: pane,
+            from: None,
+            far: None,
+            text: "stop and pivot".into(),
+            mode: termada_proto::MessageMode::Interrupt,
+            result_schema: None,
+        },
+        10_060,
+    )
+    .unwrap();
+    let ReplyBody::Message { message: int_id } = d_int.reply else {
+        panic!("expected Message reply");
+    };
+    for e in &d_int.events {
+        m.apply(e);
+    }
+    assert_eq!(interrupt_sessions(&m), vec![(int_id, pane)]);
+
+    // Stale conversation must not trigger Escape on a new conversation.
+    m.sessions.get_mut(&session).unwrap().agent_session_id = Some("conv-2".into());
+    assert!(interrupt_sessions(&m).is_empty());
+}
+
+#[test]
+fn hook_report_delivers_waiting_steer_messages_as_context_and_ignores_queue() {
+    let mut m = Model::default();
+    let (pane, session) = working(&mut m);
+    m.sessions.get_mut(&session).unwrap().agent = Some("claude".into());
+
+    for (text, mode) in [
+        ("queued note", termada_proto::MessageMode::Queue),
+        ("mid-turn update", termada_proto::MessageMode::Auto),
+    ] {
+        let d = decide(
+            &m,
+            &Command::MessageSend {
+                to: pane,
+                from: None,
+                far: None,
+                text: text.into(),
+                mode,
+                result_schema: None,
+            },
+            1_000,
+        )
+        .unwrap();
+        for e in &d.events {
+            m.apply(e);
+        }
+    }
+
+    // Blocked report (from PermissionRequest) must NOT emit steer context.
+    let blocked = PaneReport {
+        pane,
+        source: "termada:claude".into(),
+        seq: 1,
+        body: ReportBody::Agent {
+            agent: "claude".into(),
+            state: AgentState::Blocked,
+            agent_session_id: None,
+            agent_session_path: None,
+            resume_argv: None,
+            permission_mode: None,
+            message: None,
+        },
+        unplaced: None,
+    };
+    assert!(steer_on_report(&m, &blocked, 1_050).is_none());
+
+    // PreToolUse (FilesEditing) and subagent hooks must NOT consume main-session messages.
+    let pre_tool = PaneReport {
+        pane,
+        source: "termada:claude".into(),
+        seq: 2,
+        body: ReportBody::FilesEditing {
+            paths: vec![PathBuf::from("/home/me/a.rs")],
+        },
+        unplaced: None,
+    };
+    assert!(steer_on_report(&m, &pre_tool, 1_060).is_none());
+
+    let subagent_working = PaneReport {
+        pane,
+        source: "termada:claude:subagent".into(),
+        seq: 3,
+        body: ReportBody::Agent {
+            agent: "claude".into(),
+            state: AgentState::Working,
+            agent_session_id: None,
+            agent_session_path: None,
+            resume_argv: None,
+            permission_mode: None,
+            message: None,
+        },
+        unplaced: None,
+    };
+    assert!(steer_on_report(&m, &subagent_working, 1_070).is_none());
+
+    // PostToolUse Working report delivers Auto/Steer messages and leaves Queue waiting.
+    let working_report = PaneReport {
+        pane,
+        source: "termada:claude".into(),
+        seq: 4,
+        body: ReportBody::Agent {
+            agent: "claude".into(),
+            state: AgentState::Working,
+            agent_session_id: None,
+            agent_session_path: None,
+            resume_argv: None,
+            permission_mode: None,
+            message: None,
+        },
+        unplaced: None,
+    };
+    let (context, event) = steer_on_report(&m, &working_report, 1_100).unwrap();
+    assert!(context.contains("mid-turn update"));
+    assert!(!context.contains("queued note"));
+    m.apply(&event);
+
+    let still_waiting: Vec<&str> = m
+        .messages
+        .values()
+        .filter(|msg| msg.status == termada_proto::MessageStatus::Waiting)
+        .map(|msg| msg.text.as_str())
+        .collect();
+    assert_eq!(still_waiting, vec!["queued note"]);
+}
+
+#[test]
+fn acknowledging_messages_marks_waiting_messages_delivered() {
+    let mut m = Model::default();
+    let (pane, session) = working(&mut m);
+    m.sessions.get_mut(&session).unwrap().agent = Some("claude".into());
+
+    let d = decide(
+        &m,
+        &Command::MessageSend {
+            to: pane,
+            from: None,
+            far: None,
+            text: "inbox item".into(),
+            mode: termada_proto::MessageMode::Queue,
+            result_schema: None,
+        },
+        1_000,
+    )
+    .unwrap();
+    let ReplyBody::Message { message: id } = d.reply else {
+        panic!("expected Message reply");
+    };
+    for e in &d.events {
+        m.apply(e);
+    }
+
+    let ack = decide(
+        &m,
+        &Command::MessagesAck {
+            pane,
+            messages: vec![id],
+        },
+        1_050,
+    )
+    .unwrap();
+    for e in &ack.events {
+        m.apply(e);
+    }
+    assert_eq!(
+        m.messages[&id].status,
+        termada_proto::MessageStatus::Delivered
+    );
+    assert!(deliveries(&m, 5_000).0.is_empty());
 }

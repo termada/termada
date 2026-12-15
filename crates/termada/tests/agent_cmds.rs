@@ -576,6 +576,7 @@ fn a_lead_hears_a_turn_end_after_its_worker_messaged_it() {
         from: Some(worker),
         far: None,
         text: "5 lines".into(),
+        mode: termada_proto::MessageMode::Auto,
         result_schema: None,
     })
     .unwrap();
@@ -923,4 +924,207 @@ fn mcp_detach_agent_allows_lead_or_self_and_refuses_unrelated_caller() {
         c.snapshot().1.panes[&self_worker].status,
         termada_proto::PaneStatus::Running { .. }
     ));
+}
+
+#[test]
+fn mcp_orchestration_queues_reads_inbox_and_wakes_wait_without_deadlock() {
+    let d = Daemon::start();
+    let home = d.path();
+    let mut c = Client::ready(&d.sock());
+
+    // Start two working agents: alpha and beta.
+    let alpha_req_wait = home.join("alpha-wait.json");
+    let alpha_res_wait = home.join("alpha-wait-res.json");
+    let beta_req_read = home.join("beta-read.json");
+    let beta_res_read = home.join("beta-read-res.json");
+    let beta_req_reply = home.join("beta-reply.json");
+    let beta_res_reply = home.join("beta-reply-res.json");
+    let alpha_req_queue = home.join("alpha-queue.json");
+    let alpha_res_queue = home.join("alpha-queue-res.json");
+
+    let alpha_script = format!(
+        "\"$TERMADA_BIN_PATH\" pane report-agent --agent claude --state working --source t; \
+         while [ ! -f '{0}/step1' ]; do sleep 0.05; done; \
+         \"$TERMADA_BIN_PATH\" mcp < '{1}' > '{2}'; \
+         while [ ! -f '{0}/step3' ]; do sleep 0.05; done; \
+         \"$TERMADA_BIN_PATH\" mcp < '{3}' > '{4}'; \
+         sleep 60",
+        home.display(),
+        alpha_req_queue.display(),
+        alpha_res_queue.display(),
+        alpha_req_wait.display(),
+        alpha_res_wait.display()
+    );
+    let beta_script = format!(
+        "\"$TERMADA_BIN_PATH\" pane report-agent --agent codex --state working --source t; \
+         while [ ! -f '{0}/step2' ]; do sleep 0.05; done; \
+         \"$TERMADA_BIN_PATH\" mcp < '{1}' > '{2}'; \
+         while [ ! -f '{0}/step4' ]; do sleep 0.05; done; \
+         \"$TERMADA_BIN_PATH\" mcp < '{3}' > '{4}'; \
+         sleep 60",
+        home.display(),
+        beta_req_read.display(),
+        beta_res_read.display(),
+        beta_req_reply.display(),
+        beta_res_reply.display()
+    );
+
+    let alpha = open(&mut c, home, &["sh", "-c", &alpha_script]);
+    let beta = open(&mut c, home, &["sh", "-c", &beta_script]);
+    c.command(Command::PaneRename {
+        pane: alpha,
+        label: Some("alpha".into()),
+    })
+    .unwrap();
+    c.command(Command::PaneRename {
+        pane: beta,
+        label: Some("beta".into()),
+    })
+    .unwrap();
+    c.wait_model(Duration::from_secs(10), |m| {
+        m.session_in(alpha)
+            .is_some_and(|s| s.activity == termada_proto::AgentState::Working)
+            && m.session_in(beta)
+                .is_some_and(|s| s.activity == termada_proto::AgentState::Working)
+    });
+
+    let read_reply = |path: &std::path::Path, label: &str| -> Value {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let s = std::fs::read_to_string(path).unwrap_or_default();
+            if s.ends_with('\n') {
+                return serde_json::from_str(&s).unwrap();
+            }
+            assert!(Instant::now() < deadline, "{label} never answered");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    // Step 1: alpha queues a message to working beta non-blockingly.
+    std::fs::write(
+        &alpha_req_queue,
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "send_message",
+                    "arguments": {
+                        "agent": "beta",
+                        "message": "check the migration file",
+                        "mode": "queue"
+                    }
+                }
+            })
+        ),
+    )
+    .unwrap();
+    let t0 = Instant::now();
+    std::fs::write(home.join("step1"), "1").unwrap();
+    let q_reply = read_reply(&alpha_res_queue, "alpha queue send");
+    assert!(
+        t0.elapsed() < Duration::from_secs(3),
+        "queue send should not block for MESSAGE_WATCH"
+    );
+    assert_eq!(q_reply["result"]["isError"], false, "{q_reply}");
+    let q_text = q_reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        q_text.contains("Queued:"),
+        "expected Queued reply, got {q_text}"
+    );
+
+    // Step 2: working beta calls read_messages mid-turn and consumes alpha's message.
+    std::fs::write(
+        &beta_req_read,
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "read_messages",
+                    "arguments": {}
+                }
+            })
+        ),
+    )
+    .unwrap();
+    std::fs::write(home.join("step2"), "1").unwrap();
+    let r_reply = read_reply(&beta_res_read, "beta read_messages");
+    assert_eq!(r_reply["result"]["isError"], false, "{r_reply}");
+    let r_text = r_reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        r_text.contains("check the migration file"),
+        "expected unread message in inbox, got {r_text}"
+    );
+    c.wait_model(Duration::from_secs(5), |m| {
+        m.messages
+            .values()
+            .all(|msg| msg.status == termada_proto::MessageStatus::Delivered)
+    });
+
+    // Step 3 & 4: alpha calls wait_for_agent on working beta; beta sends an auto
+    // message to alpha. alpha's wait_for_agent wakes immediately with beta's message
+    // instead of deadlocking.
+    std::fs::write(
+        &alpha_req_wait,
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "wait_for_agent",
+                    "arguments": {
+                        "agent": "beta",
+                        "timeout_seconds": 15
+                    }
+                }
+            })
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        &beta_req_reply,
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "send_message",
+                    "arguments": {
+                        "agent": "alpha",
+                        "message": "migration looks good",
+                        "mode": "auto"
+                    }
+                }
+            })
+        ),
+    )
+    .unwrap();
+    std::fs::write(home.join("step3"), "1").unwrap();
+    std::thread::sleep(Duration::from_millis(250));
+    std::fs::write(home.join("step4"), "1").unwrap();
+
+    let wait_reply = read_reply(&alpha_res_wait, "alpha wait_for_agent");
+    assert_eq!(wait_reply["result"]["isError"], false, "{wait_reply}");
+    let wait_text = wait_reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        wait_text.contains("migration looks good"),
+        "expected wait_for_agent to wake with beta's message, got {wait_text}"
+    );
+
+    let send_reply = read_reply(&beta_res_reply, "beta reply send");
+    assert_eq!(send_reply["result"]["isError"], false, "{send_reply}");
+    let send_text = send_reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        send_text.contains("Steered") || send_text.contains("Delivered"),
+        "expected beta's message to confirm delivered, got {send_text}"
+    );
 }

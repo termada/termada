@@ -295,6 +295,7 @@ async fn messages_reload_after_reopen() {
         to_name: "beta".into(),
         conversation: None,
         text: "the tests pass".into(),
+        mode: termada_proto::MessageMode::Auto,
         result_schema: None,
         result: None,
         status: MessageStatus::Waiting,

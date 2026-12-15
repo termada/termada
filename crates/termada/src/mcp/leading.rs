@@ -507,6 +507,14 @@ pub(super) fn wait_any(
     let started = Instant::now();
     let mut any = false;
     loop {
+        if let Some(my_pane) = mine
+            && let Some((_, local_client)) = places.first_mut()
+        {
+            let unread = agent::poll_inbox(local_client, my_pane)?;
+            if !unread.is_empty() {
+                return Ok(agent::format_inbox(&unread));
+            }
+        }
         for (machine, client) in &mut places {
             let model = client.model()?;
             let caller = match machine {

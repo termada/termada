@@ -65,13 +65,10 @@ pub enum Fact {
     },
     /// Look for sent comments and waiting messages that can be typed now.
     Deliver,
-    /// A parcel was pasted into its agent; Enter follows.
-    ParcelTyped {
-        /// What was pasted.
-        parcel: crate::domain::Parcel,
-    },
     /// Enter followed a pasted parcel: the session can take the next.
     ParcelEntered { session: termada_proto::SessionId },
+    /// A mid-turn steered parcel was pasted and submitted into a working agent.
+    ParcelMidTurnDelivered { parcel: crate::domain::Parcel },
     /// A parcel could not be pasted.
     ParcelNotTyped {
         session: termada_proto::SessionId,

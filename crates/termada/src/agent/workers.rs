@@ -5,17 +5,25 @@ use super::*;
 /// How long a new message is watched before saying where it is.
 pub(super) const MESSAGE_WATCH: Duration = Duration::from_secs(3);
 
-/// Queues `text` for the agent in pane `to`, from the agent in `from`,
-/// or from `far` on another machine, asking for a result that matches
-/// `result_schema` when given, and says where it is after at most
-/// [`MESSAGE_WATCH`]: delivered, typed, or what it waits for. Fails when
-/// it cannot be sent or delivered.
+/// How long `send_message` watches an `Auto` message on a working agent for
+/// immediate inbox/hook consumption before returning non-blockingly.
+const AUTO_INBOX_WATCH: Duration = Duration::from_millis(400);
+
+/// How long `send_message` watches an explicit `Steer` message on a working
+/// agent for live PTY submission before returning non-blockingly.
+const STEER_WATCH: Duration = Duration::from_secs(2);
+
+/// Sends `text` to the agent in pane `to`, delivered according to `mode`, and
+/// says whether it was delivered, steered mid-turn, or queued. Never blocks
+/// unnecessarily when queueing onto a working agent.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn message(
     client: &mut Client,
     to: PaneId,
     from: Option<PaneId>,
     far: Option<termada_proto::FarSender>,
     text: String,
+    mode: termada_proto::MessageMode,
     result_schema: Option<String>,
 ) -> anyhow::Result<String> {
     if result_schema.is_some() && client.server_minor() < termada_proto::LEAD_MINOR {
@@ -23,15 +31,46 @@ pub(crate) fn message(
             "that machine's Termada is too old to ask for a result; update it"
         ));
     }
+    if mode != termada_proto::MessageMode::Auto
+        && client.server_minor() < termada_proto::STEER_MINOR
+    {
+        return Err(anyhow!(
+            "that machine's Termada is too old for delivery mode {}; update it",
+            mode.word()
+        ));
+    }
+    let before = client.model()?;
+    let target_status = before.session_in(to).map(status);
+    let was_working = target_status == Some(Status::Working);
     let ReplyBody::Message { message: id } = client.command(Command::MessageSend {
         to,
         from,
         far,
         text,
+        mode,
         result_schema,
     })?
     else {
         return Err(anyhow!("the daemon answered a message with something else"));
+    };
+    let name = name_of(&before, to);
+    // Explicit queue on a busy agent returns immediately without spinning.
+    if mode == termada_proto::MessageMode::Queue
+        && !matches!(target_status, Some(Status::Idle | Status::Done))
+    {
+        let why = match target_status {
+            Some(Status::Working) => "is working; it will receive your message when its turn ends",
+            Some(Status::Blocked) => {
+                "is asking its user something; it will receive your message once answered"
+            }
+            _ => "is not idle; it will receive your message once free",
+        };
+        return Ok(format!("Queued: {name} {why}."));
+    }
+    let watch = match (mode, was_working) {
+        (termada_proto::MessageMode::Auto, true) => AUTO_INBOX_WATCH,
+        (termada_proto::MessageMode::Steer, true) => STEER_WATCH,
+        _ => MESSAGE_WATCH,
     };
     let started = Instant::now();
     loop {
@@ -41,9 +80,19 @@ pub(crate) fn message(
             .messages
             .get(&id)
             .ok_or_else(|| anyhow!("the daemon lost message {id}"))?;
-        let late = started.elapsed() >= MESSAGE_WATCH;
+        let late = started.elapsed() >= watch;
         match m.status {
-            MessageStatus::Delivered => return Ok(format!("Delivered to {name}.")),
+            MessageStatus::Delivered => {
+                return Ok(match (mode, was_working) {
+                    (termada_proto::MessageMode::Interrupt, true) => {
+                        format!("Interrupted {name} and delivered your message.")
+                    }
+                    (termada_proto::MessageMode::Steer, true) => {
+                        format!("Steered {name} mid-turn.")
+                    }
+                    _ => format!("Delivered to {name}."),
+                });
+            }
             MessageStatus::Failed => {
                 return Err(anyhow!(
                     "{}",
@@ -54,18 +103,147 @@ pub(crate) fn message(
                 return Ok(format!("Typed into {name}; it has not started on it yet."));
             }
             MessageStatus::Waiting if late => {
-                let why = match model.session_in(to).map(status) {
-                    Some(Status::Working) => "is working; it gets your message when its turn ends",
-                    Some(Status::Blocked) => {
-                        "is asking its user something; it gets your message once that is answered"
+                let why = match (mode, model.session_in(to).map(status)) {
+                    (termada_proto::MessageMode::Interrupt, Some(Status::Working)) => {
+                        "was sent Escape and is still stopping; it will receive your message once idle"
                     }
-                    _ => "is not ready; it gets your message once it is idle",
+                    (termada_proto::MessageMode::Queue, Some(Status::Working)) => {
+                        "is working; it will receive your message when its turn ends"
+                    }
+                    (_, Some(Status::Working)) => {
+                        "is working; it will receive your message on its next inbox check, tool call, or turn boundary"
+                    }
+                    (_, Some(Status::Blocked)) => {
+                        "is asking its user something; it will receive your message once that is answered"
+                    }
+                    _ => "is not ready; it will receive your message once it is idle",
                 };
                 return Ok(format!("Queued: {name} {why}."));
             }
             MessageStatus::Typed | MessageStatus::Waiting => std::thread::sleep(POLL),
         }
     }
+}
+
+/// Reads and acknowledges all unread (`Waiting`) messages addressed to `pane`'s
+/// session, oldest first, so a working agent can consume peer messages mid-turn
+/// without deadlocking or receiving duplicate PTY pastes.
+pub(crate) fn read_inbox(
+    client: &mut Client,
+    pane: PaneId,
+) -> anyhow::Result<Vec<termada_proto::AgentMessage>> {
+    if client.server_minor() < termada_proto::STEER_MINOR {
+        return Err(anyhow!(
+            "that machine's Termada is too old to read inbox messages; update it"
+        ));
+    }
+    let model = client.model()?;
+    let Some(session) = model.session_in(pane) else {
+        return Ok(Vec::new());
+    };
+    let mut unread: Vec<termada_proto::AgentMessage> = model
+        .messages_to(session.id)
+        .into_iter()
+        .filter(|m| m.status == MessageStatus::Waiting)
+        .cloned()
+        .collect();
+    unread.sort_by_key(|m| (m.created_ms, m.id));
+    if !unread.is_empty() {
+        let ids = unread.iter().map(|m| m.id).collect();
+        client.command(Command::MessagesAck {
+            pane,
+            messages: ids,
+        })?;
+    }
+    Ok(unread)
+}
+
+/// Polls unread inbox messages when the daemon supports
+/// [`termada_proto::STEER_MINOR`]; returns empty on older daemons so wait loops
+/// never spin on unacknowledged messages.
+pub(crate) fn poll_inbox(
+    client: &mut Client,
+    pane: PaneId,
+) -> anyhow::Result<Vec<termada_proto::AgentMessage>> {
+    if client.server_minor() < termada_proto::STEER_MINOR {
+        return Ok(Vec::new());
+    }
+    read_inbox(client, pane)
+}
+
+/// Formats unread inbox messages for an agent to read directly.
+pub(crate) fn format_inbox(messages: &[termada_proto::AgentMessage]) -> String {
+    if messages.is_empty() {
+        return "No unread messages.".to_owned();
+    }
+    let header = if messages.len() == 1 {
+        "1 incoming message:".to_owned()
+    } else {
+        format!("{} incoming messages:", messages.len())
+    };
+    let mut out = vec![header];
+    for m in messages {
+        let sender = match (&m.from, &m.from_far) {
+            (_, Some(far)) => format!("{} ({}) on {}", far.name, far.agent, far.machine),
+            (Some(from), None) => format!("{} ({})", from.name, from.agent),
+            (None, None) => "Termada".to_owned(),
+        };
+        let mut entry = format!("- From {sender}: {}", m.text.trim());
+        if let Some(schema) = &m.result_schema {
+            entry.push_str(&format!(
+                "\n  (Result requested via submit_result matching JSON Schema: {schema})"
+            ));
+        }
+        out.push(entry);
+    }
+    out.join("\n")
+}
+
+/// Where to poll the caller's own inbox while waiting on a target pane.
+pub(crate) enum Inbox<'a> {
+    /// Same daemon as the watched pane (reuses the existing connection).
+    Local(PaneId),
+    /// Separate local daemon connection (when watching a pane on another machine).
+    Separate(&'a mut Client, PaneId),
+}
+
+/// Outcome of waiting on a target agent while also listening to the caller's own inbox.
+pub(crate) enum WaitResult {
+    /// The watched agent reached one of the requested states.
+    Agent,
+    /// One or more incoming messages arrived for the caller while waiting.
+    Messages(Vec<termada_proto::AgentMessage>),
+}
+
+/// Waits until `pane` reaches one of `until` (or settles), OR until an unread
+/// incoming message arrives in `inbox` (preventing A↔B deadlocks).
+pub(crate) fn wait_for_or_inbox(
+    client: &mut Client,
+    pane: PaneId,
+    until: &[Status],
+    timeout_ms: Option<u64>,
+    inbox: Option<Inbox<'_>>,
+) -> anyhow::Result<WaitResult> {
+    let states = if until.is_empty() {
+        &SETTLED[..]
+    } else {
+        until
+    };
+    wait_loop(
+        client,
+        pane,
+        timeout_ms,
+        inbox,
+        |s| states.contains(&status(s)),
+        |model| {
+            format!(
+                "{} was not {} after {} s",
+                name_of(model, pane),
+                words(states),
+                timeout_ms.unwrap_or(0) / 1_000
+            )
+        },
+    )
 }
 
 /// The states `agent wait` waits for when none are given.
@@ -87,18 +265,26 @@ pub(crate) fn words(states: &[Status]) -> String {
     }
 }
 
-/// Reads the model every [`POLL`] until `pane`'s session satisfies
-/// `reached`, and returns its agent. Fails at once when the pane closes or
-/// exits or its agent ends, and with `late` after `timeout_ms`.
-pub(crate) fn wait(
+/// Core polling loop shared by [`wait`] and [`wait_for_or_inbox`].
+fn wait_loop(
     client: &mut Client,
     pane: PaneId,
     timeout_ms: Option<u64>,
+    mut inbox: Option<Inbox<'_>>,
     reached: impl Fn(&Session) -> bool,
-    late: &str,
-) -> anyhow::Result<AgentRow> {
+    late: impl Fn(&Model) -> String,
+) -> anyhow::Result<WaitResult> {
     let start = Instant::now();
     loop {
+        if let Some(target_inbox) = inbox.as_mut() {
+            let unread = match target_inbox {
+                Inbox::Local(my_pane) => poll_inbox(client, *my_pane)?,
+                Inbox::Separate(inbox_client, my_pane) => poll_inbox(inbox_client, *my_pane)?,
+            };
+            if !unread.is_empty() {
+                return Ok(WaitResult::Messages(unread));
+            }
+        }
         let model = client.model()?;
         let p = model
             .panes
@@ -110,16 +296,29 @@ pub(crate) fn wait(
         if ended {
             return Err(anyhow!("the agent in pane {pane} ended"));
         }
-        if session.is_some_and(&reached)
-            && let Some(row) = row(&model, pane)
-        {
-            return Ok(row);
+        if session.is_some_and(&reached) {
+            return Ok(WaitResult::Agent);
         }
         if timeout_ms.is_some_and(|ms| start.elapsed() >= Duration::from_millis(ms)) {
-            return Err(anyhow!("{late}"));
+            return Err(anyhow!("{}", late(&model)));
         }
         std::thread::sleep(POLL);
     }
+}
+
+/// Reads the model every [`POLL`] until `pane`'s session satisfies
+/// `reached`, and returns its agent. Fails at once when the pane closes or
+/// exits or its agent ends, and with `late` after `timeout_ms`.
+pub(crate) fn wait(
+    client: &mut Client,
+    pane: PaneId,
+    timeout_ms: Option<u64>,
+    reached: impl Fn(&Session) -> bool,
+    late: &str,
+) -> anyhow::Result<AgentRow> {
+    wait_loop(client, pane, timeout_ms, None, reached, |_| late.to_owned())?;
+    let model = client.model()?;
+    row(&model, pane).ok_or_else(|| anyhow!("the agent in pane {pane} ended"))
 }
 
 /// How long a prompt's text has before its Enter, so the agent takes the

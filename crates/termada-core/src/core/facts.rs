@@ -34,16 +34,20 @@ impl Core {
                 self.deliver().await;
                 return;
             }
-            Fact::ParcelTyped { parcel } => {
-                self.store
-                    .record_with(move |model, now| crate::domain::typed(model, &parcel, now))
-                    .await
-            }
             Fact::ParcelEntered { session } => {
                 // Until Enter, a second parcel would join the first in the
-                // agent's input.
+                // agent's input. Once Enter is sent, drain any parcel that
+                // arrived while this paste was in flight.
                 self.delivering.remove(&session);
+                self.deliver().await;
                 return;
+            }
+            Fact::ParcelMidTurnDelivered { parcel } => {
+                self.store
+                    .record_with(move |model, now| {
+                        crate::domain::mid_turn_delivered(model, &parcel, now)
+                    })
+                    .await
             }
             Fact::ParcelNotTyped {
                 session,

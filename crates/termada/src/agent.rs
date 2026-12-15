@@ -33,7 +33,35 @@ use output::{
 };
 pub(crate) use search::find;
 use search::print_found;
-pub(crate) use workers::{POLL, SETTLED, START_MS, limit, message, prompt, start, wait_for, words};
+pub(crate) use workers::{
+    Inbox, POLL, SETTLED, START_MS, WaitResult, format_inbox, limit, message, poll_inbox, prompt,
+    read_inbox, start, wait_for, wait_for_or_inbox, words,
+};
+
+/// Delivery mode for `termada agent message` when the target is working.
+#[derive(Debug, Clone, Copy, Default, ValueEnum)]
+pub enum MessageDeliveryMode {
+    /// Deliver now if idle, or mid-turn via inbox/hook context while working.
+    #[default]
+    Auto,
+    /// Inject immediately mid-turn into a working agent.
+    Steer,
+    /// Queue for the next idle turn boundary without blocking.
+    Queue,
+    /// Interrupt the active turn (`Esc`) and deliver immediately.
+    Interrupt,
+}
+
+impl From<MessageDeliveryMode> for termada_proto::MessageMode {
+    fn from(value: MessageDeliveryMode) -> Self {
+        match value {
+            MessageDeliveryMode::Auto => Self::Auto,
+            MessageDeliveryMode::Steer => Self::Steer,
+            MessageDeliveryMode::Queue => Self::Queue,
+            MessageDeliveryMode::Interrupt => Self::Interrupt,
+        }
+    }
+}
 
 /// `termada agent …`.
 #[derive(Debug, Subcommand)]
@@ -167,21 +195,27 @@ pub enum AgentCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Send an agent a message, typed as a prompt once it is free: never
-    /// in the middle of a turn or while it asks its user something.
-    ///
-    /// Sent from another agent's pane, the message starts with that agent's
-    /// name and how to reply. Says whether it was delivered, or what it
-    /// waits for.
+    /// Send an agent a message: delivers immediately when idle, steers
+    /// mid-turn when working (`auto` / `steer`), queues for the next turn
+    /// (`queue`), or interrupts and redirects (`interrupt`).
     Message {
         /// The agent's name, pane, or session.
         target: String,
         /// The message.
         text: String,
+        /// How to deliver when the target is working (`auto` by default).
+        #[arg(long, value_enum, default_value_t = MessageDeliveryMode::Auto)]
+        mode: MessageDeliveryMode,
         /// Ask for a result that matches this JSON Schema, which the agent
         /// gives with `termada agent submit` or its submit_result tool.
         #[arg(long, value_name = "JSON")]
         result_schema: Option<String>,
+    },
+    /// Read and acknowledge unread messages waiting for this agent's pane.
+    Messages {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Give the result, as JSON, that a message asked this agent for. It is
     /// checked against the message's schema, then sent to the agent that
@@ -692,6 +726,7 @@ pub fn run(cmd: AgentCmd) -> anyhow::Result<()> {
         AgentCmd::Message {
             target,
             text,
+            mode,
             result_schema,
         } => {
             let to = resolve(&model, &target)?;
@@ -703,7 +738,21 @@ pub fn run(cmd: AgentCmd) -> anyhow::Result<()> {
                         .map_err(|e| anyhow!("--result-schema is not JSON: {e}"))
                 })
                 .transpose()?;
-            println!("{}", message(&mut client, to, from, None, text, schema)?);
+            println!(
+                "{}",
+                message(&mut client, to, from, None, text, mode.into(), schema)?
+            );
+            Ok(())
+        }
+        AgentCmd::Messages { json } => {
+            let pane = own_pane(&paths)
+                .ok_or_else(|| anyhow!("run this inside an agent pane to read its inbox"))?;
+            let msgs = read_inbox(&mut client, pane)?;
+            if json {
+                print_json(&msgs)?;
+            } else {
+                println!("{}", format_inbox(&msgs));
+            }
             Ok(())
         }
         AgentCmd::Submit { json } => {

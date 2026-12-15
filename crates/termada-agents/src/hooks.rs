@@ -166,6 +166,9 @@ pub struct HookPlan {
     pub held: Option<ReportBody>,
     /// The conversation that started this one, whose pane it shows in.
     pub parent: Option<String>,
+    /// True when this hook fired inside an ephemeral subagent rather than the
+    /// pane's main agent session.
+    pub from_subagent: bool,
 }
 
 /// What one hook event of `agent` reports; `None` when it reports nothing,
@@ -185,6 +188,7 @@ pub fn plan(
                 reports,
                 held: None,
                 parent: env.thread_id,
+                from_subagent: false,
             })
         }
         other => {
@@ -193,6 +197,7 @@ pub fn plan(
                 reports: crate::agent_hooks::reports(other, action, payload, env),
                 held: None,
                 parent: None,
+                from_subagent: false,
             })
         }
     }
@@ -327,6 +332,7 @@ pub fn claude_reports(
         reports,
         held,
         parent: None,
+        from_subagent: hook.agent_id.is_some(),
     })
 }
 
