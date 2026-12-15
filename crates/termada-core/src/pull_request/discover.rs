@@ -23,10 +23,10 @@ const STARTUP_LOOKBACK_MS: i64 = 48 * 60 * 60 * 1000;
 /// Work queued for the background pull-request refresher.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PrVerify {
-    /// A successful create command names a branch even if its output was filtered.
+    /// A completed create command names a branch even if its output was filtered.
     Created {
         pane: PaneId,
-        command: String,
+        candidate: termada_proto::PrCandidate,
         reported_ms: i64,
     },
     /// An explicit PR URL (from the `gh` shim or `report_pr`) waiting for

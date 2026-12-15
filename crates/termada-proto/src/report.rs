@@ -192,6 +192,19 @@ pub enum ReportBody {
         /// Canonical or raw GitHub pull request URL.
         url: String,
     },
+    /// A completed create invocation. Only GitHub can confirm it succeeded.
+    PrCandidate(PrCandidate),
+}
+
+/// Literal arguments from a shell hook. Never store the command or its output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrCandidate {
+    /// Working directory of the command, when the hook knows it.
+    pub cwd: Option<PathBuf>,
+    /// Explicit repository, otherwise resolve the Git remote.
+    pub repo: Option<String>,
+    /// Branch passed to `--head`.
+    pub head: String,
 }
 
 /// How an agent moved past a request.

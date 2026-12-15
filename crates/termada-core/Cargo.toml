@@ -29,8 +29,6 @@ termada-support.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-tree-sitter.workspace = true
-tree-sitter-bash.workspace = true
 ulid.workspace = true
 
 [dev-dependencies]

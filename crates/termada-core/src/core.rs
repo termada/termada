@@ -516,13 +516,10 @@ impl Core {
         self.last_report.insert(key.clone(), report.seq);
         self.heard.insert(report.pane, crate::now_ms());
         let pr_verify = match &report.body {
-            termada_proto::ReportBody::CommandRan {
-                command,
-                exit_code: 0,
-            } if command.len() <= 64 * 1024 && command.contains("gh pr create") => {
+            termada_proto::ReportBody::PrCandidate(candidate) => {
                 Some(crate::pull_request::PrVerify::Created {
                     pane: report.pane,
-                    command: command.clone(),
+                    candidate: candidate.clone(),
                     reported_ms: crate::now_ms(),
                 })
             }

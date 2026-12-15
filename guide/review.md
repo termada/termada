@@ -190,7 +190,7 @@ card has three sections:
   produced by its turns, verified turn summaries, active branch discovery, or
   `report_pr` — Open/Draft first, then the 5 newest Merged/Closed PRs with a
   summary count for older ones), with live checks, review decision, and
-  comments. When an agent reports a successful `gh pr create --head BRANCH`,
+  comments. When an agent reports a completed `gh pr create --head BRANCH`,
   Termada can also find the PR if the command bypassed the CLI wrapper or
   filtered its output. It checks the repository, branch, signed-in author and
   creation time, even before the turn ends. This requires

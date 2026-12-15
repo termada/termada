@@ -4482,6 +4482,8 @@ dependencies = [
  "thiserror 2.0.21",
  "toml 1.1.8+spec-1.1.0",
  "toml_edit",
+ "tree-sitter",
+ "tree-sitter-bash",
  "windows-sys 0.61.2",
 ]
 
@@ -4565,8 +4567,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "tree-sitter",
- "tree-sitter-bash",
  "ulid",
 ]
 

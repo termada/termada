@@ -141,6 +141,7 @@ pub fn reports(payload: &str, env: &CodexEnv) -> Result<Vec<ReportBody>, HookErr
                 },
                 agent(AgentState::Working, None),
             ])
+            .chain(pr_candidate(&hook))
             .collect(),
         "Stop" => {
             let summary = hook
@@ -182,6 +183,17 @@ pub fn reports(payload: &str, env: &CodexEnv) -> Result<Vec<ReportBody>, HookErr
         _ => Vec::new(),
     };
     Ok(reports)
+}
+
+/// A completed shell call has a text response but no exit code. Never
+/// infer a successful check or inspect the output.
+fn pr_candidate(hook: &CodexHook) -> Option<ReportBody> {
+    hook.tool_response.as_ref()?.as_str()?;
+    crate::hooks::pr::candidate(
+        hook.tool_name.as_deref(),
+        hook.tool_input.as_ref(),
+        hook.cwd.as_deref(),
+    )
 }
 
 /// The files an `apply_patch` call names, from the patch text: the whole

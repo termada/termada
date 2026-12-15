@@ -137,7 +137,7 @@ async fn dispatch_verify(store: &crate::store::Store, bg: &BgState, work: PrVeri
     match work {
         PrVerify::Created {
             pane,
-            command,
+            candidate,
             reported_ms,
         } => {
             let Ok(model) = store.model().await else {
@@ -153,7 +153,7 @@ async fn dispatch_verify(store: &crate::store::Store, bg: &BgState, work: PrVeri
             tokio::spawn(async move {
                 let _permit = bg.limit.acquire_owned().await.ok();
                 let result = tokio::task::spawn_blocking(move || {
-                    super::created::verify(&command, &cwd, reported_ms)
+                    super::created::verify(&candidate, &cwd, reported_ms)
                 })
                 .await;
                 let pr = match result {

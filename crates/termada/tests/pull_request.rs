@@ -211,19 +211,35 @@ esac
     let mut c = Client::ready(&d.sock());
     let viewer = open(&mut c, shared.path(), common::STAND_IN);
     let creator = open(&mut c, shared.path(), common::STAND_IN);
-    for (pane, action) in [(viewer, "view"), (creator, "create")] {
-        let command = format!(
-            "cd '{}' && /opt/bin/gh pr {action} --base main --head fix/billing --fill 2>&1 | tail -3",
-            repo.path().display()
-        );
+    let second = open(&mut c, shared.path(), common::STAND_IN);
+    let command = "gh pr create --base main --head fix/billing --fill 2>&1 | tail -3";
+    let filtered = serde_json::json!("filtered");
+    for (pane, agent, cwd, command, response) in [
+        (
+            viewer,
+            "codex",
+            repo.path(),
+            "gh pr view --head fix/billing".to_owned(),
+            filtered.clone(),
+        ),
+        (second, "codex", repo.path(), command.to_owned(), filtered),
+        (
+            creator,
+            "claude",
+            shared.path(),
+            format!("cd '{}' && /opt/bin/{command}", repo.path().display()),
+            serde_json::json!({"stdout":"done","interrupted":false}),
+        ),
+    ] {
         let payload = serde_json::json!({
             "hook_event_name":"PostToolUse","tool_name":"Bash",
-            "tool_input":{"command":command},"tool_response":{"stdout":"done","interrupted":false}
+            "cwd":cwd,
+            "tool_input":{"command":command},"tool_response":response
         });
         let mut hook = common::pane_cmd(
             &d.path().join("run/pane.sock"),
             &pane.to_string(),
-            &["pane", "hook", "claude"],
+            &["pane", "hook", agent],
         )
         .stdin(Stdio::piped())
         .spawn()
@@ -236,10 +252,12 @@ esac
         assert!(hook.wait().unwrap().success());
     }
     let model = c.wait_model(std::time::Duration::from_secs(5), |model| {
-        model.session_in(creator).is_some_and(|s| {
-            s.prs
-                .iter()
-                .any(|p| p.number == 77 && p.state.as_deref() == Some("OPEN"))
+        [creator, second].iter().all(|pane| {
+            model.session_in(*pane).is_some_and(|s| {
+                s.prs
+                    .iter()
+                    .any(|p| p.number == 77 && p.state.as_deref() == Some("OPEN"))
+            })
         })
     });
     assert!(model.session_in(viewer).unwrap().prs.is_empty());
