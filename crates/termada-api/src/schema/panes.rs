@@ -438,6 +438,16 @@ pub struct PaneReportPrParams {
     pub title: Option<String>,
 }
 
+/// Detach a tracked pull request URL from a pane's session without changing
+/// anything on GitHub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PaneRemovePrParams {
+    /// The pane ID.
+    pub pane_id: String,
+    /// The tracked pull request URL to remove from the session.
+    pub url: String,
+}
+
 crate::cli::projection::cli_params! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
     pub struct PaneReleaseAgentParams => PaneReleaseProjection {

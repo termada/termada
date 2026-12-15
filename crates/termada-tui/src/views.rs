@@ -130,9 +130,10 @@ pub struct Review {
     /// last one's.
     #[serde(default)]
     pub files_hidden: bool,
-    /// Long lines of code wrap; a new window takes the last one's.
+    /// Long lines of code are cut instead of wrapped; a new window takes the
+    /// last one's.
     #[serde(default)]
-    pub wrap: bool,
+    pub unwrap: bool,
     /// Changes that only touch whitespace are left out; a new window takes
     /// the last one's.
     #[serde(default)]
@@ -144,6 +145,9 @@ pub struct Review {
     /// to; a new window takes the last one's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share: Option<u16>,
+    /// Last merge strategy selected in PR Preview (`squash`, `merge`, `rebase`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_merge_method: Option<termada_proto::PrMergeMethod>,
     /// Each tab's open panel, by tab.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panels: Vec<SavedPanel>,
@@ -210,10 +214,11 @@ impl Review {
             split: view.review_split,
             full: view.review_full,
             files_hidden: view.review_files_hidden,
-            wrap: view.review_wrap,
+            unwrap: !view.review_wrap,
             hide_whitespace: view.review_hide_whitespace,
             all_open: view.review_all_open,
             share: view.panel_share,
+            pr_merge_method: view.last_pr_merge_method,
             panels,
         }
     }
@@ -231,7 +236,10 @@ impl SavedPanel {
         Self {
             tab,
             pane: panel.pane,
-            panel_tab: panel.tab,
+            panel_tab: match panel.tab {
+                PanelTab::PullRequest => PanelTab::Diff,
+                other => other,
+            },
             scope,
             place: panel.place.clone(),
             viewed: panel
@@ -269,7 +277,10 @@ impl SavedPanel {
         let mut panel = Panel::new(self.pane, scope);
         panel.place = self.place.clone();
         panel.follow = kept.is_none() && latest.is_some();
-        panel.tab = self.panel_tab;
+        panel.tab = match self.panel_tab {
+            PanelTab::PullRequest => PanelTab::Diff,
+            other => other,
+        };
         panel.mode = DiffMode::of_split(view.review_split);
         panel.wrap = view.review_wrap;
         panel.all_open = view.review_all_open;
@@ -632,9 +643,10 @@ impl Shown {
             view.review_split = review.split;
             view.review_full = review.full;
             view.review_files_hidden = review.files_hidden;
-            view.review_wrap = review.wrap;
+            view.review_wrap = !review.unwrap;
             view.review_hide_whitespace = review.hide_whitespace;
             view.review_all_open = review.all_open;
+            view.last_pr_merge_method = review.pr_merge_method;
         }
         view.panel_share = match &self.saved.review {
             Some(review) => review.share,

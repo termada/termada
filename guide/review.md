@@ -92,7 +92,7 @@ for the tab, so opening it there again brings them back.
 | `d` | Unified or side by side, in every panel of the window, staying on the same line |
 | `f` | Cover the panes with the panel while it has the keys, or put it back beside them |
 | `l` | Hide or show the list of files |
-| `W` | Wrap long lines of code in the unified view, or cut them at the edge again; prose always wraps |
+| `W` | Toggle line wrapping in diffs (wrapped by default; press `W` to cut long lines at the edge instead) |
 | `i` | Hide or show changes that only touch whitespace; the window keeps the choice |
 | `e` | Open the file under the cursor in `$EDITOR`, at that line |
 | `V` | Start or end a line selection; dragging with the mouse selects too |
@@ -190,17 +190,24 @@ card has three sections:
   produced by its turns, verified turn summaries, active branch discovery, or
   `report_pr` — Open/Draft first, then the 5 newest Merged/Closed PRs with a
   summary count for older ones), with live checks, review decision, and
-  comments. `↗` opens the PR in your browser locally — or copies the URL to
-  your clipboard over SSH/mosh (via OSC 52) instead of trying to launch a
-  remote browser. `Review feedback (N) ›` (shown for both the branch's PR and
-  open tracked PRs from worktrees or sibling repositories) opens a triage
-  overlay listing failing checks and actionable open review comments — hiding
-  resolved/outdated threads and automated bot timeline summaries behind `a` —
-  where you can read each comment with its diff hunk on top, expand `<details>`
-  sections with `e`, toggle checkboxes with `space`, open a comment in your
-  browser with `o`, send only the checked items (`enter`/`s`), or queue them in
-  the Diff panel (`q`) to edit before sending. Without a PR, `+` or `Create a pull request` opens one,
-  or says why it cannot (`gh` not signed in or not installed).
+  comments. Selecting a PR opens **PR Preview** inline inside the review panel
+  with three sub-tabs:
+  - **Summary**: rendered Markdown description, reviewers, labels, clickable
+    links and `<details>` disclosures (`e` or click), and live CI check chips.
+  - **Timeline**: failing checks and actionable open review comments (hiding
+    resolved/outdated threads and automated bot summaries behind `a`), with
+    diff hunks, `<details>` toggles (`e`), checkboxes (`space`), browser open
+    (`o`), immediate send to the agent (`enter`/`s`), or queue in Diff (`Q`)
+    to edit before sending.
+  - **Code**: unified pull request diff with folder-grouped file tree, `/`
+    path filter, sticky file headers, and line wrapping (`W`).
+  - Header controls adapt to the PR's GitHub state (`Squash and merge`,
+    `Enable auto-merge`, `Ready for review`, `Resolve conflicts`, overflow
+    menu `.`), with inline confirmations inside the side panel so the agent's
+    pane stays uncovered. `↗` opens the PR in your browser locally — or copies
+    the URL to your clipboard over SSH/mosh (via OSC 52). Without a PR, `+` or
+    `Create a pull request` opens one, or says why it cannot (`gh` not signed
+    in or not installed).
 - **Running**: the commands running beside the agent, a page's port on
   its right to open it, and `View all` for the panel's Processes tab.
 

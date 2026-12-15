@@ -2,30 +2,30 @@
    Search agents…       +  │  claude  Working                     ⤢ ⋯ ×  │  claude  Approval                           │  ⌂ api ▾   Turn 3 ▾  4 files · +5 −2 · 3 min · finished    ▸ Collapse all
                              │$ claude                                      │                                              │src/                       │▾ M src/store.rs ──────────────────────── +2 −1
  ▾ api   ma… ↑1 ↓2   1m +  │                                              │                                              │  M store.rs          +2 −1│      ⋯ 9 lines · impl Store { ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-     Rate limiter for … 10d │> Refactor the session store                  │                                              │A README.md           +2 −0│10 10       pub fn open(path: &Path) -> Result<›
- ▾ billing            2m +  │                                              │                                              │assets/                    │11 11           let file = File::open(path)?;
-     Invoice export      4m │  Working…                                    │                                              │  A logo.png          +0 −0│12    -         let limit = 100;
-   infra              6m +  │                                              │                                              │also changed               │   12 +         let limit = 250;
- ▾ mobile             9m +  │                                              │                                              │M Cargo.toml          +1 −1│   13 +         let cache = Cache::new(limit);
-     Offline cache      10h │                                              │                                              │                           │13 14           Ok(Self { file, limit })
-   ops               12m +  │                                              │                                              │                           │14 15       }
- ▾ search            15m +  │                                              │                                              │                           │15 16   }
-     Reindex job        15m │                                              │                                              │                           │▾ A README.md ─────────────────────────── +2 −0
- ▾ data              30m +  │                                              │                                              │                           │       ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-     Backfill events    30m │                                              │                                              │                           │    1 + # Store
-   research          45m +  │                                              │                                              │                           │    2 + A small key-value store that keeps its
- ▾ web   landing-copy 2h +  │                                              │                                              │                           │        index in memory and its values on disk,
-     Landing page copy   2h │                                              │                                              │                           │        compacting the log when it grows past
- ▾ docs               3h +  │                                              │                                              │                           │        twice its live size.
-     Release notes      10d │                                              │                                              │                           │▾ A assets/logo.png ──────────────────── binary
-     Analytics, UI, Ema… 3h │                                              │                                              │                           │      binary file
-   design              1d +  │                                              │                                              │                           │▾ M Cargo.toml ───────────── also changed +1 −1
-   auth                3d +  │                                              │                                              │                           │       ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                             │                                              │                                              │                           │ 1  1   [[package]]
- Working 6 ─────────────── ▾ │                                              │                                              │                           │ 2  2   name = "store"
-▎  Refactor the session st… │                                              │                                              │                           │ 3    - version = "0.1.0"
-▎   api           Working 1m │                                              │                                              │                           │    3 + version = "0.2.0" (no newline at end)
-~  Stripe webhook retries   │                                              │                                              │                           │
+     Rate limiter for … 10d │> Refactor the session store                  │                                              │A README.md           +2 −0│10 10       pub fn open(path: &Path) ->
+ ▾ billing            2m +  │                                              │                                              │assets/                    │        Result<Self> {
+     Invoice export      4m │  Working…                                    │                                              │  A logo.png          +0 −0│11 11           let file = File::open(path)?;
+   infra              6m +  │                                              │                                              │also changed               │12    -         let limit = 100;
+ ▾ mobile             9m +  │                                              │                                              │M Cargo.toml          +1 −1│   12 +         let limit = 250;
+     Offline cache      10h │                                              │                                              │                           │   13 +         let cache = Cache::new(limit);
+   ops               12m +  │                                              │                                              │                           │13 14           Ok(Self { file, limit })
+ ▾ search            15m +  │                                              │                                              │                           │14 15       }
+     Reindex job        15m │                                              │                                              │                           │15 16   }
+ ▾ data              30m +  │                                              │                                              │                           │▾ A README.md ─────────────────────────── +2 −0
+     Backfill events    30m │                                              │                                              │                           │       ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+   research          45m +  │                                              │                                              │                           │    1 + # Store
+ ▾ web   landing-copy 2h +  │                                              │                                              │                           │    2 + A small key-value store that keeps its
+     Landing page copy   2h │                                              │                                              │                           │        index in memory and its values on disk,
+ ▾ docs               3h +  │                                              │                                              │                           │        compacting the log when it grows past
+     Release notes      10d │                                              │                                              │                           │        twice its live size.
+     Analytics, UI, Ema… 3h │                                              │                                              │                           │▾ A assets/logo.png ──────────────────── binary
+   design              1d +  │                                              │                                              │                           │      binary file
+   auth                3d +  │                                              │                                              │                           │▾ M Cargo.toml ───────────── also changed +1 −1
+                             │                                              │                                              │                           │       ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Working 6 ─────────────── ▾ │                                              │                                              │                           │ 1  1   [[package]]
+▎  Refactor the session st… │                                              │                                              │                           │ 2  2   name = "store"
+▎   api           Working 1m │                                              │                                              │                           │ 3    - version = "0.1.0"
+~  Stripe webhook retries   │                                              │                                              │                           │    3 + version = "0.2.0" (no newline at end)
     billing       Working 2m │                                              │                                              │                           │
    Terraform plan review    │                                              │                                              │                           │
     infra         Working 6m │                                              │                                              │                           │

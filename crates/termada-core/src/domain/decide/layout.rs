@@ -274,6 +274,25 @@ pub(in crate::domain) fn decide(
                 pr: Box::new(pr),
             }]))
         }
+        Command::SessionRemovePr { pane: id, url } => {
+            let p = pane(model, *id)?;
+            let canonical = termada_proto::TrackedPr::from_url(url, 0).map(|t| t.url);
+            let matched = model.sessions.get(&p.session).and_then(|s| {
+                s.prs
+                    .iter()
+                    .find(|known| {
+                        known.url == *url || canonical.as_deref() == Some(known.url.as_str())
+                    })
+                    .map(|known| known.url.clone())
+            });
+            let Some(url) = matched else {
+                return Ok(done(Vec::new()));
+            };
+            Ok(done(vec![Event::SessionPrRemoved {
+                session: p.session,
+                url,
+            }]))
+        }
         Command::Within { scopes, command } => {
             if matches!(**command, Command::Within { .. }) {
                 return Err(invalid("a command is wrapped once"));

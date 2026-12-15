@@ -24,7 +24,7 @@ use crate::search::TextMatch;
 /// Protocol major version. A different major is refused.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// Protocol minor version. Adding a field or message raises it.
-pub const PROTOCOL_MINOR: u16 = 37;
+pub const PROTOCOL_MINOR: u16 = 38;
 
 /// What kind of program is connecting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,6 +281,9 @@ pub enum Query {
     PullRequest { pane: PaneId },
     /// One pull request looked up by its canonical URL, through `gh`.
     PullRequestByUrl { pane: PaneId, url: String },
+    /// The unified diff of a pull request fetched by URL through `gh pr diff`,
+    /// answered by `QueryReply::Diff`. Daemons from [`PR_PREVIEW_MINOR`] take it.
+    PullRequestDiff { pane: PaneId, url: String },
     /// Archived sessions, newest first.
     Archived,
     /// What freeing local transcripts would remove: the dry run.
@@ -582,6 +585,10 @@ pub const PR_TRACK_MINOR: u16 = 35;
 
 /// The first protocol minor whose daemon takes `Command::PaneUnlead`.
 pub const UNLEAD_MINOR: u16 = 36;
+
+/// The first protocol minor whose daemon returns PR preview metadata,
+/// handles `Job::PrMerge`, and answers `Query::PullRequestDiff`.
+pub const PR_PREVIEW_MINOR: u16 = 38;
 
 /// From a client to the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

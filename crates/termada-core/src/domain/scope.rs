@@ -203,6 +203,7 @@ fn acts_on(model: &Model, command: &Command) -> Acts {
         | Command::PaneWatchPr { pane, .. }
         | Command::SessionReportPr { pane, .. }
         | Command::SessionPrRedirected { pane, .. }
+        | Command::SessionRemovePr { pane, .. }
         | Command::PaneRestart { pane }
         | Command::AgentSplit { pane, .. }
         | Command::SessionSave { pane }
@@ -288,7 +289,10 @@ pub fn check_job(model: &Model, scopes: &[ScopeRoot], job: &Job) -> Result<(), C
         | Job::Tools { .. }
         | Job::PluginListings => Acts::Nothing,
         Job::WorktreeRemove { workspace, .. } => Acts::Panes(workspace_panes(model, *workspace)),
-        Job::PutAttachment { pane, .. } | Job::Triage { pane } => Acts::Panes(vec![*pane]),
+        Job::PutAttachment { pane, .. }
+        | Job::Triage { pane }
+        | Job::PrMerge { pane, .. }
+        | Job::PrAction { pane, .. } => Acts::Panes(vec![*pane]),
         Job::PluginAction(_) => Acts::Machine("a plugin's action"),
         Job::Invite { .. } => Acts::Machine("pairing"),
         Job::InstallPart(_) | Job::ReadBuild { .. } | Job::Update => {

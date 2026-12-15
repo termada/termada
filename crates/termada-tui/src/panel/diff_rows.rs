@@ -43,8 +43,8 @@ pub fn gap_above(file: &DiffFile, hunk: usize) -> Option<Gap> {
 }
 
 /// True for a file shown folded until it is unfolded: every file unless
-/// `all_open`, and even then a deleted file, whose old text is rarely what
-/// a review needs, and a lock file, which tools write.
+/// `all_open`, and even then a deleted file, a lock file, or a massive diff
+/// (> 400 changed lines) so one generated/snapshot file never hijacks scrolling.
 pub fn starts_folded(file: &DiffFile, all_open: bool) -> bool {
     const LOCKS: [&str; 10] = [
         "Cargo.lock",
@@ -58,8 +58,10 @@ pub fn starts_folded(file: &DiffFile, all_open: bool) -> bool {
         "uv.lock",
         "Gemfile.lock",
     ];
+    const HUGE_DIFF_LINES: u32 = 400;
     !all_open
         || file.status == FileStatus::Deleted
+        || file.added.saturating_add(file.removed) > HUGE_DIFF_LINES
         || file
             .path
             .file_name()

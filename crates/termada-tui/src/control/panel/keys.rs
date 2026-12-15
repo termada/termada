@@ -16,9 +16,18 @@ pub(in crate::control) fn panel_key(
     area: Rect,
     key: &KeyInput,
 ) -> Vec<Effect> {
-    if key.kind == KeyKind::Release || key.mods.contains(Mods::CTRL) || key.mods.contains(Mods::ALT)
-    {
+    if key.kind == KeyKind::Release || key.mods.contains(Mods::ALT) {
         return Vec::new();
+    }
+    let ctrl = key.mods.contains(Mods::CTRL);
+    if ctrl {
+        let allowed_ctrl = view
+            .panel()
+            .is_some_and(|p| matches!(p.tab, PanelTab::Diff | PanelTab::PullRequest))
+            && matches!(key.code, KeyCode::Char('d' | 'u'));
+        if !allowed_ctrl {
+            return Vec::new();
+        }
     }
     let body = where_drawn(view, area).map(|(_, p)| p.body);
     let page = body.map_or(1, |b| usize::from(b.height.max(1)));
@@ -26,8 +35,14 @@ pub(in crate::control) fn panel_key(
     let Some(panel) = view.tab_id().and_then(|t| view.panels.get_mut(&t)) else {
         return Vec::new();
     };
-    // Typing a Files search takes every character.
-    let typing = panel.tab == PanelTab::Files && panel.files.searching;
+    // Typing a Files search or Diff/PR Code path filter takes every character.
+    let typing = (panel.tab == PanelTab::Files && panel.files.searching)
+        || (panel.tab == PanelTab::Diff && panel.filtering)
+        || (panel.tab == PanelTab::PullRequest
+            && panel.pr.as_ref().is_some_and(|pr| {
+                pr.confirm.is_some()
+                    || (pr.sub_tab == crate::panel::PrSubTab::Code && pr.code.filtering)
+            }));
     match key.code {
         _ if typing => {}
         KeyCode::Char('q') => {
@@ -40,14 +55,16 @@ pub(in crate::control) fn panel_key(
         }
         KeyCode::Char(c @ '1'..='9') => {
             let at = usize::from(u8::try_from(c).unwrap_or(b'1') - b'1');
-            return PanelTab::ALL
+            let tabs = panel.tabs();
+            return tabs
                 .get(at)
                 .map_or_else(Vec::new, |tab| set_tab(view, *tab));
         }
         KeyCode::Tab | KeyCode::BackTab => {
+            let tabs = panel.tabs();
             let tab = panel
                 .tab
-                .step(if key.code == KeyCode::Tab { 1 } else { -1 });
+                .step_in(&tabs, if key.code == KeyCode::Tab { 1 } else { -1 });
             return set_tab(view, tab);
         }
         _ => {}
@@ -68,11 +85,53 @@ pub(in crate::control) fn panel_key(
                 Vec::new()
             });
         }
+        PanelTab::PullRequest => {
+            return super::super::pr::key(view, body.unwrap_or(area), key).unwrap_or_else(|| {
+                leave(view, narrow);
+                Vec::new()
+            });
+        }
+    }
+    if panel.filtering {
+        match key.code {
+            KeyCode::Esc => {
+                panel.filtering = false;
+                panel.set_filter(String::new());
+            }
+            KeyCode::Enter => {
+                panel.filtering = false;
+                if let Some(first) = panel.rows.iter().find_map(|r| match r {
+                    PanelRow::File(f) => Some(*f),
+                    _ => None,
+                }) {
+                    panel.unfold(first);
+                    jump_to_file(panel, first);
+                }
+            }
+            KeyCode::Backspace => {
+                let mut next = panel.filter.clone();
+                next.pop();
+                panel.set_filter(next);
+            }
+            KeyCode::Char('u') if ctrl => panel.set_filter(String::new()),
+            KeyCode::Char(c) if !ctrl => {
+                let mut next = panel.filter.clone();
+                next.push(c);
+                panel.set_filter(next);
+            }
+            _ => {}
+        }
+        return Vec::new();
     }
     let last = panel.rows.len().saturating_sub(1);
+    let half = (page / 2).max(1);
     match key.code {
         KeyCode::Esc if panel.anchor.is_some() => panel.anchor = None,
+        KeyCode::Esc if !panel.filter.is_empty() => panel.set_filter(String::new()),
         KeyCode::Esc => leave(view, narrow),
+        KeyCode::Char('/') if !ctrl => panel.filtering = true,
+        KeyCode::Char('d') if ctrl => move_to(panel, panel.cursor + half, page),
+        KeyCode::Char('u') if ctrl => move_to(panel, panel.cursor.saturating_sub(half), page),
         KeyCode::Char('V') => {
             panel.anchor = match panel.anchor {
                 Some(_) => None,
@@ -202,9 +261,6 @@ pub(in crate::control) fn panel_key(
             for panel in view.panels.values_mut() {
                 panel.wrap = wrap;
             }
-            if view.review_split {
-                view.message = Some("lines wrap in the unified view: press d".into());
-            }
         }
         KeyCode::Char('i') => {
             view.review_hide_whitespace = !view.review_hide_whitespace;
@@ -271,7 +327,7 @@ pub(in crate::control) fn set_tab(view: &mut ClientView, tab: PanelTab) -> Vec<E
     match tab {
         PanelTab::Diff => ask(view),
         PanelTab::Files => super::super::files::shown(view),
-        PanelTab::Processes => Vec::new(),
+        PanelTab::Processes | PanelTab::PullRequest => Vec::new(),
     }
 }
 

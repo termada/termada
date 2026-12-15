@@ -114,6 +114,7 @@ operations::define_operations! {
     PaneReportAgentSession(PaneReportAgentSessionParams) => "pane.report_agent_session";
     PaneReportMetadata(PaneReportMetadataParams) => "pane.report_metadata";
     PaneReportPr(PaneReportPrParams) => "pane.report_pr";
+    PaneRemovePr(PaneRemovePrParams) => "pane.remove_pr";
     PaneClearAgentAuthority(PaneClearAgentAuthorityParams) => "pane.clear_agent_authority";
     PaneReleaseAgent(PaneReleaseAgentParams) => "pane.release_agent";
     PaneClose(PaneTarget) => "pane.close";

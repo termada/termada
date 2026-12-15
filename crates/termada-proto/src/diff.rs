@@ -42,6 +42,9 @@ pub struct DiffReply {
     /// Every checkout of the repository, the main one first.
     #[serde(default)]
     pub worktrees: Vec<Checkout>,
+    /// True when the raw diff exceeded the size cap and was cut at a file boundary.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 /// A checkout of a repository.

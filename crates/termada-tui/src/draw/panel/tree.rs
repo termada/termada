@@ -7,8 +7,9 @@ use super::*;
 pub enum TreeRow {
     /// The `also changed` heading.
     Also,
-    /// A folder, heading the files in it that follow.
-    Folder(PathBuf),
+    /// A folder, heading the files in it that follow, with the number of
+    /// matching files inside it.
+    Folder(PathBuf, usize),
     /// A file, by its index in the answer, under its folder when it has
     /// one.
     File(usize),
@@ -19,7 +20,7 @@ impl TreeRow {
     pub fn file(&self) -> Option<usize> {
         match self {
             Self::File(i) => Some(*i),
-            Self::Also | Self::Folder(_) => None,
+            Self::Also | Self::Folder(..) => None,
         }
     }
 }
@@ -27,24 +28,80 @@ impl TreeRow {
 /// The file list's rows: each run of files in one folder under that
 /// folder's name, and the files others changed under `also changed`.
 pub fn tree_rows(reply: &DiffReply) -> Vec<TreeRow> {
+    tree_rows_filtered(reply, &std::collections::BTreeSet::new(), "")
+}
+
+/// Builds tree rows respecting collapsed folders (`folded_dirs`) and an
+/// optional case-insensitive path substring `filter`.
+pub fn tree_rows_filtered(
+    reply: &DiffReply,
+    folded_dirs: &std::collections::BTreeSet<PathBuf>,
+    filter: &str,
+) -> Vec<TreeRow> {
+    let needle = filter.to_ascii_lowercase();
+    let matches = |f: &DiffFile| {
+        needle.is_empty()
+            || f.path
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .contains(&needle)
+    };
+    let mut dir_counts: std::collections::HashMap<PathBuf, usize> =
+        std::collections::HashMap::new();
+    for file in reply.view.files.iter().filter(|f| matches(f)) {
+        if let Some(p) = file.path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            *dir_counts.entry(p.to_path_buf()).or_insert(0) += 1;
+        }
+    }
     let mut out = Vec::new();
-    let mut folder = None;
+    let mut folder: Option<PathBuf> = None;
+    let mut seen_also = false;
     for (i, file) in reply.view.files.iter().enumerate() {
-        let first_also = file.also && (i == 0 || !reply.view.files[i - 1].also);
-        if first_also {
+        if !matches(file) {
+            continue;
+        }
+        if file.also && !seen_also {
+            seen_also = true;
             out.push(TreeRow::Also);
             folder = None;
         }
         let parent = file.path.parent().filter(|p| !p.as_os_str().is_empty());
-        if let Some(p) = parent
-            && Some(p) != folder.as_deref()
-        {
-            out.push(TreeRow::Folder(p.to_path_buf()));
+        if let Some(p) = parent {
+            if folder.as_deref() != Some(p) {
+                let count = dir_counts.get(p).copied().unwrap_or(1);
+                out.push(TreeRow::Folder(p.to_path_buf(), count));
+            }
+            folder = Some(p.to_path_buf());
+            if needle.is_empty() && folded_dirs.contains(p) {
+                continue;
+            }
+        } else {
+            folder = None;
         }
-        folder = parent.map(Path::to_path_buf);
         out.push(TreeRow::File(i));
     }
     out
+}
+
+/// Splits `area` into `(optional_filter_bar, list_rect)` when `show_filter` is true.
+pub fn tree_list_rect(area: Rect, show_filter: bool) -> (Option<Rect>, Rect) {
+    if show_filter && area.height >= 2 {
+        let bar = Rect { height: 1, ..area };
+        let list = Rect {
+            y: area.y + 1,
+            height: area.height - 1,
+            ..area
+        };
+        (Some(bar), list)
+    } else {
+        (None, area)
+    }
+}
+
+/// Effective top offset of `rows` given an independent `scroll` position and
+/// viewport `height`.
+pub fn clamped_tree_skip(rows_len: usize, scroll: usize, height: u16) -> usize {
+    scroll.min(rows_len.saturating_sub(usize::from(height)))
 }
 
 /// Tree rows scrolled off the top so `file` shows in `height` rows.
@@ -63,22 +120,47 @@ pub(in crate::draw) fn tree(
     panel: &Panel,
     cursor: Style,
 ) {
-    let rows = tree_rows(reply);
-    let skip = tree_skip(&rows, panel.file, area.height);
-    let room = usize::from(area.width.saturating_sub(3));
-    for (y, row) in (area.y..area.bottom()).zip(rows.iter().skip(skip)) {
+    let show_filter = panel.filtering || !panel.filter.is_empty();
+    let (filter_bar, list) = tree_list_rect(area, show_filter);
+    if let Some(bar) = filter_bar {
+        let style = if panel.filtering {
+            cursor
+        } else {
+            Style::new().fg(Color::Cyan)
+        };
+        fill(buf, bar, " ", style);
+        let label = if panel.filtering {
+            format!("/ {}▏", panel.filter)
+        } else {
+            format!("/ {}", panel.filter)
+        };
+        let room = usize::from(bar.width.saturating_sub(2));
+        put(buf, bar, 0, &truncate(&label, room), style);
+        if !panel.filtering && bar.width >= 4 {
+            put(buf, bar, bar.width.saturating_sub(2), "×", dim());
+        }
+    }
+    let rows = tree_rows_filtered(reply, &panel.folded_dirs, &panel.filter);
+    let skip = clamped_tree_skip(rows.len(), panel.tree_scroll, list.height);
+    let room = usize::from(list.width.saturating_sub(3));
+    for (y, row) in (list.y..list.bottom()).zip(rows.iter().skip(skip)) {
         let line = Rect {
             y,
             height: 1,
-            ..area
+            ..list
         };
         let i = match row {
             TreeRow::Also => {
                 put(buf, line, 0, "also changed", dim());
                 continue;
             }
-            TreeRow::Folder(folder) => {
-                let name = format!("{}/", folder.to_string_lossy());
+            TreeRow::Folder(folder, count) => {
+                let folded = panel.filter.is_empty() && panel.folded_dirs.contains(folder);
+                let name = if folded {
+                    format!("▸ {}/ ({count})", folder.to_string_lossy())
+                } else {
+                    format!("{}/", folder.to_string_lossy())
+                };
                 put(buf, line, 0, &shorten_middle(&name, room), dim());
                 continue;
             }

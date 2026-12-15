@@ -1675,3 +1675,231 @@ fn the_wheel_keeps_its_place_when_the_diff_comes_again() {
         "the view moved when the diff came again"
     );
 }
+
+#[test]
+fn empty_new_turn_keeps_previous_diff_until_the_agent_edits_a_file() {
+    let mut view = view_at(200);
+    let first = add_turn(&mut view);
+    let mut r = reply();
+    r.top = Some(PathBuf::from("/srv/api"));
+    open(&mut view, DiffScope::Turn(first), r);
+    view.panel_mut().unwrap().follow = true;
+
+    // Starting a new turn with no file edits yet keeps the previous turn's diff visible.
+    let second = TurnId::new();
+    let mut running = view.model.turns[&first].clone();
+    running.id = second;
+    running.number = 4;
+    running.prompt = Some("follow-up".into());
+    running.started_ms = NOW_MS + 10_000;
+    running.ended_ms = None;
+    running.outcome = None;
+    running.authored.clear();
+    for place in &mut running.places {
+        place.end = None;
+        place.files = None;
+    }
+    let started = Event::TurnStarted { turn: running };
+    view.model.apply(&started);
+    let effects = control::panel_event(&mut view, &started);
+    let panel = view.panel().unwrap();
+    assert_eq!(panel.scope, DiffScope::Turn(first));
+    assert!(
+        panel.reply.is_some(),
+        "empty new turn must not blank out the open diff"
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::Query(Query::Diff { .. }, _))),
+        "should not re-query Diff for an empty new turn: {effects:?}"
+    );
+
+    // Once the new turn actually edits a file, follow_latest advances cleanly to Turn 4.
+    let authored = Event::TurnAuthored {
+        turn: second,
+        paths: vec![PathBuf::from("/srv/api/src/store.rs")],
+    };
+    view.model.apply(&authored);
+    let effects = control::panel_event(&mut view, &authored);
+    let panel = view.panel().unwrap();
+    assert_eq!(panel.scope, DiffScope::Turn(second));
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::Query(Query::Diff { scope, .. }, _) if *scope == DiffScope::Turn(second)
+        )),
+        "should query Diff once the new turn edits a file: {effects:?}"
+    );
+}
+
+#[test]
+fn diff_tree_unfolds_on_click_collapses_folders_filters_and_scrolls_independently() {
+    use termada_proto::{MouseButton, MouseInput, MouseKind};
+
+    let mut view = view_at(200);
+    let mut diff = String::new();
+    for i in 0..45 {
+        let dir = if i < 25 { "alpha" } else { "beta" };
+        diff.push_str(&format!(
+            "diff --git a/{dir}/f{i:02}.rs b/{dir}/f{i:02}.rs\n\
+             new file mode 100644\nindex 0000000..1111111\n\
+             --- /dev/null\n+++ b/{dir}/f{i:02}.rs\n@@ -0,0 +1,20 @@\n"
+        ));
+        for ln in 0..20 {
+            diff.push_str(&format!("+let v_{i}_{ln} = {ln};\n"));
+        }
+    }
+    let r = DiffReply {
+        top: Some(PathBuf::from("/srv/api")),
+        view: termada_review::diff::parse(diff.as_bytes()),
+        ..DiffReply::default()
+    };
+    open(&mut view, DiffScope::Uncommitted, r);
+
+    // Fold every file first so we can prove clicking a file in the tree auto-unfolds it.
+    press(&mut view, KeyCode::Char('z'));
+    assert!(
+        !view.panel().unwrap().all_open,
+        "z should collapse all files"
+    );
+
+    let panel_rect = termada_tui::draw::regions(&view, AREA).panel.unwrap();
+    let parts = termada_tui::draw::panel::parts(&view, view.panel().unwrap(), panel_rect);
+    let tree = parts.tree.expect("wide panel should show file tree");
+
+    // Clicking the first file row under `alpha/` (tree.y + 1) auto-unfolds and jumps to it.
+    control::mouse(
+        &mut view,
+        AREA,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: tree.x + 3,
+            row: tree.y + 1,
+            mods: Mods::NONE,
+        },
+    );
+    let panel = view.panel().unwrap();
+    assert_eq!(panel.file, 0);
+    assert!(
+        panel
+            .rows
+            .iter()
+            .any(|r| matches!(r, PanelRow::Line { file: 0, .. })),
+        "clicking a folded file in the tree should unfold it"
+    );
+
+    // Scrolling the wheel over the tree scrolls tree_scroll without moving body scroll.
+    let body_scroll_before = panel.scroll;
+    control::mouse(
+        &mut view,
+        AREA,
+        MouseInput {
+            kind: MouseKind::ScrollDown,
+            col: tree.x + 3,
+            row: tree.y + 2,
+            mods: Mods::NONE,
+        },
+    );
+    assert!(
+        view.panel().unwrap().tree_scroll > 0,
+        "wheel over tree should scroll the file tree"
+    );
+    assert_eq!(
+        view.panel().unwrap().scroll,
+        body_scroll_before,
+        "wheel over tree must not scroll the diff body"
+    );
+
+    // Scroll back to top of tree and click the `alpha/` folder row to collapse it.
+    view.panel_mut().unwrap().tree_scroll = 0;
+    control::mouse(
+        &mut view,
+        AREA,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: tree.x + 3,
+            row: tree.y,
+            mods: Mods::NONE,
+        },
+    );
+    assert!(
+        view.panel()
+            .unwrap()
+            .folded_dirs
+            .contains(&PathBuf::from("alpha")),
+        "clicking a folder row should collapse it"
+    );
+    let collapsed_screen = render(&view, 200, 40);
+    assert!(
+        collapsed_screen.contains("▸ alpha/ (25)"),
+        "{collapsed_screen}"
+    );
+
+    // `/` filters files by path; Esc clears the filter without leaving the panel.
+    press(&mut view, KeyCode::Char('/'));
+    for ch in "f44".chars() {
+        press(&mut view, KeyCode::Char(ch));
+    }
+    press(&mut view, KeyCode::Enter);
+    let filtered = view.panel().unwrap();
+    assert_eq!(filtered.filter, "f44");
+    assert!(!filtered.filtering);
+    assert!(
+        filtered.rows.iter().all(|r| r.file() == 44),
+        "only matching file should remain in diff rows"
+    );
+    press(&mut view, KeyCode::Esc);
+    assert!(view.panel().unwrap().focused);
+    assert!(view.panel().unwrap().filter.is_empty());
+
+    // Sticky header controls: scroll inside file 0, verify clean `▲ ▼` without
+    // `[ ] Viewed` clutter, and click `▼` to jump cleanly to file 1.
+    let panel = view.panel_mut().unwrap();
+    panel.unfold(0);
+    panel.scroll = 5;
+    panel.cursor = 6;
+    let sticky_screen = render(&view, 200, 40);
+    assert!(!sticky_screen.contains("[ ] Viewed"), "{sticky_screen}");
+    assert!(sticky_screen.contains("▲ ▼"), "{sticky_screen}");
+    let body = parts.body;
+    let line_text = sticky_screen.lines().nth(usize::from(body.y)).unwrap();
+    let next_col =
+        u16::try_from(line_text[..line_text.find("▼").unwrap()].chars().count()).unwrap();
+    control::mouse(
+        &mut view,
+        AREA,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: next_col,
+            row: body.y,
+            mods: Mods::NONE,
+        },
+    );
+    assert_eq!(
+        view.panel().unwrap().file,
+        1,
+        "clicking ▼ on the sticky header should jump to the next file"
+    );
+
+    // Side-by-side mode wraps long code lines by default so the end is never cut off.
+    let mut long_view = view_at(200);
+    let long_diff = "diff --git a/src/long.rs b/src/long.rs\n\
+         index 1111111..2222222 100644\n\
+         --- a/src/long.rs\n+++ b/src/long.rs\n@@ -1,1 +1,1 @@\n\
+         -let before = \"old_value\";\n\
+         +let after = \"a_long_line_that_must_wrap_cleanly_in_side_by_side_diff_end_marker\";\n";
+    let long_reply = DiffReply {
+        top: Some(PathBuf::from("/srv/api")),
+        view: termada_review::diff::parse(long_diff.as_bytes()),
+        ..DiffReply::default()
+    };
+    open(&mut long_view, DiffScope::Uncommitted, long_reply);
+    press(&mut long_view, KeyCode::Char('d'));
+    assert_eq!(long_view.panel().unwrap().mode, DiffMode::SideBySide);
+    let sbs = render(&long_view, 200, 40);
+    assert!(
+        sbs.contains("_marker") && !sbs.contains('›'),
+        "side-by-side diff must wrap long lines by default:\n{sbs}"
+    );
+}

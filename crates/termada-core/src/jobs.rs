@@ -163,6 +163,46 @@ pub async fn run(hub: Hub, job: Job) -> Result<JobDone, String> {
             let binary = hub.binary.clone();
             crate::blocking(move || binary.read_piece(offset)).await
         }
+        Job::PrMerge {
+            pane,
+            url,
+            method,
+            auto,
+            expected_head_oid,
+        } => {
+            let cwd = pane_cwd(&hub, pane).await;
+            let url_action = url.clone();
+            let notice = crate::blocking(move || {
+                crate::pull_request::merge_pull_request(
+                    &cwd,
+                    &url_action,
+                    method,
+                    auto,
+                    expected_head_oid.as_deref(),
+                    std::ffi::OsStr::new("gh"),
+                    std::time::Duration::from_secs(30),
+                )
+            })
+            .await?;
+            refresh_tracked_pr(&hub, pane, url).await;
+            Ok(JobDone::Notice(notice))
+        }
+        Job::PrAction { pane, url, action } => {
+            let cwd = pane_cwd(&hub, pane).await;
+            let url_action = url.clone();
+            let notice = crate::blocking(move || {
+                crate::pull_request::run_pr_action(
+                    &cwd,
+                    &url_action,
+                    action,
+                    std::ffi::OsStr::new("gh"),
+                    std::time::Duration::from_secs(30),
+                )
+            })
+            .await?;
+            refresh_tracked_pr(&hub, pane, url).await;
+            Ok(JobDone::Notice(notice))
+        }
         Job::Update => {
             let binary = hub.binary.clone();
             let log = hub.paths.logs.join("daemon.log");
@@ -386,6 +426,32 @@ fn config_file() -> Result<JobDone, String> {
         .open(&path)
         .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
     Ok(JobDone::File(path))
+}
+
+async fn pane_cwd(hub: &Hub, pane: termada_proto::PaneId) -> PathBuf {
+    hub.store
+        .model()
+        .await
+        .ok()
+        .and_then(|m| m.panes.get(&pane).map(|p| p.cwd.clone()))
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+async fn refresh_tracked_pr(hub: &Hub, pane: termada_proto::PaneId, url: String) {
+    if let Ok(pr) = crate::blocking(move || {
+        crate::pull_request::refresh_by_url(
+            &url,
+            std::ffi::OsStr::new("gh"),
+            std::time::Duration::from_secs(15),
+        )
+    })
+    .await
+    {
+        let _ = hub
+            .core
+            .execute(CommandId::new(), Command::SessionReportPr { pane, pr })
+            .await;
+    }
 }
 
 async fn workspace_cwd(

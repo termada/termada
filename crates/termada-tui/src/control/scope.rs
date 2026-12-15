@@ -58,10 +58,11 @@ impl MenuRow {
 }
 
 /// The turn Latest turn shows for `pane`'s session. Following the agent
-/// (`place` `None`): the newest, unless it ended having changed no files,
-/// then the newest that changed files; the newest when none did. A turn
-/// not yet counted counts as changing. In a picked worktree: the newest
-/// that changed files there.
+/// (`place` `None`): the newest turn that has actually changed files (so a
+/// brand-new turn that is still thinking never wipes out the previous turn's
+/// diff); falling back to an uncounted running turn only when no earlier turn
+/// has changes, then the newest turn. In a picked worktree: the newest that
+/// changed files there.
 pub fn latest_turn(view: &ClientView, pane: PaneId, place: Option<&Path>) -> Option<TurnId> {
     let session = view.model.session_in(pane)?;
     let turns = view.model.turns_of(session.id);
@@ -69,7 +70,8 @@ pub fn latest_turn(view: &ClientView, pane: PaneId, place: Option<&Path>) -> Opt
     match place {
         None => turns
             .iter()
-            .find(|t| t.changed().is_none() || t.followed_place(cwd).is_some())
+            .find(|t| t.followed_place(cwd).is_some())
+            .or_else(|| turns.iter().find(|t| t.changed().is_none()))
             .or(turns.first()),
         Some(top) => turns
             .iter()
@@ -490,7 +492,9 @@ pub(super) fn show_latest(view: &mut ClientView) -> Vec<Effect> {
 }
 
 /// Moves every panel following the latest turn to it when a newer one
-/// comes; the shown panel asks at once, the others when they show.
+/// actually has changes; a shown Diff panel asks at once, while panels on
+/// other tabs (such as PR Preview or Files) or hidden tabs update their
+/// scope silently and mark themselves stale so they refresh when opened.
 pub fn follow_latest(view: &mut ClientView) -> Vec<Effect> {
     let moves: Vec<(termada_proto::TabId, TurnId)> = view
         .panels
@@ -504,7 +508,12 @@ pub fn follow_latest(view: &mut ClientView) -> Vec<Effect> {
     let shown = view.tab_id();
     let mut effects = Vec::new();
     for (tab, turn) in moves {
-        if Some(tab) == shown {
+        let on_diff_tab = Some(tab) == shown
+            && view
+                .panels
+                .get(&tab)
+                .is_some_and(|p| p.tab == crate::panel::PanelTab::Diff);
+        if on_diff_tab {
             effects.extend(super::panel::set_scope(view, DiffScope::Turn(turn)));
             if let Some(panel) = view.panel_mut() {
                 panel.follow = true;
@@ -512,6 +521,7 @@ pub fn follow_latest(view: &mut ClientView) -> Vec<Effect> {
         } else if let Some(panel) = view.panels.get_mut(&tab) {
             panel.rescope(DiffScope::Turn(turn));
             panel.follow = true;
+            panel.stale = true;
         }
     }
     effects

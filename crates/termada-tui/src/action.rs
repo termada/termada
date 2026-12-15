@@ -391,6 +391,22 @@ pub enum Action {
     /// Start an agent beside the focused pane to find out with you what
     /// went wrong with it (`termada triage`).
     Triage,
+    /// Pick the default merge method shown on the PR Preview primary button.
+    PrSetMergeMethod(termada_proto::PrMergeMethod),
+    /// Open the PR merge chooser pre-toggled to GitHub auto-merge.
+    PrAutoMerge,
+    /// Ask to confirm a pull request lifecycle action (`ready`, `draft`,
+    /// `update-branch`, `disable-auto`, `close`, `reopen`).
+    PrLifecycle(termada_proto::PrLifecycleAction),
+    /// Copy the currently inspected pull request's URL to the clipboard.
+    PrCopyUrl,
+    /// Open the currently inspected pull request on GitHub.
+    PrOpenBrowser,
+    /// Ask the pane's agent to resolve merge conflicts on the current PR.
+    PrResolveConflicts,
+    /// Detach the currently inspected pull request from this session's list
+    /// without changing anything on GitHub.
+    PrRemoveFromChat,
 }
 
 impl Action {
@@ -559,6 +575,13 @@ impl Action {
             Self::Narrow(n) => format!("Filter the sidebar: {n:?}"),
             Self::SaveNotSaving => "Save the conversations agents aren't saving".into(),
             Self::Triage => "Find out what went wrong with this pane (triage)".into(),
+            Self::PrSetMergeMethod(m) => m.label().into(),
+            Self::PrAutoMerge => "Enable auto-merge".into(),
+            Self::PrLifecycle(a) => a.label().into(),
+            Self::PrCopyUrl => "Copy pull request URL".into(),
+            Self::PrOpenBrowser => "Open pull request on GitHub".into(),
+            Self::PrResolveConflicts => "Ask agent to resolve merge conflicts".into(),
+            Self::PrRemoveFromChat => "Remove pull request from chat".into(),
         }
     }
 }

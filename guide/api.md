@@ -366,6 +366,13 @@ Bind a GitHub pull request URL to a pane's session so Termada tracks its live st
 - `url` (string, required): The GitHub pull request URL (`https://github.com/owner/repo/pull/123`).
 - `title` (string or null, optional): Optional title before the daemon's first live refresh completes.
 
+### `pane.remove_pr`
+
+Detach a tracked pull request URL from a pane's session without changing anything on GitHub.
+
+- `pane_id` (string, required): The pane ID.
+- `url` (string, required): The tracked pull request URL to remove from the session.
+
 ### `pane.clear_agent_authority`
 
 - `pane_id` (string, required)

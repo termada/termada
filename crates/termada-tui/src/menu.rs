@@ -27,6 +27,10 @@ pub enum MenuTarget {
     TabBar,
     /// The sidebar's filter: which agents, machine, and project show.
     Filter,
+    /// The PR Preview split merge-method dropdown (`▾`).
+    PrMergeMethods(PaneId),
+    /// The PR Preview overflow actions menu (`⋯`).
+    PrActions(PaneId),
 }
 
 /// One menu line: an action, or a submenu.
@@ -273,6 +277,8 @@ pub fn items(view: &ClientView, target: MenuTarget) -> Vec<MenuItem> {
         ]),
         MenuTarget::Pane(pane) => pane_items(view, pane),
         MenuTarget::Filter => filter_items(view),
+        MenuTarget::PrMergeMethods(pane) => pr_merge_method_items(view, pane),
+        MenuTarget::PrActions(pane) => pr_action_items(view, pane),
         MenuTarget::Archived(session) => tidy([
             Some(leaf(view, "Unarchive", Action::UnarchiveSession(session))),
             Some(SEPARATOR),
@@ -602,8 +608,111 @@ pub fn point_at(view: &mut ClientView, target: MenuTarget) {
                 view.show_workspace(ws);
             }
         }
-        MenuTarget::Archived(_) | MenuTarget::Global | MenuTarget::TabBar | MenuTarget::Filter => {}
+        MenuTarget::Archived(_)
+        | MenuTarget::Global
+        | MenuTarget::TabBar
+        | MenuTarget::Filter
+        | MenuTarget::PrMergeMethods(_)
+        | MenuTarget::PrActions(_) => {}
     }
+}
+
+/// Menu items for the PR Preview split merge-method dropdown (`▾`).
+fn pr_merge_method_items(view: &ClientView, pane: PaneId) -> Vec<MenuItem> {
+    let Some(panel) = view.panel().filter(|p| p.pane == pane) else {
+        return Vec::new();
+    };
+    let Some(pr) = crate::draw::panel::pr::current_reply(view, panel).and_then(|r| r.pr.as_ref())
+    else {
+        return Vec::new();
+    };
+    let selected = crate::panel::selected_merge_method(pr, view.last_pr_merge_method);
+    let mut items: Vec<Option<MenuItem>> = crate::panel::allowed_methods(pr)
+        .into_iter()
+        .map(|method| {
+            let mark = if method == selected { "✓" } else { " " };
+            Some(leaf(
+                view,
+                &format!("{mark} {}", method.label()),
+                Action::PrSetMergeMethod(method),
+            ))
+        })
+        .collect();
+    if pr.auto_merge.is_some() {
+        items.push(Some(SEPARATOR));
+        items.push(Some(leaf(
+            view,
+            "Disable auto-merge",
+            Action::PrLifecycle(termada_proto::PrLifecycleAction::DisableAutoMerge),
+        )));
+    } else if pr.auto_merge_allowed {
+        items.push(Some(SEPARATOR));
+        items.push(Some(leaf(view, "Enable auto-merge…", Action::PrAutoMerge)));
+    }
+    tidy(items)
+}
+
+/// Menu items for the PR Preview overflow actions button (`⋯`).
+fn pr_action_items(view: &ClientView, pane: PaneId) -> Vec<MenuItem> {
+    use termada_proto::PrLifecycleAction as A;
+    let Some(panel) = view.panel().filter(|p| p.pane == pane) else {
+        return Vec::new();
+    };
+    let Some(pr) = crate::draw::panel::pr::current_reply(view, panel).and_then(|r| r.pr.as_ref())
+    else {
+        return Vec::new();
+    };
+    let open = pr.state == "OPEN";
+    let conflicting = pr.mergeable.as_deref() == Some("CONFLICTING");
+    let behind = pr.merge_state.as_deref() == Some("BEHIND");
+    let has_agent = crate::draw::panel::pr::pane_has_agent(view, pane);
+    let is_branch_pr = view
+        .facts
+        .get(&pane)
+        .and_then(|facts| facts.pull_request.reply.as_ref())
+        .and_then(|r| r.pr.as_ref())
+        .is_some_and(|bpr| crate::draw::panel::pr::same_pr_url(&bpr.url, &pr.url));
+    let tracked = !is_branch_pr
+        && view.model.session_in(pane).is_some_and(|s| {
+            s.prs
+                .iter()
+                .any(|known| crate::draw::panel::pr::same_pr_url(&known.url, &pr.url))
+        });
+    tidy([
+        (open && pr.draft).then(|| leaf(view, "Ready for review", Action::PrLifecycle(A::Ready))),
+        (open && !pr.draft).then(|| {
+            leaf(
+                view,
+                "Convert to draft",
+                Action::PrLifecycle(A::ConvertToDraft),
+            )
+        }),
+        (open && behind).then(|| leaf(view, "Update branch", Action::PrLifecycle(A::UpdateBranch))),
+        (open && pr.auto_merge.is_some()).then(|| {
+            leaf(
+                view,
+                "Disable auto-merge",
+                Action::PrLifecycle(A::DisableAutoMerge),
+            )
+        }),
+        (open && pr.auto_merge.is_none() && pr.auto_merge_allowed && !pr.draft && !conflicting)
+            .then(|| leaf(view, "Enable auto-merge…", Action::PrAutoMerge)),
+        (open && conflicting && has_agent).then(|| {
+            leaf(
+                view,
+                "Ask agent to resolve conflicts",
+                Action::PrResolveConflicts,
+            )
+        }),
+        Some(SEPARATOR),
+        Some(leaf(view, "Copy pull request URL", Action::PrCopyUrl)),
+        Some(leaf(view, "Open on GitHub ↗", Action::PrOpenBrowser)),
+        Some(SEPARATOR),
+        tracked.then(|| leaf(view, "Remove from chat", Action::PrRemoveFromChat)),
+        open.then(|| risky(view, "Close pull request", Action::PrLifecycle(A::Close))),
+        (pr.state == "CLOSED")
+            .then(|| leaf(view, "Reopen pull request", Action::PrLifecycle(A::Reopen))),
+    ])
 }
 
 /// What a drag picked up.

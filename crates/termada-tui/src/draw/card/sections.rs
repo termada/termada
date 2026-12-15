@@ -229,6 +229,7 @@ fn settled_pr_row(
     title: String,
     merged: bool,
     act: Act,
+    right_act: Act,
     detail: PrDetail,
 ) -> Row {
     let right = if merged {
@@ -245,6 +246,7 @@ fn settled_pr_row(
         Some(right),
         act,
     )
+    .with_right_act(right_act)
     .with_detail(detail)
 }
 
@@ -276,6 +278,7 @@ fn tracked_pr_rows(
             pr.number,
             label,
             state == Some("MERGED"),
+            Act::PreviewPr(Some(pr.url.clone())),
             Act::OpenUrl(pr.url.clone()),
             detail,
         )];
@@ -288,8 +291,9 @@ fn tracked_pr_rows(
                 (label, Tone::Text),
             ],
             Some(("↗", Tone::Link)),
-            Act::OpenUrl(pr.url.clone()),
+            Act::PreviewPr(Some(pr.url.clone())),
         )
+        .with_right_act(Act::OpenUrl(pr.url.clone()))
         .with_detail(detail.clone()),
     ];
     let mut line = Vec::new();
@@ -412,6 +416,7 @@ fn pr_rows(view: &ClientView, f: &ChatFacts) -> Vec<Row> {
             pr.number,
             pr.title.clone(),
             pr.state == "MERGED",
+            Act::PreviewPr(None),
             Act::OpenPr,
             PrDetail::Branch,
         )];
@@ -424,8 +429,9 @@ fn pr_rows(view: &ClientView, f: &ChatFacts) -> Vec<Row> {
                 (pr.title.clone(), Tone::Text),
             ],
             Some(("↗", Tone::Link)),
-            Act::OpenPr,
+            Act::PreviewPr(None),
         )
+        .with_right_act(Act::OpenPr)
         .with_detail(PrDetail::Branch),
     ];
     let mut line = Vec::new();

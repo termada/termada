@@ -4,6 +4,7 @@
 
 mod diff_rows;
 mod files_tab;
+mod pr;
 mod tones;
 
 use std::collections::{BTreeSet, HashMap};
@@ -21,6 +22,11 @@ use crate::file_tree::{self, Row};
 pub use diff_rows::{Gap, gap_above, rows, same_place, starts_folded, wanted};
 use diff_rows::{gap_key, in_file, keep_lines};
 pub use files_tab::{FilesTab, OpenFile};
+pub use pr::{
+    FeedbackItem, FeedbackKind, PrCodeRow, PrCodeState, PrConfirm, PrPrimaryControl, PrSubTab,
+    PrTab, allowed_methods, build_items, initial_method_index, merge_warning, primary_control,
+    selected_merge_method,
+};
 pub use tones::{CACHE_BYTES, ToneCache, fingerprint, tones_size};
 
 /// The most viewed marks a panel keeps; the oldest go first.
@@ -87,35 +93,43 @@ impl DiffMode {
 #[serde(rename_all = "snake_case")]
 pub enum PanelTab {
     /// Changes for a turn, uncommitted, or the branch. A window saved with
-    /// the plan or pull request tab, which are gone, opens here.
+    /// the plan tab, which is gone, opens here.
     #[default]
-    #[serde(alias = "plan", alias = "pull_request")]
+    #[serde(alias = "plan")]
     Diff,
     /// The repository at any turn or commit.
     Files,
     /// The commands running in the chat, with their web pages.
     #[serde(alias = "preview")]
     Processes,
+    /// Inline pull request preview; only shown while inspecting a PR.
+    PullRequest,
 }
 
 impl PanelTab {
-    /// Every tab, in order.
+    /// Always-visible tabs, in order.
     pub const ALL: [Self; 3] = [Self::Diff, Self::Files, Self::Processes];
 
-    /// The tab's name on the tab line.
+    /// The tab's default name on the tab line.
     pub fn label(self) -> &'static str {
         match self {
             Self::Diff => "Diff",
             Self::Files => "Files",
             Self::Processes => "Processes",
+            Self::PullRequest => "PR",
         }
     }
 
-    /// The tab `step` places along, wrapping around.
+    /// The tab `step` places along among `tabs`, wrapping around.
+    pub fn step_in(self, tabs: &[Self], step: isize) -> Self {
+        let at = tabs.iter().position(|t| *t == self).unwrap_or(0);
+        let len = tabs.len().cast_signed();
+        tabs[(at.cast_signed() + step).rem_euclid(len).cast_unsigned()]
+    }
+
+    /// The tab `step` places along among [`Self::ALL`], wrapping around.
     pub fn step(self, step: isize) -> Self {
-        let at = Self::ALL.iter().position(|t| *t == self).unwrap_or(0);
-        let len = Self::ALL.len().cast_signed();
-        Self::ALL[(at.cast_signed() + step).rem_euclid(len).cast_unsigned()]
+        self.step_in(&Self::ALL, step)
     }
 }
 
@@ -239,6 +253,8 @@ pub struct Panel {
     pub files: FilesTab,
     /// The Processes tab.
     pub processes: ProcessesTab,
+    /// The PR Preview tab, present only while inspecting a pull request.
+    pub pr: Option<PrTab>,
     /// What it compares.
     pub scope: DiffScope,
     /// The worktree picked, by its top folder; `None` follows the agent
@@ -258,6 +274,14 @@ pub struct Panel {
     pub all_open: bool,
     /// The file picked in the tree.
     pub file: usize,
+    /// Independent scroll offset of the file tree beside the diff.
+    pub tree_scroll: usize,
+    /// Folders collapsed in the Diff file tree.
+    pub folded_dirs: BTreeSet<PathBuf>,
+    /// Active path substring filter in the Diff tab (empty = show all files).
+    pub filter: String,
+    /// True while typing into the Diff path filter (`/`).
+    pub filtering: bool,
     /// The first body row shown.
     pub scroll: usize,
     /// The body row under the cursor.
@@ -336,6 +360,27 @@ impl Panel {
         self.relayout();
     }
 
+    /// Tabs currently shown on this panel's tab bar (`PR #N` appears only
+    /// while inspecting a pull request).
+    pub fn tabs(&self) -> Vec<PanelTab> {
+        let mut tabs = PanelTab::ALL.to_vec();
+        if self.pr.is_some() {
+            tabs.push(PanelTab::PullRequest);
+        }
+        tabs
+    }
+
+    /// Label shown on the tab bar for `tab`.
+    pub fn tab_label(&self, tab: PanelTab) -> String {
+        match tab {
+            PanelTab::PullRequest => self
+                .pr
+                .as_ref()
+                .map_or_else(|| "PR".to_owned(), PrTab::tab_label),
+            other => other.label().to_owned(),
+        }
+    }
+
     /// A panel on `pane` comparing `scope`, waiting for its first answer.
     pub fn new(pane: PaneId, scope: DiffScope) -> Self {
         Self {
@@ -343,14 +388,19 @@ impl Panel {
             tab: PanelTab::Diff,
             files: FilesTab::default(),
             processes: ProcessesTab::default(),
+            pr: None,
             scope,
             place: None,
             reply: None,
             checkouts: Vec::new(),
             mode: DiffMode::Unified,
-            wrap: false,
+            wrap: true,
             all_open: false,
             file: 0,
+            tree_scroll: 0,
+            folded_dirs: BTreeSet::new(),
+            filter: String::new(),
+            filtering: false,
             scroll: 0,
             cursor: 0,
             hscroll: 0,
@@ -382,6 +432,7 @@ impl Panel {
         fresh.tab = self.tab;
         fresh.files = std::mem::take(&mut self.files);
         fresh.processes = self.processes;
+        fresh.pr = self.pr.take();
         fresh.mode = self.mode;
         fresh.wrap = self.wrap;
         fresh.all_open = self.all_open;
@@ -390,6 +441,7 @@ impl Panel {
         fresh.folded = std::mem::take(&mut self.folded);
         fresh.opened = std::mem::take(&mut self.opened);
         fresh.viewed = std::mem::take(&mut self.viewed);
+        fresh.folded_dirs = std::mem::take(&mut self.folded_dirs);
         fresh.place = self.place.take();
         fresh.checkouts = std::mem::take(&mut self.checkouts);
         *self = fresh;
@@ -530,6 +582,62 @@ impl Panel {
         self.relayout_at(file);
     }
 
+    /// Unfolds `file` (if currently folded) and refreshes rows, keeping
+    /// cursor on `file`'s heading.
+    pub fn unfold(&mut self, file: usize) {
+        let Some(found) = self.file_at(file).cloned() else {
+            return;
+        };
+        if self.is_folded(&found) {
+            self.set_folded(&found, false);
+            self.relayout_at(file);
+        }
+    }
+
+    /// Toggles fold on `file` while preserving viewport stability: collapsing
+    /// via the sticky header lands cleanly on the file's heading at the top,
+    /// while toggling a visible heading keeps it at the same screen offset.
+    pub fn toggle_fold_stable(&mut self, file: usize, was_sticky: bool, screen_offset: usize) {
+        let Some(found) = self.file_at(file).cloned() else {
+            return;
+        };
+        self.set_folded(&found, !self.is_folded(&found));
+        self.relayout_at(file);
+        if was_sticky {
+            self.scroll = self.cursor;
+        } else {
+            self.scroll = self.cursor.saturating_sub(screen_offset);
+        }
+    }
+
+    /// Toggles whether `dir` is collapsed in the Diff file tree.
+    pub fn toggle_dir_fold(&mut self, dir: PathBuf) {
+        if !self.folded_dirs.remove(&dir) {
+            self.folded_dirs.insert(dir);
+        }
+    }
+
+    /// Updates the Diff path filter and rebuilds visible rows.
+    pub fn set_filter(&mut self, filter: String) {
+        self.filter = filter;
+        self.tree_scroll = 0;
+        self.scroll = 0;
+        self.cursor = 0;
+        self.relayout();
+    }
+
+    /// True when `file` matches the active path filter (always true when empty).
+    pub fn matches_filter(&self, file: &DiffFile) -> bool {
+        if self.filter.is_empty() {
+            return true;
+        }
+        let needle = self.filter.to_ascii_lowercase();
+        file.path
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .contains(&needle)
+    }
+
     /// Opens every file, or folds every file, forgetting each file's own
     /// fold but keeping viewed files folded; the cursor stays on its
     /// file's heading.
@@ -620,11 +728,20 @@ impl Panel {
                 })
                 .collect();
         }
-        // A folded file keeps its heading and its comments.
+        // A folded file keeps its heading and its comments; files filtered out
+        // by `/` are hidden from the diff body.
         if let Some(reply) = &self.reply {
             let folded: Vec<bool> = reply.view.files.iter().map(|f| self.is_folded(f)).collect();
+            let shown: Vec<bool> = reply
+                .view
+                .files
+                .iter()
+                .map(|f| self.matches_filter(f))
+                .collect();
             laid.retain(|r| {
-                matches!(r, PanelRow::File(_) | PanelRow::Comment { .. }) || !folded[r.file()]
+                shown[r.file()]
+                    && (matches!(r, PanelRow::File(_) | PanelRow::Comment { .. })
+                        || !folded[r.file()])
             });
         }
         self.rows = laid;

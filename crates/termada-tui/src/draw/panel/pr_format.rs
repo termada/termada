@@ -1,9 +1,12 @@
-//! Pure GitHub-style comment formatting for the PR feedback overlay.
+//! Lightweight GitHub-flavoured Markdown & HTML formatting for the PR
+//! Preview panel (both PR descriptions in Summary and review comments in
+//! Timeline).
 //!
 //! Strips HTML comments (`<!-- ... -->`) and wrapper markup outside code
 //! blocks, collapses `<details>` sections into `▸ <summary>` unless expanded,
-//! places inline diff hunks above the comment text, and renders lightweight
-//! inline Markdown (`**bold**`, `` `code` ``, `[label](url)`, headings, quotes).
+//! renders pipe tables as clean wrapped rows, places inline diff hunks above
+//! review comments, and highlights headings, bold, inline code, links, quotes,
+//! and fenced code blocks.
 
 use std::path::Path;
 
@@ -11,14 +14,50 @@ use ratatui::style::{Modifier, Style};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::navigator::age;
+use crate::panel::{FeedbackItem, FeedbackKind};
 use crate::theme::Palette;
-use crate::view::{FeedbackItem, FeedbackKind};
 
-/// One styled detail line: a sequence of `(text, style)` spans.
+/// One styled line: a sequence of `(text, style)` spans.
 pub(super) type StyledLine = Vec<(String, Style)>;
 
+/// Clickable target attached to a rendered Markdown line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum LineAction {
+    /// Toggle `<details>` block `usize`.
+    Details(usize),
+    /// Open a link or check URL in the browser.
+    OpenUrl(String),
+}
+
+/// One rendered line of Markdown prose with an optional click target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RenderedLine {
+    pub spans: StyledLine,
+    pub action: Option<LineAction>,
+}
+
+impl RenderedLine {
+    pub(super) fn plain(spans: StyledLine) -> Self {
+        Self {
+            spans,
+            action: None,
+        }
+    }
+
+    pub(super) fn blank() -> Self {
+        Self {
+            spans: Vec::new(),
+            action: None,
+        }
+    }
+
+    pub(super) fn with_action(spans: StyledLine, action: Option<LineAction>) -> Self {
+        Self { spans, action }
+    }
+}
+
 /// Known HTML tag names stripped from prose outside code spans and fences
-/// (preserves Rust generics like `Vec<String>`). Kept sorted for binary search.
+/// (preserves generics like `Vec<String>`). Kept sorted for binary search.
 #[rustfmt::skip]
 const HTML_TAGS: &[&str] = &[
     "a", "b", "blockquote", "br", "code", "dd", "del", "details", "div", "dl",
@@ -34,7 +73,6 @@ const BLOCK_BREAK_TAGS: &[&str] = &[
     "h4", "h5", "h6", "hr", "li", "ol", "p", "summary", "table", "tr", "ul",
 ];
 
-/// Sentinel prefix for a collapsed or expanded `<details>` summary line.
 const DETAILS_COLLAPSED: &str = "\x1eC:";
 const DETAILS_EXPANDED: &str = "\x1eE:";
 
@@ -69,16 +107,12 @@ pub(super) fn format_loc(path: &Path, line: Option<u32>, narrow: bool) -> String
     }
 }
 
-/// Cleaned one-line summary of a comment body for list rows (with raw markdown
-/// syntax and HTML boilerplate stripped).
+/// Cleaned one-line summary of a comment body for list rows.
 pub(super) fn single_line(body: &str) -> String {
-    let cleaned = prepare_markdown(body, false);
+    let cleaned = prepare_markdown(body, &|_| false);
     let mut parts = Vec::new();
     for line in cleaned.lines() {
-        let line = line
-            .strip_prefix(DETAILS_COLLAPSED)
-            .or_else(|| line.strip_prefix(DETAILS_EXPANDED))
-            .unwrap_or(line);
+        let line = parse_details_marker(line).map_or(line, |(_, _, title)| title);
         let stripped = strip_inline_md(line);
         let t = stripped.trim().trim_start_matches('#').trim();
         if !t.is_empty() {
@@ -92,23 +126,212 @@ pub(super) fn single_line(body: &str) -> String {
         .join(" ")
 }
 
-/// Renders the scrollable styled detail lines for one feedback item.
+/// Counts top-level `<details>` blocks in `body`.
+pub(super) fn details_count(body: &str) -> usize {
+    prepare_markdown(body, &|_| false)
+        .lines()
+        .filter(|line| parse_details_marker(line).is_some())
+        .count()
+}
+
+fn parse_details_marker(line: &str) -> Option<(bool, usize, &str)> {
+    let (expanded, rest) = if let Some(r) = line.strip_prefix(DETAILS_COLLAPSED) {
+        (false, r)
+    } else if let Some(r) = line.strip_prefix(DETAILS_EXPANDED) {
+        (true, r)
+    } else {
+        return None;
+    };
+    let (id_str, title) = rest.split_once(':')?;
+    let id = id_str.parse::<usize>().ok()?;
+    Some((expanded, id, title))
+}
+
+/// Renders Markdown prose (PR description or comment body) into wrapped styled
+/// lines with clickable `<details>` toggles and links.
+pub(super) fn markdown_lines(
+    body: &str,
+    width: usize,
+    is_expanded: &dyn Fn(usize) -> bool,
+    p: &Palette,
+) -> Vec<RenderedLine> {
+    let width = width.max(8);
+    let text = Style::new().fg(p.text);
+    let bold = text.add_modifier(Modifier::BOLD);
+    let dim = Style::new().fg(p.overlay0);
+    let code_bg = Style::new().bg(p.surface0);
+    let mut out: Vec<RenderedLine> = Vec::new();
+
+    let prepared = prepare_markdown(body, is_expanded);
+    let lines: Vec<&str> = prepared.lines().collect();
+    let mut in_fence = false;
+    let mut is_diff_fence = false;
+    let mut i = 0;
+
+    while i < lines.len() {
+        let raw_line = lines[i];
+        let trimmed = raw_line.trim();
+        if let Some(rest) = trimmed.strip_prefix("```") {
+            in_fence = !in_fence;
+            is_diff_fence = in_fence && matches!(rest.trim(), "diff" | "suggestion");
+            i += 1;
+            continue;
+        }
+        if in_fence {
+            let style = if is_diff_fence {
+                diff_line_style(raw_line, code_bg, p)
+            } else {
+                code_bg.fg(p.subtext0)
+            };
+            for wrapped in wrap_hard(raw_line, width) {
+                out.push(RenderedLine::plain(vec![(wrapped, style)]));
+            }
+            i += 1;
+            continue;
+        }
+        if let Some((expanded, block_id, summary)) = parse_details_marker(raw_line) {
+            let label = summary.trim();
+            let title = if label.is_empty() { "Details" } else { label };
+            let arrow = if expanded { "▾ " } else { "▸ " };
+            let spans = vec![
+                (arrow.to_owned(), Style::new().fg(p.accent)),
+                (
+                    title.to_owned(),
+                    Style::new().fg(p.subtext0).add_modifier(Modifier::BOLD),
+                ),
+            ];
+            for wrapped in wrap_spans(spans, width) {
+                out.push(RenderedLine::with_action(
+                    wrapped,
+                    Some(LineAction::Details(block_id)),
+                ));
+            }
+            i += 1;
+            continue;
+        }
+        if trimmed.is_empty() {
+            if out.last().is_some_and(|l| !l.spans.is_empty()) {
+                out.push(RenderedLine::blank());
+            }
+            i += 1;
+            continue;
+        }
+        // Horizontal rule (`---`, `***`, `___`).
+        if trimmed.len() >= 3
+            && (trimmed.chars().all(|c| c == '-' || c == ' ')
+                || trimmed.chars().all(|c| c == '*' || c == ' ')
+                || trimmed.chars().all(|c| c == '_' || c == ' '))
+            && trimmed.chars().filter(|c| !c.is_whitespace()).count() >= 3
+        {
+            out.push(RenderedLine::plain(vec![("─".repeat(width.min(60)), dim)]));
+            i += 1;
+            continue;
+        }
+        // Markdown pipe table: header row followed by `|---|---|` separator.
+        if is_table_row(trimmed)
+            && lines
+                .get(i + 1)
+                .is_some_and(|next| is_table_sep(next.trim()))
+        {
+            let mut rows = vec![split_table_cells(trimmed)];
+            i += 2;
+            while i < lines.len() && is_table_row(lines[i].trim()) {
+                rows.push(split_table_cells(lines[i].trim()));
+                i += 1;
+            }
+            render_table(&rows, width, p, &mut out);
+            continue;
+        }
+        if let Some(heading) = strip_heading(trimmed) {
+            push_inline_wrapped(Vec::new(), heading, bold, width, p, &mut out);
+            i += 1;
+            continue;
+        }
+        if let Some(quoted) = trimmed.strip_prefix('>') {
+            push_inline_wrapped(
+                vec![("│ ".to_owned(), dim)],
+                quoted.trim_start(),
+                Style::new().fg(p.subtext0),
+                width,
+                p,
+                &mut out,
+            );
+            i += 1;
+            continue;
+        }
+        // Task list checkboxes (`- [x] ` / `- [ ] `).
+        if let Some(rest) = trimmed
+            .strip_prefix("- [x] ")
+            .or_else(|| trimmed.strip_prefix("- [X] "))
+            .or_else(|| trimmed.strip_prefix("* [x] "))
+        {
+            push_inline_wrapped(
+                vec![("✓ ".to_owned(), Style::new().fg(p.green))],
+                rest,
+                text,
+                width,
+                p,
+                &mut out,
+            );
+            i += 1;
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("- [ ] ")
+            .or_else(|| trimmed.strip_prefix("* [ ] "))
+        {
+            push_inline_wrapped(vec![("○ ".to_owned(), dim)], rest, text, width, p, &mut out);
+            i += 1;
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+        {
+            push_inline_wrapped(vec![("• ".to_owned(), dim)], rest, text, width, p, &mut out);
+            i += 1;
+            continue;
+        }
+        push_inline_wrapped(Vec::new(), trimmed, text, width, p, &mut out);
+        i += 1;
+    }
+
+    out
+}
+
+fn push_inline_wrapped(
+    prefix: StyledLine,
+    line: &str,
+    base: Style,
+    width: usize,
+    p: &Palette,
+    out: &mut Vec<RenderedLine>,
+) {
+    let (mut spans, url) = parse_inline_md(line, base, p);
+    if !prefix.is_empty() {
+        let mut combined = prefix;
+        combined.append(&mut spans);
+        spans = combined;
+    }
+    let action = url.map(LineAction::OpenUrl);
+    for wrapped in wrap_spans(spans, width) {
+        out.push(RenderedLine::with_action(wrapped, action.clone()));
+    }
+}
+
+/// Renders the scrollable styled detail lines for one Timeline feedback item.
 pub(super) fn detail_lines(
     item: &FeedbackItem,
     now_ms: i64,
     width: usize,
-    expand_details: bool,
+    is_expanded: &dyn Fn(usize) -> bool,
     p: &Palette,
-) -> Vec<StyledLine> {
+) -> Vec<RenderedLine> {
     let width = width.max(8);
-    let bg = Style::new().bg(p.panel_bg);
-    let text = bg.fg(p.text);
-    let bold = text.add_modifier(Modifier::BOLD);
-    let dim = bg.fg(p.overlay0);
+    let dim = Style::new().fg(p.overlay0);
     let code_bg = Style::new().bg(p.surface0);
-    let mut out: Vec<StyledLine> = Vec::new();
+    let mut out: Vec<RenderedLine> = Vec::new();
 
-    // Optional metadata line.
     let mut meta = Vec::new();
     if item.at_ms > 0 {
         meta.push(age(now_ms, item.at_ms));
@@ -130,98 +353,119 @@ pub(super) fn detail_lines(
         _ => {}
     }
     if !meta.is_empty() {
-        out.push(vec![(meta.join(" · "), dim)]);
+        out.push(RenderedLine::plain(vec![(meta.join(" · "), dim)]));
     }
 
-    // Inline diff hunk on top (like GitHub's inline review box) so the reader
-    // sees the code context before the review comment.
     if let FeedbackKind::Inline { hunk, .. } = &item.kind
         && !hunk.is_empty()
     {
         for line in hunk {
             let style = diff_line_style(line, code_bg, p);
             for wrapped in wrap_hard(line, width) {
-                out.push(vec![(wrapped, style)]);
+                out.push(RenderedLine::plain(vec![(wrapped, style)]));
             }
         }
-        out.push(Vec::new());
+        out.push(RenderedLine::blank());
     }
 
-    // Cleaned and styled comment body.
-    let prepared = prepare_markdown(&item.body, expand_details);
-    let mut in_fence = false;
-    let mut is_diff_fence = false;
-    for raw_line in prepared.lines() {
-        let trimmed = raw_line.trim();
-        if let Some(rest) = trimmed.strip_prefix("```") {
-            in_fence = !in_fence;
-            is_diff_fence = in_fence && matches!(rest.trim(), "diff" | "suggestion");
-            continue;
-        }
-        if in_fence {
-            let style = if is_diff_fence {
-                diff_line_style(raw_line, code_bg, p)
-            } else {
-                code_bg.fg(p.subtext0)
-            };
-            for wrapped in wrap_hard(raw_line, width) {
-                out.push(vec![(wrapped, style)]);
-            }
-            continue;
-        }
-        if let Some(summary) = raw_line.strip_prefix(DETAILS_COLLAPSED) {
-            let label = summary.trim();
-            let title = if label.is_empty() { "Details" } else { label };
-            let spans = vec![
-                ("▸ ".to_owned(), bg.fg(p.accent)),
-                (title.to_owned(), bg.fg(p.subtext0)),
-                ("  (e to expand)".to_owned(), dim),
-            ];
-            out.extend(wrap_spans(spans, width));
-            continue;
-        }
-        if let Some(summary) = raw_line.strip_prefix(DETAILS_EXPANDED) {
-            let label = summary.trim();
-            let title = if label.is_empty() { "Details" } else { label };
-            let spans = vec![
-                ("▾ ".to_owned(), bg.fg(p.accent)),
-                (title.to_owned(), bg.fg(p.subtext0)),
-                ("  (e to collapse)".to_owned(), dim),
-            ];
-            out.extend(wrap_spans(spans, width));
-            continue;
-        }
-        if trimmed.is_empty() {
-            if out.last().is_some_and(|l| !l.is_empty()) {
-                out.push(Vec::new());
-            }
-            continue;
-        }
-        if let Some(heading) = strip_heading(trimmed) {
-            let spans = parse_inline_md(heading, bold, p);
-            out.extend(wrap_spans(spans, width));
-            continue;
-        }
-        if let Some(quoted) = trimmed.strip_prefix('>') {
-            let mut spans = vec![("│ ".to_owned(), dim)];
-            spans.extend(parse_inline_md(quoted.trim_start(), bg.fg(p.subtext0), p));
-            out.extend(wrap_spans(spans, width));
-            continue;
-        }
-        let spans = parse_inline_md(trimmed, text, p);
-        out.extend(wrap_spans(spans, width));
-    }
+    out.extend(markdown_lines(&item.body, width, is_expanded, p));
 
     if let FeedbackKind::Check { .. } = item.kind
         && let Some(url) = &item.url
     {
-        out.push(Vec::new());
+        out.push(RenderedLine::blank());
         for wrapped in wrap_hard(url, width) {
-            out.push(vec![(wrapped, bg.fg(p.blue))]);
+            out.push(RenderedLine::with_action(
+                vec![(wrapped, Style::new().fg(p.blue))],
+                Some(LineAction::OpenUrl(url.clone())),
+            ));
         }
     }
 
     out
+}
+
+fn is_table_row(line: &str) -> bool {
+    line.contains('|') && line.trim_matches('|').contains('|')
+}
+
+fn is_table_sep(line: &str) -> bool {
+    let inner = line.trim().trim_matches('|');
+    !inner.is_empty()
+        && inner.contains('-')
+        && inner
+            .chars()
+            .all(|c| matches!(c, '-' | ':' | '|' | ' ' | '\t'))
+}
+
+fn split_table_cells(line: &str) -> Vec<String> {
+    line.trim()
+        .trim_matches('|')
+        .split('|')
+        .map(|cell| strip_inline_md(cell.trim()))
+        .collect()
+}
+
+fn render_table(rows: &[Vec<String>], width: usize, p: &Palette, out: &mut Vec<RenderedLine>) {
+    let Some(headers) = rows.first() else {
+        return;
+    };
+    let dim = Style::new().fg(p.overlay0);
+    let text = Style::new().fg(p.text);
+    let bold = text.add_modifier(Modifier::BOLD);
+    // Compact stacked key: value rows when narrow; aligned columns when wide enough.
+    let cols = headers.len().max(1);
+    let col_widths: Vec<usize> = (0..cols)
+        .map(|c| {
+            rows.iter()
+                .filter_map(|r| r.get(c))
+                .map(|s| s.width())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let total_width: usize = col_widths.iter().sum::<usize>() + cols.saturating_sub(1) * 3;
+    if total_width <= width {
+        let fmt_row = |row: &[String], style: Style| -> RenderedLine {
+            let mut spans = Vec::new();
+            for (c, &w) in col_widths.iter().enumerate() {
+                if c > 0 {
+                    spans.push((" │ ".to_owned(), dim));
+                }
+                let cell = row.get(c).map(String::as_str).unwrap_or("");
+                let pad = w.saturating_sub(cell.width());
+                spans.push((format!("{cell}{}", " ".repeat(pad)), style));
+            }
+            RenderedLine::plain(spans)
+        };
+        out.push(fmt_row(headers, bold));
+        out.push(RenderedLine::plain(vec![(
+            "─".repeat(total_width.min(width)),
+            dim,
+        )]));
+        for row in rows.iter().skip(1) {
+            out.push(fmt_row(row, text));
+        }
+    } else {
+        for (idx, row) in rows.iter().skip(1).enumerate() {
+            if idx > 0 {
+                out.push(RenderedLine::plain(vec![("─".repeat(width.min(24)), dim)]));
+            }
+            for (c, cell) in row.iter().enumerate() {
+                let header = headers.get(c).map(String::as_str).unwrap_or("");
+                let mut spans = Vec::new();
+                if !header.is_empty() {
+                    spans.push((format!("{header}: "), bold));
+                }
+                spans.push((cell.clone(), text));
+                out.extend(
+                    wrap_spans(spans, width)
+                        .into_iter()
+                        .map(RenderedLine::plain),
+                );
+            }
+        }
+    }
 }
 
 fn diff_line_style(line: &str, base: Style, p: &Palette) -> Style {
@@ -245,15 +489,16 @@ fn strip_heading(line: &str) -> Option<&str> {
     }
 }
 
-/// Strips HTML comments (`<!-- ... -->`) and wrapper tags outside code blocks,
-/// collapsing `<details>` blocks into sentinel summary lines unless `expand`
-/// is true.
-pub(super) fn prepare_markdown(input: &str, expand: bool) -> String {
+pub(super) fn prepare_markdown(input: &str, is_expanded: &dyn Fn(usize) -> bool) -> String {
     let mut out = String::with_capacity(input.len());
     let mut in_fence = false;
     let mut in_comment = false;
     let mut in_inline_code = false;
     let mut details_depth: usize = 0;
+    let mut next_block_id: usize = 0;
+    let mut current_block_id: usize = 0;
+    let mut current_expanded = false;
+    let mut summary_emitted = false;
     let mut in_summary = false;
     let mut summary_buf = String::new();
 
@@ -262,14 +507,14 @@ pub(super) fn prepare_markdown(input: &str, expand: bool) -> String {
         if !in_comment && trimmed.starts_with("```") {
             in_fence = !in_fence;
             in_inline_code = false;
-            if details_depth == 0 || expand {
+            if details_depth == 0 || current_expanded {
                 out.push_str(raw_line);
                 out.push('\n');
             }
             continue;
         }
         if in_fence {
-            if details_depth == 0 || expand {
+            if details_depth == 0 || current_expanded {
                 out.push_str(raw_line);
                 out.push('\n');
             }
@@ -279,14 +524,18 @@ pub(super) fn prepare_markdown(input: &str, expand: bool) -> String {
             in_comment: &mut in_comment,
             in_inline_code: &mut in_inline_code,
             details_depth: &mut details_depth,
+            next_block_id: &mut next_block_id,
+            current_block_id: &mut current_block_id,
+            current_expanded: &mut current_expanded,
+            summary_emitted: &mut summary_emitted,
             in_summary: &mut in_summary,
             summary_buf: &mut summary_buf,
-            expand,
+            is_expanded,
         };
         process_prose_line(raw_line, &mut st, &mut out);
         if in_summary {
             summary_buf.push(' ');
-        } else if details_depth == 0 || expand {
+        } else if details_depth == 0 || current_expanded {
             out.push('\n');
         }
     }
@@ -298,9 +547,13 @@ struct ProseState<'a> {
     in_comment: &'a mut bool,
     in_inline_code: &'a mut bool,
     details_depth: &'a mut usize,
+    next_block_id: &'a mut usize,
+    current_block_id: &'a mut usize,
+    current_expanded: &'a mut bool,
+    summary_emitted: &'a mut bool,
     in_summary: &'a mut bool,
     summary_buf: &'a mut String,
-    expand: bool,
+    is_expanded: &'a dyn Fn(usize) -> bool,
 }
 
 fn process_prose_line(line: &str, st: &mut ProseState<'_>, out: &mut String) {
@@ -346,7 +599,7 @@ fn process_prose_line(line: &str, st: &mut ProseState<'_>, out: &mut String) {
         let ch = line[i..].chars().next().unwrap_or(' ');
         if *st.in_summary {
             st.summary_buf.push(ch);
-        } else if *st.details_depth == 0 || st.expand {
+        } else if *st.details_depth == 0 || *st.current_expanded {
             out.push(ch);
         }
         i += ch.len_utf8();
@@ -356,7 +609,7 @@ fn process_prose_line(line: &str, st: &mut ProseState<'_>, out: &mut String) {
 fn emit_str(s: &str, st: &mut ProseState<'_>, out: &mut String) {
     if *st.in_summary {
         st.summary_buf.push_str(s);
-    } else if *st.details_depth == 0 || st.expand {
+    } else if *st.details_depth == 0 || *st.current_expanded {
         out.push_str(s);
     }
 }
@@ -366,14 +619,22 @@ fn handle_tag(tag: &ParsedTag, st: &mut ProseState<'_>, out: &mut String) {
         ("details", false) => {
             *st.details_depth += 1;
             if *st.details_depth == 1 {
+                let id = *st.next_block_id;
+                *st.next_block_id += 1;
+                *st.current_block_id = id;
+                *st.current_expanded = (st.is_expanded)(id);
+                *st.summary_emitted = false;
                 st.summary_buf.clear();
             }
         }
         ("details", true) => {
-            if *st.details_depth == 1 && !st.summary_buf.is_empty() {
+            if *st.details_depth == 1 && !*st.summary_emitted {
                 flush_summary(st, out);
             }
             *st.details_depth = st.details_depth.saturating_sub(1);
+            if *st.details_depth == 0 {
+                *st.current_expanded = false;
+            }
             *st.in_summary = false;
         }
         ("summary", false) if *st.details_depth == 1 => {
@@ -394,7 +655,8 @@ fn flush_summary(st: &mut ProseState<'_>, out: &mut String) {
         .collect::<Vec<_>>()
         .join(" ");
     st.summary_buf.clear();
-    let prefix = if st.expand {
+    *st.summary_emitted = true;
+    let prefix = if *st.current_expanded {
         DETAILS_EXPANDED
     } else {
         DETAILS_COLLAPSED
@@ -403,6 +665,8 @@ fn flush_summary(st: &mut ProseState<'_>, out: &mut String) {
         out.push('\n');
     }
     out.push_str(prefix);
+    out.push_str(&st.current_block_id.to_string());
+    out.push(':');
     out.push_str(&title);
     out.push('\n');
 }
@@ -509,36 +773,43 @@ fn decode_entity(s: &str) -> Option<(usize, &'static str)> {
     None
 }
 
-/// Parses inline Markdown (`**bold**`, `` `code` ``, `[label](url)`) into
-/// styled spans.
-fn parse_inline_md(line: &str, base: Style, p: &Palette) -> StyledLine {
+fn parse_inline_md(line: &str, base: Style, p: &Palette) -> (StyledLine, Option<String>) {
     let bold_style = base.add_modifier(Modifier::BOLD);
     let code_style = Style::new().fg(p.blue).bg(p.surface0);
     let link_style = base.fg(p.blue);
-    inline_tokens(line)
+    let mut first_url = None;
+    let spans = inline_tokens(line)
         .into_iter()
         .map(|(kind, text)| {
             let style = match kind {
                 InlineKind::Plain => base,
                 InlineKind::Bold => bold_style,
                 InlineKind::Code => code_style,
-                InlineKind::Link => link_style,
+                InlineKind::Link(url) => {
+                    if first_url.is_none()
+                        && (url.starts_with("https://") || url.starts_with("http://"))
+                    {
+                        first_url = Some(url);
+                    }
+                    link_style
+                }
             };
             (text, style)
         })
-        .collect()
+        .collect();
+    (spans, first_url)
 }
 
 fn strip_inline_md(s: &str) -> String {
     inline_tokens(s).into_iter().map(|(_, t)| t).collect()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum InlineKind {
     Plain,
     Bold,
     Code,
-    Link,
+    Link(String),
 }
 
 fn inline_tokens(line: &str) -> Vec<(InlineKind, String)> {
@@ -577,11 +848,19 @@ fn inline_tokens(line: &str) -> Vec<(InlineKind, String)> {
             continue;
         }
         if bytes[i] == b'['
-            && let Some((label, consumed)) = parse_md_link(&line[i..])
+            && let Some((label, url, consumed)) = parse_md_link(&line[i..])
         {
             flush(&mut buf, &mut out);
-            out.push((InlineKind::Link, label.to_owned()));
+            out.push((InlineKind::Link(url.to_owned()), label.to_owned()));
             i += consumed;
+            continue;
+        }
+        if (line[i..].starts_with("https://") || line[i..].starts_with("http://"))
+            && let Some(url) = parse_bare_url(&line[i..])
+        {
+            flush(&mut buf, &mut out);
+            out.push((InlineKind::Link(url.to_owned()), url.to_owned()));
+            i += url.len();
             continue;
         }
         let ch = line[i..].chars().next().unwrap_or(' ');
@@ -592,19 +871,27 @@ fn inline_tokens(line: &str) -> Vec<(InlineKind, String)> {
     out
 }
 
-fn parse_md_link(s: &str) -> Option<(&str, usize)> {
+fn parse_md_link(s: &str) -> Option<(&str, &str, usize)> {
     let rest = s.strip_prefix('[')?;
     let close_bracket = rest.find("](")?;
     let label = &rest[..close_bracket];
     let after = &rest[close_bracket + 2..];
     let close_paren = after.find(')')?;
+    let url = after[..close_paren].trim();
     if label.is_empty() {
         return None;
     }
-    Some((label, 1 + close_bracket + 2 + close_paren + 1))
+    Some((label, url, 1 + close_bracket + 2 + close_paren + 1))
 }
 
-/// Word-wraps a single logical line of styled spans to `width` display columns.
+fn parse_bare_url(s: &str) -> Option<&str> {
+    let end = s
+        .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | ')'))
+        .unwrap_or(s.len());
+    let trimmed = s[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+    (trimmed.len() > "https://".len()).then_some(trimmed)
+}
+
 fn wrap_spans(spans: StyledLine, width: usize) -> Vec<StyledLine> {
     let mut lines: Vec<StyledLine> = Vec::new();
     let mut cur: StyledLine = Vec::new();
@@ -681,8 +968,6 @@ fn split_preserving_spaces(text: &str) -> Vec<&str> {
     out
 }
 
-/// Hard-wraps a single line at `width` display columns (for code blocks and
-/// overlong URLs).
 fn wrap_hard(text: &str, width: usize) -> Vec<String> {
     if text.is_empty() {
         return vec![String::new()];
@@ -722,31 +1007,93 @@ mod tests {
 ```rust
 fn parse() -> Option<Vec<String>> { None }
 ```";
-        let collapsed = prepare_markdown(raw, false);
+        let collapsed = prepare_markdown(raw, &|_| false);
         assert!(!collapsed.contains("bot-marker"), "{collapsed}");
         assert!(collapsed.contains("Minor"), "{collapsed}");
         assert!(collapsed.contains("`Vec<String>`"), "{collapsed}");
         assert!(
-            collapsed.contains(&format!("{DETAILS_COLLAPSED}Prompt to fix issue")),
+            collapsed.contains(&format!("{DETAILS_COLLAPSED}0:Prompt to fix issue")),
             "{collapsed}"
         );
-        assert!(
-            !collapsed.contains("Hidden details body"),
-            "collapsed details body must stay hidden: {collapsed}"
-        );
+        assert!(!collapsed.contains("Hidden details body"), "{collapsed}");
         assert!(
             collapsed.contains("fn parse() -> Option<Vec<String>>"),
             "{collapsed}"
         );
 
-        let expanded = prepare_markdown(raw, true);
+        let expanded = prepare_markdown(raw, &|id| id == 0);
         assert!(
-            expanded.contains(&format!("{DETAILS_EXPANDED}Prompt to fix issue")),
+            expanded.contains(&format!("{DETAILS_EXPANDED}0:Prompt to fix issue")),
             "{expanded}"
         );
         assert!(
             expanded.contains("Hidden details body & instructions."),
-            "expanded details body must appear: {expanded}"
+            "{expanded}"
         );
+    }
+
+    #[test]
+    fn markdown_table_renders_aligned_when_wide_and_stacked_when_narrow() {
+        let md = "| Area | Change |\n| --- | --- |\n| Panel | Add PR preview |";
+        let p = crate::theme::palette(
+            &termada_config::ThemeConfig::default(),
+            crate::theme::HostColors::default(),
+            false,
+        );
+        let wide = markdown_lines(md, 60, &|_| false, &p);
+        let wide_text: Vec<String> = wide
+            .iter()
+            .map(|l| l.spans.iter().map(|(t, _)| t.as_str()).collect())
+            .collect();
+        assert!(wide_text[0].contains("Area"), "{wide_text:?}");
+        assert!(wide_text[0].contains("│"), "{wide_text:?}");
+        assert!(wide_text[2].contains("Add PR preview"), "{wide_text:?}");
+
+        let narrow = markdown_lines(md, 20, &|_| false, &p);
+        let narrow_text: Vec<String> = narrow
+            .iter()
+            .map(|l| l.spans.iter().map(|(t, _)| t.as_str()).collect())
+            .collect();
+        assert!(
+            narrow_text.iter().any(|l| l.contains("Area: Panel")),
+            "{narrow_text:?}"
+        );
+        assert!(
+            narrow_text.iter().any(|l| l.contains("Change:")),
+            "{narrow_text:?}"
+        );
+    }
+
+    #[test]
+    fn details_toggle_independently_and_links_carry_click_urls() {
+        let raw = "See [docs](https://example.com/docs).\n\n\
+<details><summary>First</summary>\nBody one.\n</details>\n\
+<details><summary>Second</summary>\nBody two.\n</details>";
+        let p = crate::theme::palette(
+            &termada_config::ThemeConfig::default(),
+            crate::theme::HostColors::default(),
+            false,
+        );
+        assert_eq!(details_count(raw), 2);
+        let lines = markdown_lines(raw, 60, &|id| id == 1, &p);
+        assert!(
+            lines.iter().any(|l| {
+                l.action == Some(LineAction::OpenUrl("https://example.com/docs".into()))
+            })
+        );
+        assert!(lines.iter().any(|l| {
+            l.action == Some(LineAction::Details(0))
+                && l.spans.iter().any(|(t, _)| t.contains("First"))
+        }));
+        assert!(lines.iter().any(|l| {
+            l.action == Some(LineAction::Details(1))
+                && l.spans.iter().any(|(t, _)| t.contains("Second"))
+        }));
+        let joined: String = lines
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|(t, _)| t.as_str()))
+            .collect();
+        assert!(!joined.contains("Body one."), "{joined}");
+        assert!(joined.contains("Body two."), "{joined}");
     }
 }

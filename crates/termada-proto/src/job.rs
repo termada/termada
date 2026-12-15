@@ -177,6 +177,35 @@ pub enum Job {
         /// Where the piece starts in the file.
         offset: u64,
     },
+    /// Merge a pull request through `gh pr merge` on the pane's machine;
+    /// answered by `JobDone::Notice`. Daemons from [`crate::PR_PREVIEW_MINOR`]
+    /// take it.
+    PrMerge {
+        /// The pane associated with the pull request.
+        pane: PaneId,
+        /// The pull request's canonical URL.
+        url: String,
+        /// Whether to squash, create a merge commit, or rebase.
+        method: crate::PrMergeMethod,
+        /// Enable GitHub auto-merge (`--auto`) instead of merging immediately.
+        #[serde(default)]
+        auto: bool,
+        /// Expected head commit SHA (`--match-head-commit`), rejecting the
+        /// merge if new commits landed after the preview loaded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_head_oid: Option<String>,
+    },
+    /// Run a pull request lifecycle action (`gh pr ready`, `--undo`,
+    /// `update-branch`, `merge --disable-auto`, `close`, `reopen`) on the
+    /// pane's machine; answered by `JobDone::Notice`.
+    PrAction {
+        /// The pane associated with the pull request.
+        pane: PaneId,
+        /// The pull request's canonical URL.
+        url: String,
+        /// Which lifecycle action to run.
+        action: crate::PrLifecycleAction,
+    },
 }
 
 /// The most bytes of a build a single job carries.

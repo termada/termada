@@ -24,15 +24,6 @@ pub(super) fn popup_mouse(
     if let Overlay::Settings(page) = &overlay {
         return Some(settings_mouse(view, area, (**page).clone(), at, kind));
     }
-    if let Overlay::PrFeedback(state) = &overlay {
-        return Some(super::super::pr_feedback::mouse(
-            view,
-            area,
-            (**state).clone(),
-            at,
-            kind,
-        ));
-    }
     let list = matches!(
         overlay,
         Overlay::Picker(_)
@@ -118,8 +109,9 @@ pub(super) fn prompt_mouse(
     if let Some((idx, _)) = b.choices.iter().find(|(_, rect)| rect.contains(at)) {
         if let Some(crate::view::Prompt::Script { cursor, .. }) = view.prompt.as_mut() {
             *cursor = *idx;
+            return super::super::key(view, area, KeyInput::press(KeyCode::Enter));
         }
-        return super::super::key(view, area, KeyInput::press(KeyCode::Enter));
+        return Vec::new();
     }
     let (yes, no) = match &view.prompt {
         Some(crate::view::Prompt::Confirm { .. }) => (KeyCode::Char('y'), KeyCode::Esc),

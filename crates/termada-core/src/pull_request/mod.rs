@@ -16,13 +16,16 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use termada_proto::{
-    PrCheck, PrCheckState, PrComment, PrMissing, PullRequest, PullRequestReply, TrackedPr,
+    PrCheck, PrCheckState, PrComment, PrLifecycleAction, PrMergeMethod, PrMissing, PullRequest,
+    PullRequestReply, TrackedPr,
 };
 use termada_review::git::GitError;
 
 /// The fields `gh pr view` is asked for.
 const VIEW_FIELDS: &str = "number,title,url,state,isDraft,baseRefName,headRefName,\
-reviewDecision,statusCheckRollup,reviews,comments";
+reviewDecision,statusCheckRollup,reviews,comments,body,author,updatedAt,\
+reviewRequests,labels,additions,deletions,changedFiles,\
+headRefOid,mergeable,mergeStateStatus,autoMergeRequest";
 
 /// Lighter fields used when refreshing tracked PRs by URL (no comment bodies).
 const TRACK_FIELDS: &str = "number,title,url,state,isDraft,baseRefName,headRefName,\
@@ -46,10 +49,12 @@ const NO_GH: &str = "gh is not installed: install the GitHub CLI to see pull req
 const INLINE_PAGE: usize = 100;
 
 /// GraphQL query for a pull request's inline review threads (including
-/// resolved and outdated status) plus author types on timeline comments and
-/// reviews so bot summaries can be separated from code review feedback.
+/// resolved and outdated status), timeline author types (so bot summaries can
+/// be separated from code review feedback), and the repository's allowed merge
+/// methods / auto-merge setting — all in one round trip.
 const REVIEW_THREADS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { \
 repository(owner: $owner, name: $name) { \
+mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed \
 pullRequest(number: $number) { \
 reviewThreads(last: 100) { \
 pageInfo { hasPreviousPage } \
@@ -105,6 +110,161 @@ pub fn pull_request_by_url(
         },
         Err(why) => problem(top, why),
     }
+}
+
+/// Maximum diff bytes read from `gh pr diff` before cutting cleanly on a file
+/// boundary so a huge PR never exceeds protocol frame limits (`MAX_FRAME`).
+const PR_DIFF_MAX_BYTES: usize = 1 << 20;
+
+/// Validates and canonicalizes a GitHub pull request URL before forwarding it
+/// to `gh` argv so leading-dash or non-PR strings are never passed to `gh`.
+fn canonical_pr(url: &str) -> Result<TrackedPr, String> {
+    TrackedPr::from_url(url, 0).ok_or_else(|| format!("invalid pull request URL: {url}"))
+}
+
+/// Slices `raw` to at most `max_bytes` on a `diff --git ` file boundary (or a
+/// UTF-8 line boundary if the first file alone exceeds `max_bytes`).
+fn truncate_diff_at_file_boundary(raw: &str, max_bytes: usize) -> (&[u8], bool) {
+    if raw.len() <= max_bytes {
+        return (raw.as_bytes(), false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    let prefix = &raw[..end];
+    if let Some(pos) = prefix.rfind("\ndiff --git ") {
+        return (&raw.as_bytes()[..pos + 1], true);
+    }
+    if let Some(pos) = prefix.rfind('\n') {
+        return (&raw.as_bytes()[..pos + 1], true);
+    }
+    (&raw.as_bytes()[..end], true)
+}
+
+/// Fetches and parses a pull request's unified diff via `gh pr diff <url>`.
+/// Works even for cross-repo or merged PRs whose local worktree is gone.
+pub fn pull_request_diff(
+    dir: &Path,
+    url: &str,
+    gh: &OsStr,
+    limit: Duration,
+) -> termada_proto::DiffReply {
+    let tracked = match canonical_pr(url) {
+        Ok(t) => t,
+        Err(why) => {
+            return termada_proto::DiffReply {
+                problem: Some(why),
+                ..Default::default()
+            };
+        }
+    };
+    let dir = if dir.is_dir() {
+        dir.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    };
+    let raw = match run(
+        &dir,
+        gh,
+        &["pr", "diff", &tracked.url],
+        Instant::now() + limit,
+        limit,
+    ) {
+        Ok(out) => out,
+        Err(why) => {
+            return termada_proto::DiffReply {
+                problem: Some(why),
+                ..Default::default()
+            };
+        }
+    };
+    let (bytes, truncated) = truncate_diff_at_file_boundary(&raw, PR_DIFF_MAX_BYTES);
+    let view = termada_review::diff::parse(bytes);
+    termada_proto::DiffReply {
+        view,
+        truncated,
+        ..Default::default()
+    }
+}
+
+/// Merges (or arms auto-merge on) the pull request at `url` through
+/// `gh pr merge`, giving up after `limit`. When `expected_head_oid` is given,
+/// passes `--match-head-commit` so a late push cannot be silently merged.
+pub fn merge_pull_request(
+    dir: &Path,
+    url: &str,
+    method: PrMergeMethod,
+    auto: bool,
+    expected_head_oid: Option<&str>,
+    gh: &OsStr,
+    limit: Duration,
+) -> Result<String, String> {
+    let tracked = canonical_pr(url)?;
+    let dir = if dir.is_dir() {
+        dir.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    };
+    let (flag, verb) = match method {
+        PrMergeMethod::Squash => ("--squash", "squash-merged"),
+        PrMergeMethod::Merge => ("--merge", "merged"),
+        PrMergeMethod::Rebase => ("--rebase", "rebased and merged"),
+    };
+    let mut args = vec!["pr", "merge", tracked.url.as_str(), flag];
+    if auto {
+        args.push("--auto");
+    }
+    if let Some(oid) = expected_head_oid.filter(|s| !s.is_empty()) {
+        args.push("--match-head-commit");
+        args.push(oid);
+    }
+    run(&dir, gh, &args, Instant::now() + limit, limit)?;
+    let n = tracked.number;
+    Ok(if auto {
+        format!(
+            "enabled auto-merge ({}) on pull request #{n}",
+            method.short()
+        )
+    } else {
+        format!("{verb} pull request #{n}")
+    })
+}
+
+/// Runs a non-merge pull request lifecycle action via `gh` and returns a short
+/// notice for the user.
+pub fn run_pr_action(
+    dir: &Path,
+    url: &str,
+    action: PrLifecycleAction,
+    gh: &OsStr,
+    limit: Duration,
+) -> Result<String, String> {
+    let tracked = canonical_pr(url)?;
+    let dir = if dir.is_dir() {
+        dir.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    };
+    let u = tracked.url.as_str();
+    let args: Vec<&str> = match action {
+        PrLifecycleAction::Ready => vec!["pr", "ready", u],
+        PrLifecycleAction::ConvertToDraft => vec!["pr", "ready", "--undo", u],
+        PrLifecycleAction::UpdateBranch => vec!["pr", "update-branch", u],
+        PrLifecycleAction::DisableAutoMerge => vec!["pr", "merge", u, "--disable-auto"],
+        PrLifecycleAction::Close => vec!["pr", "close", u],
+        PrLifecycleAction::Reopen => vec!["pr", "reopen", u],
+    };
+    run(&dir, gh, &args, Instant::now() + limit, limit)?;
+    let subject = format!("pull request #{}", tracked.number);
+    Ok(match action {
+        PrLifecycleAction::Ready => format!("marked {subject} ready for review"),
+        PrLifecycleAction::ConvertToDraft => format!("converted {subject} to draft"),
+        PrLifecycleAction::UpdateBranch => format!("updated branch on {subject}"),
+        PrLifecycleAction::DisableAutoMerge => format!("disabled auto-merge on {subject}"),
+        PrLifecycleAction::Close => format!("closed {subject}"),
+        PrLifecycleAction::Reopen => format!("reopened {subject}"),
+    })
 }
 
 /// True when the pull request of the branch checked out at `dir` merged,
@@ -167,7 +327,7 @@ pub fn refresh_by_url(url: &str, gh: &OsStr, limit: Duration) -> Result<TrackedP
         limit,
     )?;
     let view: View = parse(&raw)?;
-    let pr = assemble(view, GraphqlPr::default());
+    let pr = assemble(view, GraphqlRepo::default());
     Ok(TrackedPr::from_pull_request(&pr, termada_proto::now_ms()))
 }
 
@@ -190,7 +350,7 @@ pub fn inspect_by_url(url: &str, gh: &OsStr, limit: Duration) -> Result<PrInspec
         .filter(|s| !s.is_empty());
     let created_ms = view.created_at.as_deref().map(millis).filter(|&ms| ms > 0);
     let merged_ms = view.merged_at.as_deref().map(millis).filter(|&ms| ms > 0);
-    let pr = assemble(view, GraphqlPr::default());
+    let pr = assemble(view, GraphqlRepo::default());
     Ok(PrInspection {
         pr: TrackedPr::from_pull_request(&pr, termada_proto::now_ms()),
         author,
@@ -448,7 +608,7 @@ pub fn discover_branch_pr(
         Err(why) => return Err(why),
     };
     let view: View = parse(&raw)?;
-    let pr = assemble(view, GraphqlPr::default());
+    let pr = assemble(view, GraphqlRepo::default());
     Ok(Some(TrackedPr::from_pull_request(
         &pr,
         termada_proto::now_ms(),
@@ -591,15 +751,15 @@ fn read_url(
     Ok(assemble(view, gql))
 }
 
-/// Fetches inline review threads (with resolved/outdated state) and timeline
-/// author types (`Bot` vs `User`) for `view`.
+/// Fetches inline review threads (with resolved/outdated state), timeline
+/// author types (`Bot` vs `User`), and repository merge settings for `view`.
 fn read_graphql(
     dir: &Path,
     view: &View,
     gh: &OsStr,
     deadline: Instant,
     limit: Duration,
-) -> Result<GraphqlPr, String> {
+) -> Result<GraphqlRepo, String> {
     let (owner_flag, owner_arg, name_flag, name_arg) = match pr_owner_repo(&view.url) {
         Some((owner, repo)) => ("-f", format!("owner={owner}"), "-f", format!("name={repo}")),
         None => (
@@ -632,7 +792,6 @@ fn read_graphql(
     Ok(parse::<GraphqlThreads>(&threads_raw)?
         .data
         .and_then(|d| d.repository)
-        .and_then(|r| r.pull_request)
         .unwrap_or_default())
 }
 
@@ -772,13 +931,35 @@ struct View {
     base_ref_name: String,
     head_ref_name: String,
     #[serde(default)]
+    body: String,
+    #[serde(default)]
     review_decision: Option<String>,
     #[serde(default)]
     author: Option<Author>,
     #[serde(default)]
     created_at: Option<String>,
     #[serde(default)]
+    updated_at: Option<String>,
+    #[serde(default)]
     merged_at: Option<String>,
+    #[serde(default)]
+    review_requests: Vec<ReviewRequest>,
+    #[serde(default)]
+    labels: Vec<Label>,
+    #[serde(default)]
+    additions: u32,
+    #[serde(default)]
+    deletions: u32,
+    #[serde(default)]
+    changed_files: u32,
+    #[serde(default)]
+    head_ref_oid: Option<String>,
+    #[serde(default)]
+    mergeable: Option<String>,
+    #[serde(default)]
+    merge_state_status: Option<String>,
+    #[serde(default)]
+    auto_merge_request: Option<AutoMergeRequest>,
     #[serde(default)]
     status_check_rollup: Vec<Rollup>,
     #[serde(default)]
@@ -786,6 +967,40 @@ struct View {
     /// The conversation's comments, not on a line.
     #[serde(default)]
     comments: Vec<Talk>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoMergeRequest {
+    #[serde(default)]
+    merge_method: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ReviewRequest {
+    #[serde(default)]
+    login: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    slug: Option<String>,
+}
+
+impl ReviewRequest {
+    fn display_name(&self) -> Option<String> {
+        self.login
+            .as_deref()
+            .or(self.name.as_deref())
+            .or(self.slug.as_deref())
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    }
+}
+
+#[derive(Deserialize)]
+struct Label {
+    #[serde(default)]
+    name: String,
 }
 
 /// One entry of `statusCheckRollup`: a check run or a commit status.
@@ -858,8 +1073,17 @@ struct GraphqlData {
 }
 
 #[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 struct GraphqlRepo {
-    #[serde(rename = "pullRequest", default)]
+    #[serde(default)]
+    merge_commit_allowed: Option<bool>,
+    #[serde(default)]
+    squash_merge_allowed: Option<bool>,
+    #[serde(default)]
+    rebase_merge_allowed: Option<bool>,
+    #[serde(default)]
+    auto_merge_allowed: Option<bool>,
+    #[serde(default)]
     pull_request: Option<GraphqlPr>,
 }
 
@@ -983,7 +1207,19 @@ struct ThreadComment {
 }
 
 /// The reply's pull request from the two answers.
-fn assemble(view: View, gql: GraphqlPr) -> PullRequest {
+fn assemble(view: View, repo: GraphqlRepo) -> PullRequest {
+    let mut allowed_merge_methods = Vec::new();
+    if repo.squash_merge_allowed == Some(true) {
+        allowed_merge_methods.push(PrMergeMethod::Squash);
+    }
+    if repo.merge_commit_allowed == Some(true) {
+        allowed_merge_methods.push(PrMergeMethod::Merge);
+    }
+    if repo.rebase_merge_allowed == Some(true) {
+        allowed_merge_methods.push(PrMergeMethod::Rebase);
+    }
+    let auto_merge_allowed = repo.auto_merge_allowed == Some(true);
+    let gql = repo.pull_request.unwrap_or_default();
     let threads = gql.review_threads;
     let bot_logins: std::collections::HashSet<String> = gql
         .comments
@@ -999,6 +1235,39 @@ fn assemble(view: View, gql: GraphqlPr) -> PullRequest {
         bot_logins.contains(&author.to_ascii_lowercase()) || body.trim_start().starts_with("<!--")
     };
     let comments_capped = threads.page_info.has_previous_page || threads.nodes.len() >= INLINE_PAGE;
+    let mut reviewers: Vec<String> = Vec::new();
+    let mut push_reviewer = |name: String| {
+        if !name.is_empty() && !reviewers.iter().any(|r| r.eq_ignore_ascii_case(&name)) {
+            reviewers.push(name);
+        }
+    };
+    for req in &view.review_requests {
+        if let Some(name) = req.display_name() {
+            push_reviewer(name);
+        }
+    }
+    let author_login = view
+        .author
+        .as_ref()
+        .map(|a| a.login.as_str())
+        .filter(|s| !s.is_empty());
+    for rev in &view.reviews {
+        if let Some(a) = &rev.author
+            && !a.login.is_empty()
+            && Some(a.login.as_str()) != author_login
+            && !bot_logins.contains(&a.login.to_ascii_lowercase())
+        {
+            push_reviewer(a.login.clone());
+        }
+    }
+    let labels: Vec<String> = view
+        .labels
+        .into_iter()
+        .map(|l| l.name)
+        .filter(|n| !n.is_empty())
+        .collect();
+    let author = view.author.map(|a| a.login).filter(|s| !s.is_empty());
+    let updated_ms = view.updated_at.as_deref().map(millis).filter(|&ms| ms > 0);
     let reviews = view
         .reviews
         .into_iter()
@@ -1066,6 +1335,13 @@ fn assemble(view: View, gql: GraphqlPr) -> PullRequest {
         });
     let mut comments: Vec<PrComment> = reviews.chain(talk).chain(inline).collect();
     comments.sort_by_key(|c| c.at_ms);
+    let head_oid = view.head_ref_oid.filter(|s| !s.is_empty());
+    let mergeable = view.mergeable.filter(|s| !s.is_empty());
+    let merge_state = view.merge_state_status.filter(|s| !s.is_empty());
+    let auto_merge = view
+        .auto_merge_request
+        .and_then(|r| r.merge_method)
+        .and_then(|m| PrMergeMethod::from_github(&m));
     PullRequest {
         number: view.number,
         title: view.title,
@@ -1078,6 +1354,20 @@ fn assemble(view: View, gql: GraphqlPr) -> PullRequest {
         checks: view.status_check_rollup.into_iter().map(check).collect(),
         comments,
         comments_capped,
+        body: view.body,
+        author,
+        updated_ms,
+        reviewers,
+        labels,
+        additions: view.additions,
+        deletions: view.deletions,
+        changed_files: view.changed_files,
+        head_oid,
+        mergeable,
+        merge_state,
+        auto_merge,
+        allowed_merge_methods,
+        auto_merge_allowed,
     }
 }
 
@@ -1758,5 +2048,243 @@ fi"#
         assert_eq!(prs[0].merged_ms, None);
         assert_eq!(prs[1].number, 161);
         assert!(prs[1].merged_ms.is_some());
+    }
+
+    #[test]
+    fn pr_preview_metadata_fields_parse_from_view() {
+        let s = Setup::new();
+        let view = r###"{
+            "number": 42,
+            "title": "Add PR preview",
+            "url": "https://github.com/acme/app/pull/42",
+            "state": "OPEN",
+            "isDraft": false,
+            "baseRefName": "main",
+            "headRefName": "feat/preview",
+            "body": "## Summary\n\nPreview PRs inline.",
+            "author": {"login": "alice"},
+            "updatedAt": "2026-01-02T03:04:05Z",
+            "reviewRequests": [
+                {"login": "bob"},
+                {"name": "core-team"}
+            ],
+            "labels": [
+                {"name": "ui"},
+                {"name": "enhancement"}
+            ],
+            "additions": 120,
+            "deletions": 14,
+            "changedFiles": 5,
+            "headRefOid": "abc123def456",
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN",
+            "autoMergeRequest": {"mergeMethod": "SQUASH"},
+            "reviewDecision": "APPROVED",
+            "statusCheckRollup": [],
+            "reviews": [
+                {"author": {"login": "carol"}, "state": "APPROVED", "body": "", "submittedAt": "2026-01-02T02:00:00Z"}
+            ],
+            "comments": []
+        }"###;
+        let graphql = r#"{"data":{"repository":{"mergeCommitAllowed":false,"squashMergeAllowed":true,"rebaseMergeAllowed":true,"autoMergeAllowed":true,"pullRequest":{"reviewThreads":{"pageInfo":{"hasPreviousPage":false},"nodes":[]},"comments":{"nodes":[]},"reviews":{"nodes":[]}}}}}"#;
+        let pr = pr(s.run(&s.gh(view, graphql), LIMIT));
+        assert_eq!(pr.body, "## Summary\n\nPreview PRs inline.");
+        assert_eq!(pr.author.as_deref(), Some("alice"));
+        assert!(pr.updated_ms.is_some());
+        assert_eq!(pr.reviewers, vec!["bob", "core-team", "carol"]);
+        assert_eq!(pr.labels, vec!["ui", "enhancement"]);
+        assert_eq!(pr.additions, 120);
+        assert_eq!(pr.deletions, 14);
+        assert_eq!(pr.changed_files, 5);
+        assert_eq!(pr.head_oid.as_deref(), Some("abc123def456"));
+        assert_eq!(pr.mergeable.as_deref(), Some("MERGEABLE"));
+        assert_eq!(pr.merge_state.as_deref(), Some("CLEAN"));
+        assert_eq!(pr.auto_merge, Some(PrMergeMethod::Squash));
+        assert_eq!(
+            pr.allowed_merge_methods,
+            vec![PrMergeMethod::Squash, PrMergeMethod::Rebase]
+        );
+        assert!(pr.auto_merge_allowed);
+    }
+
+    #[test]
+    fn merge_and_lifecycle_actions_invoke_gh_with_expected_flags() {
+        let s = Setup::new();
+        let script = s.bin.path().join("fake-gh");
+        let log = s.bin.path().join("args.txt");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\n", log.display()),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perm = std::fs::metadata(&script).unwrap().permissions();
+            perm.set_mode(0o755);
+            std::fs::set_permissions(&script, perm).unwrap();
+        }
+        let notice = merge_pull_request(
+            s.repo.path(),
+            "https://github.com/acme/app/pull/42",
+            PrMergeMethod::Squash,
+            false,
+            Some("deadbeef"),
+            script.as_os_str(),
+            LIMIT,
+        )
+        .unwrap();
+        assert_eq!(notice, "squash-merged pull request #42");
+        let recorded = std::fs::read_to_string(&log).unwrap();
+        let args: Vec<&str> = recorded.lines().collect();
+        assert_eq!(
+            args,
+            vec![
+                "pr",
+                "merge",
+                "https://github.com/acme/app/pull/42",
+                "--squash",
+                "--match-head-commit",
+                "deadbeef",
+            ]
+        );
+
+        let notice = merge_pull_request(
+            s.repo.path(),
+            "https://github.com/acme/app/pull/42",
+            PrMergeMethod::Rebase,
+            true,
+            Some("deadbeef"),
+            script.as_os_str(),
+            LIMIT,
+        )
+        .unwrap();
+        assert_eq!(notice, "enabled auto-merge (rebase) on pull request #42");
+        let recorded = std::fs::read_to_string(&log).unwrap();
+        let args: Vec<&str> = recorded.lines().collect();
+        assert_eq!(
+            args,
+            vec![
+                "pr",
+                "merge",
+                "https://github.com/acme/app/pull/42",
+                "--rebase",
+                "--auto",
+                "--match-head-commit",
+                "deadbeef",
+            ]
+        );
+
+        let url = "https://github.com/acme/app/pull/42";
+        for (action, want_notice, want_args) in [
+            (
+                PrLifecycleAction::Ready,
+                "marked pull request #42 ready for review",
+                vec!["pr", "ready", url],
+            ),
+            (
+                PrLifecycleAction::ConvertToDraft,
+                "converted pull request #42 to draft",
+                vec!["pr", "ready", "--undo", url],
+            ),
+            (
+                PrLifecycleAction::UpdateBranch,
+                "updated branch on pull request #42",
+                vec!["pr", "update-branch", url],
+            ),
+            (
+                PrLifecycleAction::DisableAutoMerge,
+                "disabled auto-merge on pull request #42",
+                vec!["pr", "merge", url, "--disable-auto"],
+            ),
+            (
+                PrLifecycleAction::Close,
+                "closed pull request #42",
+                vec!["pr", "close", url],
+            ),
+            (
+                PrLifecycleAction::Reopen,
+                "reopened pull request #42",
+                vec!["pr", "reopen", url],
+            ),
+        ] {
+            let notice =
+                run_pr_action(s.repo.path(), url, action, script.as_os_str(), LIMIT).unwrap();
+            assert_eq!(notice, want_notice);
+            let recorded = std::fs::read_to_string(&log).unwrap();
+            assert_eq!(recorded.lines().collect::<Vec<_>>(), want_args);
+        }
+    }
+
+    #[test]
+    fn pull_request_diff_parses_unified_diff_output() {
+        let s = Setup::new();
+        let script = s.bin.path().join("fake-gh-diff");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncat <<'EOF'\ndiff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,3 @@\n pub fn limit() -> usize {\n-    100\n+    250\n }\nEOF\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perm = std::fs::metadata(&script).unwrap().permissions();
+            perm.set_mode(0o755);
+            std::fs::set_permissions(&script, perm).unwrap();
+        }
+        let reply = pull_request_diff(
+            s.repo.path(),
+            "https://github.com/acme/app/pull/42",
+            script.as_os_str(),
+            LIMIT,
+        );
+        assert!(reply.problem.is_none(), "{:?}", reply.problem);
+        assert_eq!(reply.view.files.len(), 1);
+        assert_eq!(reply.view.files[0].path, PathBuf::from("src/lib.rs"));
+        assert_eq!(reply.view.files[0].added, 1);
+        assert_eq!(reply.view.files[0].removed, 1);
+        assert!(!reply.truncated);
+    }
+
+    #[test]
+    fn pr_gh_helpers_reject_non_pr_or_flag_like_urls() {
+        let s = Setup::new();
+        let fake = s.bin.path().join("never-run");
+        for bad in ["--help", "-R", "not-a-url", "https://example.com/foo/bar"] {
+            let diff = pull_request_diff(s.repo.path(), bad, fake.as_os_str(), LIMIT);
+            assert!(diff.problem.is_some(), "expected error for {bad}");
+            assert!(
+                merge_pull_request(
+                    s.repo.path(),
+                    bad,
+                    PrMergeMethod::Squash,
+                    false,
+                    None,
+                    fake.as_os_str(),
+                    LIMIT,
+                )
+                .is_err()
+            );
+            assert!(
+                run_pr_action(
+                    s.repo.path(),
+                    bad,
+                    PrLifecycleAction::Close,
+                    fake.as_os_str(),
+                    LIMIT,
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn truncate_diff_cuts_cleanly_at_file_boundary() {
+        let a = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+new\n";
+        let b = "diff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ b/b.rs\n@@ -1 +1 @@\n-x\n+y\n";
+        let combined = format!("{a}{b}");
+        let (cut, truncated) = truncate_diff_at_file_boundary(&combined, a.len() + 10);
+        assert!(truncated);
+        assert_eq!(std::str::from_utf8(cut).unwrap(), a);
     }
 }

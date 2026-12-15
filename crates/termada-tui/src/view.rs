@@ -268,6 +268,8 @@ pub struct ClientView {
     pub review_wrap: bool,
     /// Review panels leave out changes that only touch whitespace.
     pub review_hide_whitespace: bool,
+    /// Last merge method picked in the PR Preview merge chooser.
+    pub last_pr_merge_method: Option<termada_proto::PrMergeMethod>,
     /// Review panels show every file open, rather than folded to its
     /// heading.
     pub review_all_open: bool,
@@ -452,8 +454,9 @@ impl ClientView {
             review_split: false,
             review_full: false,
             review_files_hidden: false,
-            review_wrap: false,
+            review_wrap: true,
             review_hide_whitespace: false,
+            last_pr_merge_method: None,
             review_all_open: false,
             panel_share: None,
             resizing_panel: false,

@@ -42,7 +42,8 @@ impl MenuBox {
 }
 
 /// The boxes of an open menu: the first at `at`, each submenu beside the
-/// item that opened it, all kept on `screen`.
+/// item that opened it, all kept inside its bounds (`screen`, or the review
+/// panel for PR header dropdowns so they never spill over the agent pane).
 pub fn boxes(
     view: &ClientView,
     screen: Rect,
@@ -50,6 +51,12 @@ pub fn boxes(
     at: Position,
     cursor: &[usize],
 ) -> Vec<MenuBox> {
+    let bounds = match target {
+        MenuTarget::PrMergeMethods(_) | MenuTarget::PrActions(_) => {
+            super::regions(view, screen).panel.unwrap_or(screen)
+        }
+        _ => screen,
+    };
     let mut out = Vec::new();
     let mut items = menu::items(view, target);
     let mut origin = at;
@@ -63,11 +70,17 @@ pub fn boxes(
             .max()
             .unwrap_or(0);
         // A space each side, and the box; at least 14 wide.
-        let width = layout::cells(widest + 4).max(14).min(screen.width);
-        let height = layout::cells(items.len() + 2).min(screen.height);
+        let width = layout::cells(widest + 4).max(14).min(bounds.width);
+        let height = layout::cells(items.len() + 2).min(bounds.height);
         let rect = Rect {
-            x: origin.x.min(screen.right().saturating_sub(width)),
-            y: origin.y.min(screen.bottom().saturating_sub(height)),
+            x: origin
+                .x
+                .max(bounds.x)
+                .min(bounds.right().saturating_sub(width)),
+            y: origin
+                .y
+                .max(bounds.y)
+                .min(bounds.bottom().saturating_sub(height)),
             width,
             height,
         };

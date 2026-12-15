@@ -75,12 +75,16 @@ pub enum Act {
     More,
     /// Expands or collapses older merged/closed pull requests.
     ToggleSettledPrs,
-    /// Opens the pull request's page.
+    /// Opens the pull request's page on GitHub.
     OpenPr,
-    /// Opens a tracked pull request's page by URL.
+    /// Opens a tracked pull request's page on GitHub by URL.
     OpenUrl(String),
-    /// Opens the triage overlay for a pull request's failing checks and
-    /// comments (`None` for the branch-local PR, `Some(url)` for a tracked PR).
+    /// Opens the PR Preview panel (`None` for the branch-local PR, `Some(url)`
+    /// for a tracked PR) on Summary.
+    PreviewPr(Option<String>),
+    /// Opens the PR Preview panel on Timeline for a pull request's failing
+    /// checks and comments (`None` for the branch-local PR, `Some(url)` for a
+    /// tracked PR).
     ReviewFeedback(Option<String>),
     /// Signs `gh` in, in a pane.
     SignIn,
@@ -113,6 +117,8 @@ pub struct Row {
     pub right: Option<(String, Tone)>,
     /// What it does when chosen; `None` for text alone.
     pub act: Option<Act>,
+    /// Optional separate action when clicking the right-hand label (e.g. `↗`).
+    pub right_act: Option<Act>,
     /// True for the line between two sections.
     pub divider: bool,
     /// Optional pull-request detail for the hover popover.
@@ -136,6 +142,7 @@ impl Row {
             spans,
             right: right.map(|(t, tone)| (t.to_owned(), tone)),
             act: Some(act),
+            right_act: None,
             divider: false,
             detail: None,
         }
@@ -147,6 +154,7 @@ impl Row {
             spans: vec![(title.to_owned(), Tone::Heading)],
             right: right.map(|(t, tone)| (t.to_owned(), tone)),
             act,
+            right_act: None,
             divider: false,
             detail: None,
         }
@@ -169,6 +177,11 @@ impl Row {
 
     pub(super) fn with_detail(mut self, detail: PrDetail) -> Self {
         self.detail = Some(detail);
+        self
+    }
+
+    pub(super) fn with_right_act(mut self, act: Act) -> Self {
+        self.right_act = Some(act);
         self
     }
 }
@@ -590,8 +603,23 @@ pub fn hit(view: &ClientView, screen: Rect, at: Position) -> Option<Option<(usiz
         return None;
     }
     Some(l.lines.into_iter().find_map(|line| {
-        (widened(line.rect).contains(at))
-            .then_some(line.act_index.zip(line.row.act))
-            .flatten()
+        if !widened(line.rect).contains(at) {
+            return None;
+        }
+        let act = if let (Some((text, _)), Some(right_act)) = (&line.row.right, &line.row.right_act)
+        {
+            let right_start = line
+                .rect
+                .x
+                .saturating_add(line.rect.width.saturating_sub(layout::cols(text)));
+            if at.x >= right_start {
+                Some(right_act.clone())
+            } else {
+                line.row.act
+            }
+        } else {
+            line.row.act
+        };
+        line.act_index.zip(act)
     }))
 }

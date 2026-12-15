@@ -20,7 +20,7 @@ mod navigator;
 mod new_chat;
 mod panel;
 mod plugins;
-mod pr_feedback;
+mod pr;
 mod processes;
 mod saving;
 mod scope;
@@ -58,6 +58,7 @@ pub use panel::{
     REFRESH_MS, comment_note, panel_event, panel_tick, put_back_prompt, refresh_panel,
     restore_question,
 };
+pub use pr::{on_merge_done as pr_merge_done, pr_list};
 pub use scope::{AUTOMATIC, MenuRow, base_rows, latest_turn, menu_rows};
 pub use search::{asked as search_asked, lost as search_lost};
 pub use storage::storage_done;
@@ -207,6 +208,8 @@ pub enum QueryFor {
     PullRequest { pane: PaneId },
     /// Full pull request details fetched by URL for an open tracked PR.
     TrackedPullRequest { pane: PaneId, url: String },
+    /// Full pull request diff for the PR Preview `Code` sub-tab.
+    PullRequestDiff { pane: PaneId, url: String },
     /// Open the review base picker.
     Branches { pane: PaneId },
     /// Open the link under a ctrl+click.
@@ -235,6 +238,7 @@ impl QueryFor {
                 | Self::Processes { .. }
                 | Self::PullRequest { .. }
                 | Self::TrackedPullRequest { .. }
+                | Self::PullRequestDiff { .. }
                 | Self::Branches { .. }
         )
     }
@@ -373,6 +377,29 @@ pub enum Effect {
     /// Ask the focused machine for the plugins on GitHub, for the Plugins
     /// page's Browse.
     BrowsePlugins,
+    /// Merge (or arm auto-merge on) a pull request on `pane`'s machine via `gh pr merge`.
+    PrMerge {
+        /// The pane associated with the pull request.
+        pane: PaneId,
+        /// Canonical PR URL.
+        url: String,
+        /// Merge method (`Squash`, `Merge`, or `Rebase`).
+        method: termada_proto::PrMergeMethod,
+        /// Enable GitHub auto-merge (`--auto`) instead of merging immediately.
+        auto: bool,
+        /// Expected head commit SHA (`--match-head-commit`), when known.
+        expected_head_oid: Option<String>,
+    },
+    /// Run a pull request lifecycle action on `pane`'s machine
+    /// (`ready`, `draft`, `update-branch`, `disable-auto`, `close`, `reopen`).
+    PrAction {
+        /// The pane associated with the pull request.
+        pane: PaneId,
+        /// Canonical PR URL.
+        url: String,
+        /// Lifecycle action to execute.
+        action: termada_proto::PrLifecycleAction,
+    },
 }
 
 /// Git work for a worktree workspace.
@@ -505,7 +532,9 @@ pub fn paste(view: &mut ClientView, text: String) -> Vec<Effect> {
             typed.push_str(&one_line(&text));
             return Vec::new();
         }
-        Some(Prompt::Confirm { .. } | Prompt::Script { .. }) => return refuse(view),
+        Some(Prompt::Confirm { .. } | Prompt::Script { .. }) => {
+            return refuse(view);
+        }
         None => {}
     }
     if view.panel().is_some_and(|p| p.focused) {
@@ -577,6 +606,9 @@ pub fn on_query(
             result,
         ) => {
             card::on_reply(view, purpose, result);
+        }
+        (QueryFor::PullRequestDiff { pane, url }, result) => {
+            pr::on_diff_reply(view, pane, &url, result);
         }
         (QueryFor::Branches { pane }, Ok(QueryReply::Branches(branches))) => {
             scope::on_branches(view, pane, branches);

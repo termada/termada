@@ -74,6 +74,7 @@ impl Model {
             | Event::SessionPlanned { .. }
             | Event::SessionPrUpdated { .. }
             | Event::SessionPrRedirected { .. }
+            | Event::SessionPrRemoved { .. }
             | Event::SessionNoticeDelivered { .. }
             | Event::SessionArchived { .. }
             | Event::SessionUnarchived { .. }

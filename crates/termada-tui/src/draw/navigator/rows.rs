@@ -421,11 +421,30 @@ pub(super) fn session_title(
         },
         fixed: false,
     });
-    let end = if *tree && agent.is_some() {
+    let mut end = if *tree && agent.is_some() {
         state_and_age(buf, line, view, (*pane, *status, "", Some(*at_ms))).saturating_sub(1)
     } else {
         line.width.saturating_sub(1)
     };
+    // Subtle `⑂ #N` pill for sessions with an open PR on desktop widths that
+    // leave comfortable room for the session title (never crushing a narrow
+    // sidebar title or 46-col phone row).
+    if view.width_class != crate::layout::WidthClass::Phone
+        && let Some((pill, colour)) = open_pr_pill(view, *pane, &p)
+    {
+        let pill_w = layout::cols(&pill);
+        let prefix_w: u16 = tokens
+            .iter()
+            .map(|t| layout::cols(t.sep) + layout::cols(&t.text))
+            .sum();
+        let title_fits_whole = 1 + under + prefix_w + 2 + pill_w <= end;
+        let wide_sidebar = line.width >= 34 && end > 1 + under + pill_w + 2 + 16;
+        if title_fits_whole || wide_sidebar {
+            let at = end.saturating_sub(pill_w);
+            put(buf, line, at, &pill, Style::new().fg(colour));
+            end = at.saturating_sub(1);
+        }
+    }
     // An agent on its own branch, such as in a worktree, after its
     // name; it takes at most a third of the row, so the name keeps
     // the room, and none when that is too little to read.
@@ -541,4 +560,65 @@ pub(super) fn archived(look: Look, buf: &mut Buffer, row: &NavRow, part: u16) {
     };
     let room = usize::from(line.width.saturating_sub(3));
     put(buf, line, 3, &truncate(title, room), secondary);
+}
+
+/// Returns a compact `⑂ #N` pill and status colour for the first open pull
+/// request attached to `pane`, or `None` when none is open.
+fn open_pr_pill(
+    view: &ClientView,
+    pane: termada_proto::PaneId,
+    p: &Palette,
+) -> Option<(String, ratatui::style::Color)> {
+    let glyph = if view.effective_icons() == termada_config::Icons::Nerd {
+        "\u{f407}"
+    } else {
+        "⑂"
+    };
+    if let Some(session) = view.model.session_in(pane)
+        && let Some(pr) = session
+            .prs
+            .iter()
+            .find(|pr| pr.state.as_deref() == Some("OPEN"))
+    {
+        let colour = if pr.checks_failed > 0 {
+            p.red
+        } else if pr.checks_pending > 0 {
+            p.yellow
+        } else if pr.checks_passed > 0 {
+            p.green
+        } else {
+            p.overlay1
+        };
+        return Some((format!("{glyph} #{}", pr.number), colour));
+    }
+    if let Some(pr) = view
+        .facts
+        .get(&pane)
+        .and_then(|f| f.pr())
+        .filter(|pr| pr.state == "OPEN")
+    {
+        let failed = pr
+            .checks
+            .iter()
+            .any(|c| c.state == termada_proto::PrCheckState::Failed);
+        let pending = pr
+            .checks
+            .iter()
+            .any(|c| c.state == termada_proto::PrCheckState::Pending);
+        let passed = pr
+            .checks
+            .iter()
+            .any(|c| c.state == termada_proto::PrCheckState::Passed);
+        let colour = if failed {
+            p.red
+        } else if pending {
+            p.yellow
+        } else if passed {
+            p.green
+        } else {
+            p.overlay1
+        };
+        return Some((format!("{glyph} #{}", pr.number), colour));
+    }
+    None
 }

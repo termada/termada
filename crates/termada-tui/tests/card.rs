@@ -91,6 +91,23 @@ fn pr() -> PullRequest {
             },
         ],
         comments_capped: false,
+        body: "## Summary\n\nRaise the store limit for larger payloads.".into(),
+        author: Some("alice".into()),
+        updated_ms: Some(NOW_MS - HOUR_MS),
+        reviewers: vec!["bob".into()],
+        labels: vec!["core".into()],
+        additions: 18,
+        deletions: 4,
+        changed_files: 2,
+        head_oid: Some("abc123def".into()),
+        mergeable: Some("MERGEABLE".into()),
+        merge_state: Some("BLOCKED".into()),
+        auto_merge: None,
+        allowed_merge_methods: vec![
+            termada_proto::PrMergeMethod::Squash,
+            termada_proto::PrMergeMethod::Merge,
+        ],
+        auto_merge_allowed: false,
     }
 }
 
@@ -270,27 +287,223 @@ fn card_draws_the_branch_pull_request_and_next_step() {
 }
 
 #[test]
-fn enter_on_the_pull_request_opens_it() {
+fn enter_on_the_pull_request_opens_pr_preview_and_merge_prompt() {
     let mut view = view_at(200);
     card_with(&mut view, pr());
-    choose(&mut view, &Act::OpenPr);
-    assert_eq!(
-        press(&mut view, KeyCode::Enter),
-        vec![Effect::Open("https://example.com/pull/12".into())]
+    // Before opening a PR, the panel has no dead PR tab.
+    assert!(view.panel().is_none());
+
+    choose(&mut view, &Act::PreviewPr(None));
+    let effects = press(&mut view, KeyCode::Enter);
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::Query(Query::PullRequestByUrl { url, .. }, _)
+                if url == "https://example.com/pull/12"
+        )),
+        "{effects:?}"
     );
     assert_eq!(view.overlay, None);
+    let panel = view.panel().expect("PR preview panel should open");
+    assert_eq!(panel.tab, termada_tui::panel::PanelTab::PullRequest);
+    assert!(panel.focused);
+
+    let screen = render(&view, 200, 40);
+    for want in [
+        "PR #12",
+        "Raise the store limit",
+        "Open",
+        "main ← work",
+        "+18",
+        "-4",
+        "@bob",
+        "core",
+        "Raise the store limit for larger payloads.",
+        "Squash and merge",
+    ] {
+        assert!(screen.contains(want), "missing {want:?}\n{screen}");
+    }
+
+    // Pressing `m` opens the inline confirm drawer inside the PR side panel
+    // (never a center-screen modal); `s` selects Squash, `Enter` confirms with
+    // the expected head commit SHA, and completion clears `merging`.
+    press(&mut view, KeyCode::Char('m'));
+    assert!(
+        view.prompt.is_none(),
+        "PR merge confirm must stay inside the side panel, not open a global modal"
+    );
+    assert!(matches!(
+        view.panel().unwrap().pr.as_ref().unwrap().confirm,
+        Some(termada_tui::panel::PrConfirm::Merge { number: 12, .. })
+    ));
+    let drawer = render(&view, 200, 40);
+    let panel_rect = termada_tui::draw::regions(&view, AREA).panel.unwrap();
+    let (confirm_y, confirm_x) = drawer
+        .lines()
+        .enumerate()
+        .find_map(|(y, line)| {
+            line.find("Confirm squash and merge")
+                .map(|b| (y, line[..b].chars().count()))
+        })
+        .expect("inline Confirm squash and merge button missing");
+    assert!(
+        u16::try_from(confirm_x).unwrap() >= panel_rect.x
+            && u16::try_from(confirm_y).unwrap() > panel_rect.y,
+        "confirm button must be drawn inside the PR side panel"
+    );
+    let selected = press(&mut view, KeyCode::Char('s'));
+    assert!(selected.is_empty(), "selecting a method must not merge yet");
+    let merged = press(&mut view, KeyCode::Enter);
+    assert_eq!(
+        merged,
+        vec![Effect::PrMerge {
+            pane: pane(&view),
+            url: "https://example.com/pull/12".into(),
+            method: termada_proto::PrMergeMethod::Squash,
+            auto: false,
+            expected_head_oid: Some("abc123def".into()),
+        }]
+    );
+    assert!(view.panel().unwrap().pr.as_ref().unwrap().merging);
+    let p = pane(&view);
+    let _ = termada_tui::control::pr_merge_done(
+        &mut view,
+        p,
+        "https://example.com/pull/12".into(),
+        Ok("squash-merged pull request #12".into()),
+    );
+    assert!(!view.panel().unwrap().pr.as_ref().unwrap().merging);
 }
 
 #[test]
-fn review_feedback_opens_overlay_and_sends_checked_items() {
+fn draft_and_conflicting_prs_show_state_appropriate_actions() {
+    let mut view = view_at(200);
+    let mut draft_pr = pr();
+    draft_pr.draft = true;
+    card_with(&mut view, draft_pr);
+    choose(&mut view, &Act::PreviewPr(None));
+    press(&mut view, KeyCode::Enter);
+
+    let screen = render(&view, 200, 40);
+    assert!(
+        screen.contains("Ready"),
+        "draft PR should offer Ready\n{screen}"
+    );
+    assert!(
+        screen.contains("Draft"),
+        "draft PR should show Draft pill\n{screen}"
+    );
+
+    // Pressing `m` on a draft PR asks to mark ready for review, not merge.
+    press(&mut view, KeyCode::Char('m'));
+    let effects = press(&mut view, KeyCode::Char('y'));
+    assert_eq!(
+        effects,
+        vec![Effect::PrAction {
+            pane: pane(&view),
+            url: "https://example.com/pull/12".into(),
+            action: termada_proto::PrLifecycleAction::Ready,
+        }]
+    );
+
+    // A conflicting PR shows Resolve conflicts and offers to hand conflict
+    // resolution to the pane's agent.
+    let mut view2 = view_at(200);
+    let mut conflict_pr = pr();
+    conflict_pr.mergeable = Some("CONFLICTING".into());
+    card_with(&mut view2, conflict_pr);
+    choose(&mut view2, &Act::PreviewPr(None));
+    press(&mut view2, KeyCode::Enter);
+    let screen2 = render(&view2, 200, 40);
+    assert!(
+        screen2.contains("Resolve conflicts"),
+        "conflicting PR should show Resolve conflicts\n{screen2}"
+    );
+    press(&mut view2, KeyCode::Char('m'));
+    let sent = press(&mut view2, KeyCode::Char('y'));
+    assert!(
+        sent.iter().any(|e| matches!(
+            e,
+            Effect::Command(Command::CommentAdd { text, .. }, _) if text.contains("merge conflicts")
+        )),
+        "confirming conflict resolution should queue a prompt for the agent: {sent:?}"
+    );
+    assert!(
+        sent.iter()
+            .any(|e| matches!(e, Effect::Command(Command::CommentSend { .. }, _))),
+        "confirming conflict resolution should send the prompt immediately: {sent:?}"
+    );
+}
+
+#[test]
+fn pr_preview_menus_switch_merge_method_live_and_run_lifecycle_actions() {
+    let mut view = view_at(200);
+    let mut behind_pr = pr();
+    behind_pr.merge_state = Some("BEHIND".into());
+    card_with(&mut view, behind_pr);
+    choose(&mut view, &Act::PreviewPr(None));
+    press(&mut view, KeyCode::Enter);
+
+    // Default button shows the first allowed method (`Squash and merge`).
+    let initial = render(&view, 200, 40);
+    assert!(initial.contains("Squash and merge"), "{initial}");
+
+    // `M` opens the merge-method menu; choosing the second option switches the
+    // header button live to `Merge commit`.
+    press(&mut view, KeyCode::Char('M'));
+    let method_menu = render(&view, 200, 40);
+    assert!(method_menu.contains("✓ Squash and merge"), "{method_menu}");
+    assert!(method_menu.contains("Merge commit"), "{method_menu}");
+    press(&mut view, KeyCode::Down);
+    press(&mut view, KeyCode::Enter);
+    let switched = render(&view, 200, 40);
+    assert!(switched.contains("Merge commit"), "{switched}");
+
+    // `.` opens the overflow actions menu with lifecycle actions.
+    press(&mut view, KeyCode::Char('.'));
+    let more_menu = render(&view, 200, 40);
+    for want in [
+        "Convert to draft",
+        "Update branch",
+        "Copy pull request URL",
+        "Close pull request",
+    ] {
+        assert!(more_menu.contains(want), "missing {want:?}\n{more_menu}");
+    }
+    // Selecting the first item (`Convert to draft`) prompts and runs PrAction.
+    press(&mut view, KeyCode::Enter);
+    let effects = press(&mut view, KeyCode::Char('y'));
+    assert_eq!(
+        effects,
+        vec![Effect::PrAction {
+            pane: pane(&view),
+            url: "https://example.com/pull/12".into(),
+            action: termada_proto::PrLifecycleAction::ConvertToDraft,
+        }]
+    );
+}
+
+#[test]
+fn review_feedback_opens_pr_timeline_and_sends_checked_items() {
     let mut view = view_at(200);
     card_with(&mut view, pr());
     choose(&mut view, &Act::ReviewFeedback(None));
-    // Opening Review feedback does not send immediately.
-    assert!(press(&mut view, KeyCode::Enter).is_empty());
-    assert!(matches!(view.overlay, Some(Overlay::PrFeedback(_))));
+    // Opening Review feedback opens the PR Preview panel on Timeline without sending.
+    let opened = press(&mut view, KeyCode::Enter);
+    assert!(
+        !opened
+            .iter()
+            .any(|e| matches!(e, Effect::Command(Command::CommentSend { .. }, _)))
+    );
+    assert_eq!(view.overlay, None);
+    let panel = view.panel().expect("PR preview panel should open");
+    assert_eq!(panel.tab, termada_tui::panel::PanelTab::PullRequest);
+    assert_eq!(
+        panel.pr.as_ref().map(|t| t.sub_tab),
+        Some(termada_tui::panel::PrSubTab::Timeline)
+    );
 
-    // Confirming inside the overlay sends all checked items.
+    // Confirming inside Timeline sends all checked items.
     let got = press(&mut view, KeyCode::Enter);
     assert_eq!(
         got,
@@ -317,12 +530,11 @@ fn review_feedback_opens_overlay_and_sends_checked_items() {
             send(&view),
         ]
     );
-    assert_eq!(view.overlay, None);
     assert_eq!(view.note.as_deref(), Some("sent 3 to the agent's queue"));
 }
 
 #[test]
-fn pr_feedback_overlay_filters_resolved_toggles_and_sends_subset() {
+fn pr_timeline_filters_resolved_toggles_and_sends_subset() {
     let mut view = view_at(200);
     let mut pr = pr();
     pr.comments.push(PrComment {
@@ -345,20 +557,23 @@ fn pr_feedback_overlay_filters_resolved_toggles_and_sends_subset() {
     choose(&mut view, &Act::ReviewFeedback(None));
     press(&mut view, KeyCode::Enter);
     let desktop = render(&view, 200, 40);
-    assert!(desktop.contains("3/3 selected"), "{desktop}");
-    assert!(desktop.contains("[ +1 resolved ]"), "{desktop}");
+    assert!(desktop.contains("Send to agent (3)"), "{desktop}");
+    assert!(desktop.contains("Show resolved (+1)"), "{desktop}");
     assert!(!desktop.contains("Already fixed."), "{desktop}");
 
     // Uncheck the failing check (index 0) and send only the remaining 2 comments.
     press(&mut view, KeyCode::Char(' '));
     let after_uncheck = render(&view, 200, 40);
-    assert!(after_uncheck.contains("2/3 selected"), "{after_uncheck}");
+    assert!(
+        after_uncheck.contains("Send to agent (2)"),
+        "{after_uncheck}"
+    );
 
     // `a` toggles resolved comments into view without checking them.
     press(&mut view, KeyCode::Char('a'));
     let showing_all = render(&view, 200, 40);
     assert!(showing_all.contains("[resolved]"), "{showing_all}");
-    assert!(showing_all.contains("2/4 selected"), "{showing_all}");
+    assert!(showing_all.contains("Send to agent (2)"), "{showing_all}");
 
     let got = press(&mut view, KeyCode::Char('s'));
     assert_eq!(
@@ -383,7 +598,7 @@ fn pr_feedback_overlay_filters_resolved_toggles_and_sends_subset() {
 }
 
 #[test]
-fn pr_feedback_overlay_queues_in_diff_opens_url_and_cancels_cleanly() {
+fn pr_timeline_queues_in_diff_opens_url_and_unfocuses_cleanly() {
     let mut view = view_at(200);
     card_with(&mut view, pr());
     choose(&mut view, &Act::ReviewFeedback(None));
@@ -397,13 +612,16 @@ fn pr_feedback_overlay_queues_in_diff_opens_url_and_cancels_cleanly() {
         opened,
         vec![Effect::Open("https://example.com/pull/12#r1".into())]
     );
-    assert!(matches!(view.overlay, Some(Overlay::PrFeedback(_))));
+    assert_eq!(
+        view.panel().map(|p| p.tab),
+        Some(termada_tui::panel::PanelTab::PullRequest)
+    );
 
-    // Esc closes without sending or queuing anything.
+    // Esc hands focus back to the pane without sending or queuing anything.
     assert!(press(&mut view, KeyCode::Esc).is_empty());
-    assert_eq!(view.overlay, None);
+    assert!(!view.panel().unwrap().focused);
 
-    // Reopen and queue in Diff (`q`): emits CommentAdd without CommentSend and opens Diff on Branch.
+    // Reopen and queue in Diff (`Q`): emits CommentAdd without CommentSend and opens Diff on Branch.
     let p = pane(&view);
     control::toggle_card(&mut view, p);
     choose(&mut view, &Act::ReviewFeedback(None));
@@ -411,7 +629,7 @@ fn pr_feedback_overlay_queues_in_diff_opens_url_and_cancels_cleanly() {
     press(&mut view, KeyCode::Char(' ')); // uncheck failing check
     press(&mut view, KeyCode::Down);
     press(&mut view, KeyCode::Char(' ')); // uncheck bob's comment -> only alice checked
-    let queued = press(&mut view, KeyCode::Char('q'));
+    let queued = press(&mut view, KeyCode::Char('Q'));
     assert!(
         queued.contains(&add(
             &view,
@@ -427,13 +645,12 @@ fn pr_feedback_overlay_queues_in_diff_opens_url_and_cancels_cleanly() {
         "{queued:?}"
     );
     assert!(!queued.contains(&send(&view)), "{queued:?}");
-    assert_eq!(view.overlay, None);
     let panel = view.panel().expect("diff panel should open on branch");
     assert_eq!(panel.scope, DiffScope::Branch);
 }
 
 #[test]
-fn pr_feedback_on_shell_pane_allows_reading_without_sending() {
+fn pr_timeline_on_shell_pane_allows_reading_without_sending() {
     let mut view = view_at(200);
     let session = view.focused_session().unwrap().id;
     view.model.sessions.get_mut(&session).unwrap().agent = None;
@@ -442,7 +659,7 @@ fn pr_feedback_on_shell_pane_allows_reading_without_sending() {
     press(&mut view, KeyCode::Enter);
     let got = render(&view, 200, 40);
     assert!(got.contains("no agent in this pane"), "{got}");
-    assert!(!got.contains("[ Send"), "{got}");
+    assert!(!got.contains("Send to agent"), "{got}");
     assert!(press(&mut view, KeyCode::Enter).is_empty());
     assert_eq!(
         view.message.as_deref(),
@@ -451,7 +668,7 @@ fn pr_feedback_on_shell_pane_allows_reading_without_sending() {
 }
 
 #[test]
-fn pr_feedback_overlay_renders_at_phone_width_without_reverse_video() {
+fn pr_preview_renders_at_phone_width_without_reverse_video() {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::style::Modifier;
@@ -481,20 +698,20 @@ fn pr_feedback_overlay_renders_at_phone_width_without_reverse_video() {
     }
     let text = render(&view, 46, 30);
     for want in [
-        "#12 Raise the store limit",
-        "3/3",
+        "PR #12",
+        "Raise the store limit",
         "Use a constant here.",
         "-    100",
         "+    250",
-        "[ Send 3 ]",
-        "[ Queue ]",
+        "Send (3)",
+        "Queue",
     ] {
         assert!(text.contains(want), "missing {want:?}\n{text}");
     }
 }
 
 #[test]
-fn pr_feedback_overlay_cleans_html_and_scrolls_long_comments_with_mouse_and_keys() {
+fn pr_timeline_cleans_html_and_scrolls_long_comments_with_mouse_and_keys() {
     use ratatui::layout::{Position, Rect};
     use termada_proto::{Mods, MouseInput, MouseKind};
 
@@ -545,8 +762,8 @@ fn pr_feedback_overlay_cleans_html_and_scrolls_long_comments_with_mouse_and_keys
     assert!(!top.contains("<!-- bot-marker -->"), "{top}");
     assert!(!top.contains("Final actionable paragraph."), "{top}");
 
-    // Mouse wheel over the detail pane scrolls the comment without moving list cursor.
-    let detail_pos = Position::new(80, 24);
+    // Mouse wheel over the detail pane inside the right-hand panel scrolls without moving list cursor.
+    let detail_pos = Position::new(135, 24);
     for _ in 0..40 {
         control::mouse(
             &mut view,
@@ -673,6 +890,7 @@ fn open_tracked_pr_fetches_feedback_by_url_and_hides_automated_summaries_by_defa
             },
         ],
         comments_capped: false,
+        ..Default::default()
     };
     control::on_query(
         &mut view,
@@ -696,15 +914,15 @@ fn open_tracked_pr_fetches_feedback_by_url_and_hides_automated_summaries_by_defa
     choose(&mut view, &Act::ReviewFeedback(Some(tracked_url)));
     press(&mut view, KeyCode::Enter);
     let overlay = render(&view, 200, 40);
-    assert!(overlay.contains("1/1 selected"), "{overlay}");
-    assert!(overlay.contains("[ +1 hidden ]"), "{overlay}");
+    assert!(overlay.contains("Send to agent (1)"), "{overlay}");
+    assert!(overlay.contains("Show resolved (+1)"), "{overlay}");
     assert!(overlay.contains("Handle empty input here."), "{overlay}");
     assert!(!overlay.contains("Walkthrough"), "{overlay}");
 
     // Pressing `a` reveals hidden bot summaries (still unchecked).
     press(&mut view, KeyCode::Char('a'));
     let revealed = render(&view, 200, 40);
-    assert!(revealed.contains("1/2 selected"), "{revealed}");
+    assert!(revealed.contains("Send to agent (1)"), "{revealed}");
     assert!(revealed.contains("[bot]"), "{revealed}");
     assert!(revealed.contains("Walkthrough"), "{revealed}");
 
@@ -783,13 +1001,23 @@ fn card_lists_all_session_tracked_prs_with_live_state_and_opens_them() {
     }
     choose(
         &mut view,
-        &Act::OpenUrl("https://github.com/acme/web/pull/88".into()),
+        &Act::PreviewPr(Some("https://github.com/acme/web/pull/88".into())),
     );
-    assert_eq!(
-        press(&mut view, KeyCode::Enter),
-        vec![Effect::Open("https://github.com/acme/web/pull/88".into())]
+    let effects = press(&mut view, KeyCode::Enter);
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::Query(
+                Query::PullRequestByUrl { url, .. },
+                QueryFor::TrackedPullRequest { .. }
+            ) if url == "https://github.com/acme/web/pull/88"
+        )),
+        "{effects:?}"
     );
     assert_eq!(view.overlay, None);
+    let panel = view.panel().expect("PR preview panel should open");
+    assert_eq!(panel.tab, termada_tui::panel::PanelTab::PullRequest);
+    assert_eq!(panel.pr.as_ref().map(|t| t.number), Some(88));
 }
 
 #[test]
@@ -1053,5 +1281,776 @@ fn review_from_clean_feature_branch_opens_branch_diff_and_shows_branch_name() {
     assert!(
         label.starts_with("feat/widget vs "),
         "expected branch name in review scope label, got {label:?}"
+    );
+}
+
+#[test]
+fn card_pr_arrow_opens_browser_and_sidebar_shows_open_pr_pill_with_room() {
+    use termada_proto::{MouseButton, MouseInput, MouseKind, TrackedPr};
+
+    let mut view = view_at(200);
+    let session = view.focused_session().unwrap().id;
+    view.model.sessions.get_mut(&session).unwrap().title = Some("Portal".into());
+    let mut tracked = TrackedPr::from_url("https://github.com/acme/web/pull/156", NOW_MS).unwrap();
+    tracked.title = Some("Improve preview".into());
+    tracked.state = Some("OPEN".into());
+    tracked.checks_passed = 2;
+    view.model.sessions.get_mut(&session).unwrap().prs = vec![tracked];
+
+    // Desktop sidebar shows the subtle PR pill beside a short title.
+    let desktop = render(&view, 200, 40);
+    assert!(
+        desktop.contains("#156"),
+        "expected sidebar PR pill:\n{desktop}"
+    );
+
+    // 46-col phone view never crowds the session row with a PR pill.
+    let mut phone_view = view_at(46);
+    let phone_session = phone_view.focused_session().unwrap().id;
+    phone_view
+        .model
+        .sessions
+        .get_mut(&phone_session)
+        .unwrap()
+        .title = Some("Portal".into());
+    phone_view
+        .model
+        .sessions
+        .get_mut(&phone_session)
+        .unwrap()
+        .prs = view.model.sessions.get(&session).unwrap().prs.clone();
+    let phone = render(&phone_view, 46, 30);
+    assert!(
+        !phone.contains("#156"),
+        "PR pill must not appear on 46-col phone:\n{phone}"
+    );
+
+    // Open card and click the right-hand `↗` icon: opens browser directly instead of PR Preview.
+    let p = pane(&view);
+    branch(&mut view, status());
+    answer(&mut view, PullRequestReply::default());
+    control::toggle_card(&mut view, p);
+    let layout = termada_tui::draw::card::layout(&view, AREA, p, 0, false, false);
+    let pr_line = layout
+        .lines
+        .iter()
+        .find(|l| l.row.spans.iter().any(|(t, _)| t.contains("#156")))
+        .expect("missing #156 row");
+    let clicked_arrow = control::mouse(
+        &mut view,
+        AREA,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: pr_line.rect.right().saturating_sub(1),
+            row: pr_line.rect.y,
+            mods: Default::default(),
+        },
+    );
+    assert_eq!(
+        clicked_arrow,
+        vec![Effect::Open("https://github.com/acme/web/pull/156".into())]
+    );
+    assert!(view.panel().is_none());
+}
+
+#[test]
+fn pr_preview_code_subtab_lazily_fetches_and_renders_pr_diff() {
+    use termada_proto::{DiffFile, DiffLine, DiffReply, DiffView, FileStatus, Hunk, LineKind};
+
+    let mut view = view_at(200);
+    card_with(&mut view, pr());
+    choose(&mut view, &Act::PreviewPr(None));
+    press(&mut view, KeyCode::Enter);
+
+    // Step from Summary -> Timeline -> Code; Code lazily queries PullRequestDiff.
+    assert!(press(&mut view, KeyCode::Char('l')).is_empty());
+    let asked = press(&mut view, KeyCode::Char('l'));
+    let p = pane(&view);
+    assert_eq!(
+        asked,
+        vec![Effect::Query(
+            Query::PullRequestDiff {
+                pane: p,
+                url: "https://example.com/pull/12".into(),
+            },
+            QueryFor::PullRequestDiff {
+                pane: p,
+                url: "https://example.com/pull/12".into(),
+            },
+        )]
+    );
+
+    let reply = DiffReply {
+        view: DiffView {
+            files: vec![DiffFile {
+                path: PathBuf::from("src/store.rs"),
+                status: FileStatus::Modified,
+                binary: false,
+                added: 1,
+                removed: 1,
+                also: false,
+                hunks: vec![Hunk {
+                    header: "fn limit()".into(),
+                    lines: vec![
+                        DiffLine {
+                            kind: LineKind::Removed,
+                            old: Some(10),
+                            new: None,
+                            text: "    100".into(),
+                            words: Vec::new(),
+                            no_newline: false,
+                        },
+                        DiffLine {
+                            kind: LineKind::Added,
+                            old: None,
+                            new: Some(10),
+                            text: "    250".into(),
+                            words: Vec::new(),
+                            no_newline: false,
+                        },
+                    ],
+                }],
+                id: String::new(),
+                withheld: None,
+            }],
+        },
+        ..Default::default()
+    };
+    control::on_query(
+        &mut view,
+        QueryFor::PullRequestDiff {
+            pane: p,
+            url: "https://example.com/pull/12".into(),
+        },
+        Ok(QueryReply::Diff(reply)),
+    );
+
+    let desktop = render(&view, 200, 40);
+    for want in ["Code (1)", "src/store.rs", "-    100", "+    250"] {
+        assert!(desktop.contains(want), "missing {want:?}\n{desktop}");
+    }
+
+    // Enter folds the file heading cleanly, hiding its diff lines.
+    press(&mut view, KeyCode::Enter);
+    let folded = render(&view, 200, 40);
+    assert!(folded.contains("▸ M src/store.rs"), "{folded}");
+    assert!(!folded.contains("+    250"), "{folded}");
+}
+
+#[test]
+fn pr_preview_details_ci_chips_links_and_header_crumb_respond_to_clicks_and_ctrl_scroll() {
+    use ratatui::layout::Position;
+    use termada_proto::{Mods, MouseButton, MouseInput, MouseKind};
+
+    let mut view = view_at(160);
+    let mut rich = pr();
+    rich.body = "See [spec](https://example.com/spec).\n\n\
+<details><summary>First section</summary>\nAlpha hidden body.\n</details>\n\
+<details><summary>Second section</summary>\nBeta hidden body.\n</details>\n"
+        .to_owned()
+        + &"Filler line.\n".repeat(40)
+        + "Bottom marker line.";
+    rich.auto_merge_allowed = true;
+    card_with(&mut view, rich);
+    choose(&mut view, &Act::PreviewPr(None));
+    press(&mut view, KeyCode::Enter);
+
+    let area = Rect::new(0, 0, 160, 40);
+    let screen = render(&view, 160, 40);
+    assert!(screen.contains("▸ First section"), "{screen}");
+    assert!(screen.contains("▸ Second section"), "{screen}");
+    assert!(!screen.contains("Alpha hidden body."), "{screen}");
+    assert!(!screen.contains("Beta hidden body."), "{screen}");
+
+    // Locate the exact row and column of `▸ First section` on screen and click it.
+    let find_pos = |rendered: &str, needle: &str| -> Position {
+        for (row, line) in rendered.lines().enumerate() {
+            if let Some(byte_idx) = line.find(needle) {
+                let col = unicode_width::UnicodeWidthStr::width(&line[..byte_idx]);
+                return Position::new(u16::try_from(col).unwrap(), u16::try_from(row).unwrap());
+            }
+        }
+        panic!("could not find {needle:?} in:\n{rendered}");
+    };
+
+    let first_pos = find_pos(&screen, "▸ First section");
+    control::mouse(
+        &mut view,
+        area,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: first_pos.x + 1,
+            row: first_pos.y,
+            mods: Mods::NONE,
+        },
+    );
+    let after_first = render(&view, 160, 40);
+    assert!(after_first.contains("▾ First section"), "{after_first}");
+    assert!(after_first.contains("Alpha hidden body."), "{after_first}");
+    assert!(
+        !after_first.contains("Beta hidden body."),
+        "clicking First section must not expand Second section\n{after_first}"
+    );
+
+    // Clicking the inline Markdown link opens its URL.
+    let link_pos = find_pos(&after_first, "spec");
+    let opened_link = control::mouse(
+        &mut view,
+        area,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: link_pos.x,
+            row: link_pos.y,
+            mods: Mods::NONE,
+        },
+    );
+    assert_eq!(
+        opened_link,
+        vec![Effect::Open("https://example.com/spec".into())]
+    );
+
+    // Ctrl-d scrolls Summary down without being swallowed by panel_key.
+    for _ in 0..4 {
+        let mut ctrl_d = KeyInput::press(KeyCode::Char('d'));
+        ctrl_d.mods = Mods::CTRL;
+        let _ = control::key(&mut view, area, ctrl_d);
+    }
+    let scrolled = render(&view, 160, 40);
+    assert!(
+        scrolled.contains("Bottom marker line."),
+        "Ctrl-d must scroll PR Preview Summary\n{scrolled}"
+    );
+
+    // Switch to Timeline: clicking the CI check chip opens the check URL, while
+    // clicking the header `PR #12 ↗` always opens the PR URL (not the selected item).
+    press(&mut view, KeyCode::Char('l'));
+    let timeline = render(&view, 160, 40);
+    let check_pos = find_pos(&timeline, "test");
+    let opened_check = control::mouse(
+        &mut view,
+        area,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: check_pos.x,
+            row: check_pos.y,
+            mods: Mods::NONE,
+        },
+    );
+    assert_eq!(
+        opened_check,
+        vec![Effect::Open("https://ci.example.com/test".into())]
+    );
+
+    let crumb_pos = find_pos(&timeline, "PR #12 ↗");
+    let opened_pr = control::mouse(
+        &mut view,
+        area,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: crumb_pos.x,
+            row: crumb_pos.y,
+            mods: Mods::NONE,
+        },
+    );
+    assert_eq!(
+        opened_pr,
+        vec![Effect::Open("https://example.com/pull/12".into())]
+    );
+
+    // Inline merge drawer inside the side panel exposes a clickable auto-merge toggle
+    // when the repo allows it. Because checks are failing and auto_merge_allowed is true,
+    // auto starts enabled.
+    press(&mut view, KeyCode::Char('m'));
+    assert!(view.prompt.is_none());
+    let drawer = render(&view, 160, 40);
+    let panel_rect = termada_tui::draw::regions(&view, area).panel.unwrap();
+    assert!(
+        drawer.contains("[✓] Auto-merge when checks pass"),
+        "expected auto-merge checked initially:\n{drawer}"
+    );
+    let auto_pos = find_pos(&drawer, "Auto-merge when checks pass");
+    assert!(
+        auto_pos.x >= panel_rect.x,
+        "inline merge drawer must render inside the side panel"
+    );
+    control::mouse(
+        &mut view,
+        area,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: auto_pos.x + 1,
+            row: auto_pos.y,
+            mods: Mods::NONE,
+        },
+    );
+    let toggled_off = render(&view, 160, 40);
+    assert!(
+        toggled_off.contains("[ ] Auto-merge when checks pass")
+            && toggled_off.contains("Squash and merge into main"),
+        "clicking auto-merge row should toggle it off:\n{toggled_off}"
+    );
+    control::mouse(
+        &mut view,
+        area,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: auto_pos.x + 1,
+            row: auto_pos.y,
+            mods: Mods::NONE,
+        },
+    );
+    let toggled_on = render(&view, 160, 40);
+    assert!(
+        toggled_on.contains("[✓] Auto-merge when checks pass")
+            && toggled_on.contains("Auto-merge (squash) into main"),
+        "clicking auto-merge row again should toggle it back on:\n{toggled_on}"
+    );
+    // Phone width (46 cols) also renders the inline confirm drawer cleanly.
+    view.width_class = termada_tui::layout::WidthClass::Phone;
+    let phone = render(&view, 46, 30);
+    assert!(phone.contains("Cancel"), "{phone}");
+}
+
+#[test]
+fn pr_preview_overflow_menu_removes_tracked_pr_from_chat() {
+    let mut view = view_at(200);
+    let p = pane(&view);
+    let url = "https://github.com/acme/other/pull/99".to_owned();
+    let mut tracked = termada_proto::TrackedPr::from_url(&url, NOW_MS).unwrap();
+    tracked.title = Some("Unrelated PR".into());
+    tracked.state = Some("OPEN".into());
+    let session = view.focused_session().unwrap().id;
+    view.model
+        .sessions
+        .get_mut(&session)
+        .unwrap()
+        .prs
+        .push(tracked);
+    let loaded = PullRequest {
+        number: 99,
+        title: "Unrelated PR".into(),
+        url: url.clone(),
+        state: "OPEN".into(),
+        base: "main".into(),
+        head: "feat/other".into(),
+        ..Default::default()
+    };
+    branch(&mut view, status());
+    answer(&mut view, PullRequestReply::default());
+    control::on_query(
+        &mut view,
+        QueryFor::TrackedPullRequest {
+            pane: p,
+            url: url.clone(),
+        },
+        Ok(QueryReply::PullRequest(PullRequestReply {
+            top: None,
+            pr: Some(loaded),
+            problem: None,
+            missing: None,
+        })),
+    );
+    control::toggle_card(&mut view, p);
+    choose(&mut view, &Act::PreviewPr(Some(url.clone())));
+    press(&mut view, KeyCode::Enter);
+
+    // Overflow menu lists `Remove from chat` for tracked PRs.
+    press(&mut view, KeyCode::Char('.'));
+    let menu = render(&view, 200, 40);
+    assert!(menu.contains("Remove from chat"), "{menu}");
+
+    // Move to `Remove from chat` and press Enter: emits SessionRemovePr and drops PR tab.
+    let items = termada_tui::menu::items(&view, termada_tui::menu::MenuTarget::PrActions(p));
+    let target_idx = items
+        .iter()
+        .position(|i| i.label == "Remove from chat")
+        .expect("Remove from chat item missing");
+    let mut cursor = 0usize;
+    while cursor != target_idx {
+        press(&mut view, KeyCode::Down);
+        cursor = termada_tui::menu::step(&items, cursor, true);
+    }
+    let effects = press(&mut view, KeyCode::Enter);
+    assert_eq!(
+        effects,
+        vec![Effect::Command(
+            Command::SessionRemovePr { pane: p, url },
+            termada_tui::control::After::Nothing,
+        )]
+    );
+    let panel = view.panel().expect("panel should stay open on Diff tab");
+    assert!(panel.pr.is_none());
+    assert_eq!(panel.tab, termada_tui::panel::PanelTab::Diff);
+}
+
+#[test]
+fn sending_feedback_or_starting_a_turn_keeps_pr_preview_open() {
+    use termada_proto::{Event, TurnId};
+
+    let mut view = view_at(200);
+    let first = common::add_turn(&mut view);
+    let p = pane(&view);
+    let pr_data = pr();
+    branch(&mut view, status());
+    answer(
+        &mut view,
+        PullRequestReply {
+            top: Some(top()),
+            pr: Some(pr_data),
+            problem: None,
+            missing: None,
+        },
+    );
+    control::toggle_card(&mut view, p);
+    choose(&mut view, &Act::PreviewPr(None));
+    press(&mut view, KeyCode::Enter);
+    assert_eq!(
+        view.panel().unwrap().tab,
+        termada_tui::panel::PanelTab::PullRequest
+    );
+    assert!(view.panel().unwrap().pr.is_some());
+
+    // Starting a new turn (as happens right after sending PR feedback to the agent)
+    // must keep the PR Preview tab and its state intact instead of showing a blank screen.
+    let turn = TurnId::new();
+    let mut running = view.model.turns[&first].clone();
+    running.id = turn;
+    running.number = 5;
+    running.prompt = Some("Address review feedback".into());
+    running.started_ms = NOW_MS + 10_000;
+    running.ended_ms = None;
+    running.outcome = None;
+    running.authored.clear();
+    let started = Event::TurnStarted { turn: running };
+    view.model.apply(&started);
+    control::panel_event(&mut view, &started);
+    let authored = Event::TurnAuthored {
+        turn,
+        paths: vec![top().join("src/check.rs")],
+    };
+    view.model.apply(&authored);
+    control::panel_event(&mut view, &authored);
+
+    let panel = view.panel().expect("panel must remain open");
+    assert_eq!(panel.tab, termada_tui::panel::PanelTab::PullRequest);
+    assert!(panel.pr.is_some(), "PR tab state must survive turn updates");
+    let screen = render(&view, 200, 40);
+    assert!(!screen.contains("No pull request selected."), "{screen}");
+    assert!(screen.contains("PR #12"), "{screen}");
+}
+
+#[test]
+fn pr_code_tab_supports_auto_fold_viewed_collapse_all_filter_sticky_and_tree_scroll() {
+    use termada_proto::{DiffReply, Mods, MouseButton, MouseInput, MouseKind};
+
+    let mut view = view_at(200);
+    let p = pane(&view);
+    let pr_data = pr();
+    let pr_url = pr_data.url.clone();
+    branch(&mut view, status());
+    answer(
+        &mut view,
+        PullRequestReply {
+            top: Some(top()),
+            pr: Some(pr_data),
+            problem: None,
+            missing: None,
+        },
+    );
+    control::toggle_card(&mut view, p);
+    choose(&mut view, &Act::PreviewPr(None));
+    press(&mut view, KeyCode::Enter);
+    // Switch from Summary -> Timeline -> Code.
+    press(&mut view, KeyCode::Char('l'));
+    press(&mut view, KeyCode::Char('l'));
+
+    // Build a PR diff with 35 small files across two folders plus 1 huge file (>400 lines)
+    // so the file tree overflows a 40-row window and exercises independent tree scrolling.
+    let mut diff = String::new();
+    for i in 0..35 {
+        let dir = if i < 20 { "src" } else { "tests" };
+        diff.push_str(&format!(
+            "diff --git a/{dir}/m{i:02}.rs b/{dir}/m{i:02}.rs\n\
+             new file mode 100644\nindex 0000000..1111111\n\
+             --- /dev/null\n+++ b/{dir}/m{i:02}.rs\n@@ -0,0 +1,20 @@\n"
+        ));
+        for ln in 0..20 {
+            if i == 0 && ln == 5 {
+                diff.push_str(
+                    "+fn line_0_5_with_very_long_identifier_name_that_must_wrap_cleanly_tail_token() {}\n",
+                );
+            } else {
+                diff.push_str(&format!("+fn line_{i}_{ln}() {{}}\n"));
+            }
+        }
+    }
+    diff.push_str(
+        "diff --git a/generated/big.rs b/generated/big.rs\n\
+         new file mode 100644\nindex 0000000..1111111\n\
+         --- /dev/null\n+++ b/generated/big.rs\n@@ -0,0 +1,420 @@\n",
+    );
+    for ln in 0..420 {
+        diff.push_str(&format!("+const ROW_{ln}: usize = {ln};\n"));
+    }
+    let reply = DiffReply {
+        top: Some(top()),
+        view: termada_review::diff::parse(diff.as_bytes()),
+        ..DiffReply::default()
+    };
+    control::on_query(
+        &mut view,
+        QueryFor::PullRequestDiff {
+            pane: p,
+            url: pr_url,
+        },
+        Ok(QueryReply::Diff(reply)),
+    );
+
+    // Huge file (>400 lines) starts auto-folded while normal files start open.
+    let code = &view.panel().unwrap().pr.as_ref().unwrap().code;
+    assert!(
+        code.folded
+            .contains(std::path::Path::new("generated/big.rs")),
+        "huge files should start auto-folded in PR Code"
+    );
+    assert!(
+        !code.folded.contains(std::path::Path::new("src/m00.rs")),
+        "normal files should start open in PR Code"
+    );
+
+    // Scroll inside src/m00.rs: sticky header shows clean `▲ ▼` (no `[ ] Viewed` clutter),
+    // and long code lines wrap by default so the end of the line is never cut off.
+    view.panel_mut().unwrap().pr.as_mut().unwrap().code.scroll = 5;
+    view.panel_mut().unwrap().pr.as_mut().unwrap().code.cursor = 6;
+    let screen = render(&view, 200, 40);
+    assert!(screen.contains("36 files"), "{screen}");
+    assert!(screen.contains("▸ Collapse all"), "{screen}");
+    assert!(screen.contains("▲ ▼"), "{screen}");
+    assert!(!screen.contains("[ ] Viewed"), "{screen}");
+    assert!(
+        screen.contains("tail_token"),
+        "long code lines in PR Code must wrap instead of getting cut off:\n{screen}"
+    );
+
+    // Clicking `▼` on the sticky header jumps cleanly to src/m01.rs.
+    let (next_y, next_x) = screen
+        .lines()
+        .enumerate()
+        .find_map(|(y, line)| line.find("▼").map(|byte| (y, line[..byte].chars().count())))
+        .expect("missing ▼ button");
+    control::mouse(
+        &mut view,
+        AREA,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: u16::try_from(next_x).unwrap(),
+            row: u16::try_from(next_y).unwrap(),
+            mods: Mods::NONE,
+        },
+    );
+    assert_eq!(view.panel().unwrap().pr.as_ref().unwrap().code.file, 1);
+
+    // Clicking `▸ Collapse all` folds every file and flips the button to `▾ Expand all`.
+    let after_viewed = render(&view, 200, 40);
+    let (fold_y, fold_x) = after_viewed
+        .lines()
+        .enumerate()
+        .find_map(|(y, line)| {
+            line.find("Collapse all")
+                .map(|byte| (y, line[..byte].chars().count()))
+        })
+        .expect("missing Collapse all button");
+    control::mouse(
+        &mut view,
+        AREA,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: u16::try_from(fold_x + 1).unwrap(),
+            row: u16::try_from(fold_y).unwrap(),
+            mods: Mods::NONE,
+        },
+    );
+    assert!(view.panel().unwrap().pr.as_ref().unwrap().code.all_folded());
+    let collapsed = render(&view, 200, 40);
+    assert!(collapsed.contains("▾ Expand all"), "{collapsed}");
+
+    // Wheel over the PR Code file tree scrolls tree_scroll without moving body scroll.
+    let (tree_y, tree_x) = collapsed
+        .lines()
+        .enumerate()
+        .find_map(|(y, line)| {
+            line.find("▾ src/")
+                .map(|byte| (y, line[..byte].chars().count()))
+        })
+        .expect("missing src/ folder in PR Code tree");
+    let body_scroll = view.panel().unwrap().pr.as_ref().unwrap().code.scroll;
+    control::mouse(
+        &mut view,
+        AREA,
+        MouseInput {
+            kind: MouseKind::ScrollDown,
+            col: u16::try_from(tree_x + 1).unwrap(),
+            row: u16::try_from(tree_y + 1).unwrap(),
+            mods: Mods::NONE,
+        },
+    );
+    let code = &view.panel().unwrap().pr.as_ref().unwrap().code;
+    assert!(code.tree_scroll > 0);
+    assert_eq!(code.scroll, body_scroll);
+
+    // `/` filters files in PR Code; Esc clears the filter without leaving the panel.
+    press(&mut view, KeyCode::Char('/'));
+    for ch in "big".chars() {
+        press(&mut view, KeyCode::Char(ch));
+    }
+    press(&mut view, KeyCode::Enter);
+    let code = &view.panel().unwrap().pr.as_ref().unwrap().code;
+    assert_eq!(code.filter, "big");
+    assert!(!code.filtering);
+    assert!(
+        !code
+            .folded
+            .contains(std::path::Path::new("generated/big.rs")),
+        "Enter on filter should unfold and jump to the first matching file"
+    );
+    press(&mut view, KeyCode::Esc);
+    assert!(view.panel().unwrap().focused);
+    assert!(
+        view.panel()
+            .unwrap()
+            .pr
+            .as_ref()
+            .unwrap()
+            .code
+            .filter
+            .is_empty()
+    );
+}
+
+#[test]
+fn pr_preview_auto_refreshes_and_manual_refresh_replaces_stale_open_state_with_merged() {
+    use termada_proto::{Event, Mods, MouseButton, MouseInput, MouseKind, TrackedPr};
+
+    let mut view = view_at(200);
+    let p = pane(&view);
+    let session = view.focused_session().unwrap().id;
+    let mut initial_pr = pr();
+    initial_pr.url = "https://github.com/acme/api/pull/12".into();
+    let url = initial_pr.url.clone();
+    branch(&mut view, status());
+    // Seed the branch cache with OPEN PR #12.
+    answer(
+        &mut view,
+        PullRequestReply {
+            top: Some(top()),
+            pr: Some(initial_pr.clone()),
+            problem: None,
+            missing: None,
+        },
+    );
+    control::toggle_card(&mut view, p);
+    choose(&mut view, &Act::PreviewPr(None));
+    let open_effects = press(&mut view, KeyCode::Enter);
+    assert!(
+        open_effects.iter().any(|e| matches!(
+            e,
+            Effect::Query(Query::PullRequestByUrl { url: u, .. }, _) if u == &url
+        )),
+        "{open_effects:?}"
+    );
+    // Complete the initial fetch as still OPEN.
+    control::on_query(
+        &mut view,
+        QueryFor::TrackedPullRequest {
+            pane: p,
+            url: url.clone(),
+        },
+        Ok(QueryReply::PullRequest(PullRequestReply {
+            top: Some(top()),
+            pr: Some(initial_pr.clone()),
+            problem: None,
+            missing: None,
+        })),
+    );
+    let before = render(&view, 200, 40);
+    assert!(before.contains("Squash and merge"), "{before}");
+
+    // 1. After 15s while viewing an OPEN PR (card closed), panel_tick auto-refreshes by URL.
+    view.now_ms += 15_000;
+    let tick_effects = control::panel_tick(&mut view, AREA);
+    assert!(
+        tick_effects.iter().any(|e| matches!(
+            e,
+            Effect::Query(Query::PullRequestByUrl { url: u, .. }, _) if u == &url
+        )),
+        "expected panel_tick to auto-refresh open PR preview: {tick_effects:?}"
+    );
+
+    // 2. When the daemon's watcher notices the PR merged, Event::SessionPrUpdated
+    // immediately triggers a fresh by-URL fetch even before the next tick.
+    let mut tracked_merged = TrackedPr::from_url(&url, view.now_ms).unwrap();
+    tracked_merged.title = Some(initial_pr.title.clone());
+    tracked_merged.state = Some("MERGED".into());
+    let updated_ev = Event::SessionPrUpdated {
+        session,
+        pr: tracked_merged,
+    };
+    view.model.apply(&updated_ev);
+    let ev_effects = control::panel_event(&mut view, &updated_ev);
+    assert!(
+        ev_effects.iter().any(|e| matches!(
+            e,
+            Effect::Query(Query::PullRequestByUrl { url: u, .. }, _) if u == &url
+        )),
+        "expected SessionPrUpdated(MERGED) to trigger immediate refresh: {ev_effects:?}"
+    );
+
+    // 3. Clicking the header refresh icon also triggers a by-URL query.
+    let panel_rect = termada_tui::draw::regions(&view, AREA).panel.unwrap();
+    let click_effects = control::mouse(
+        &mut view,
+        AREA,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: panel_rect.right().saturating_sub(2),
+            row: panel_rect.y + 1,
+            mods: Mods::NONE,
+        },
+    );
+    assert!(
+        click_effects.iter().any(|e| matches!(
+            e,
+            Effect::Query(Query::PullRequestByUrl { url: u, .. }, _) if u == &url
+        )),
+        "clicking refresh icon must query by URL: {click_effects:?}"
+    );
+
+    // 4. Delivering the MERGED reply must update both caches (never shadowed by the
+    // stale OPEN branch PR reply) and remove the Squash and merge button immediately.
+    let mut merged_pr = initial_pr;
+    merged_pr.state = "MERGED".into();
+    control::on_query(
+        &mut view,
+        QueryFor::TrackedPullRequest { pane: p, url },
+        Ok(QueryReply::PullRequest(PullRequestReply {
+            top: Some(top()),
+            pr: Some(merged_pr),
+            problem: None,
+            missing: None,
+        })),
+    );
+    assert_eq!(
+        view.facts
+            .get(&p)
+            .and_then(|f| f.pr())
+            .map(|pr| pr.state.as_str()),
+        Some("MERGED"),
+        "branch PR cache must stay in sync with fresh by-URL reply"
+    );
+    let after = render(&view, 200, 40);
+    assert!(after.contains("Merged"), "{after}");
+    assert!(
+        !after.contains("Squash and merge"),
+        "merged PR must not offer Squash and merge:\n{after}"
     );
 }
