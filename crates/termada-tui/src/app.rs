@@ -525,7 +525,18 @@ impl App {
                 let _ = out.write_all(b"\x1b[?2026h");
             }
             let mut park = None;
-            term.draw(|f| park = draw::frame(f, &self.view))?;
+            term.draw(|f| {
+                park = draw::frame(f, &self.view);
+                // With NO_COLOR, crossterm writes empty colour codes that
+                // also reset dim, bold and reverse. Skip colour changes.
+                if crossterm::style::Colored::ansi_color_disabled_memoized() {
+                    for cell in &mut f.buffer_mut().content {
+                        cell.fg = ratatui::style::Color::Reset;
+                        cell.bg = ratatui::style::Color::Reset;
+                        cell.underline_color = ratatui::style::Color::Reset;
+                    }
+                }
+            })?;
             if let Some(pos) = park {
                 term.set_cursor_position(pos)?;
             }

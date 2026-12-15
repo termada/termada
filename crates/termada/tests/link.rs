@@ -956,6 +956,8 @@ fn a_far_pane_shows_its_last_screen_while_its_machine_is_down() {
 
     // Back without the machine, the window shows the pane's last text.
     let mut again = argv.to_vec();
+    // The last screen must stay dim even in a monochrome terminal.
+    again.insert(1, "NO_COLOR=1");
     again.extend(["attach", "--view", &id]);
     let second = common::open(&mut c, &cwd, &again);
     c.attach(second, common::BIG);
