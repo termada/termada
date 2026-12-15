@@ -36,14 +36,19 @@ pub(crate) fn candidate(
             "redirected_statement" => node = node.child_by_field_name("body")?,
             "pipeline" => node = node.named_child(0)?,
             "list" if node.child(1)?.kind() == "&&" => {
+                // A completed shell call need not have reached the right
+                // side of &&. Only accept a direct worktree change.
                 let before = node.named_child(0)?;
-                if before.child_by_field_name("name").map(text) == Some("cd") {
-                    let path = Path::new(literal(text(before.child_by_field_name("argument")?)));
-                    if !path.is_absolute() {
-                        return None;
-                    }
-                    dir = Some(path.to_owned());
+                if text(before.child_by_field_name("name")?) != "cd"
+                    || before.named_child_count() != 2
+                {
+                    return None;
                 }
+                let path = Path::new(literal(text(before.child_by_field_name("argument")?)));
+                if !path.is_absolute() {
+                    return None;
+                }
+                dir = Some(path.to_owned());
                 node = node.named_child(1)?;
             }
             "command" => break,
@@ -64,18 +69,21 @@ pub(crate) fn candidate(
     let mut head = None;
     let mut repo = None;
     while let Some(arg) = args.next() {
-        match arg {
-            "--head" | "-H" => head = Some(args.next()?),
-            "--repo" | "-R" => repo = Some(args.next()?.to_owned()),
+        let (flag, value) = arg
+            .split_once('=')
+            .map_or((arg, None), |(k, v)| (k, Some(v)));
+        match flag {
+            "--head" | "-H" => head = Some(value.or_else(|| args.next())?),
+            "--repo" | "-R" => repo = Some(value.or_else(|| args.next())?.to_owned()),
             "--web" | "-w" | "--dry-run" | "--help" | "-h" => return None,
-            "--body" | "-b" | "--body-file" | "-F" | "--title" | "-t" | "--base" | "-B" => {
+            "--body" | "-b" | "--body-file" | "-F" | "--title" | "-t" | "--base" | "-B"
+                if value.is_none() =>
+            {
                 args.next()?;
             }
-            _ => match arg.split_once('=') {
-                Some(("--head", value)) => head = Some(value),
-                Some(("--repo", value)) => repo = Some(value.to_owned()),
-                _ => {}
-            },
+            // Do not guess at grouped short flags such as -dw.
+            _ if flag.starts_with('-') && !flag.starts_with("--") && flag.len() > 2 => return None,
+            _ => {}
         }
     }
     let head = head?;

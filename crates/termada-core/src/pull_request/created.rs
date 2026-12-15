@@ -27,6 +27,10 @@ pub(super) fn verify(
     if !crate::panes::settings().terminal.track_cli_prs {
         return Ok(None);
     }
+    // A failed cd can skip the create even with an explicit --repo.
+    if candidate.cwd.as_ref().is_some_and(|dir| !dir.is_dir()) {
+        return Ok(None);
+    }
     let Some(repo) = candidate
         .repo
         .clone()
@@ -65,13 +69,13 @@ pub(super) fn verify(
         )
     })?;
     let info = inspection(&raw).map_err(|_| "invalid pull request metadata")?;
-    // A slow command can return well after creation. Allow a small clock
-    // skew, but never match a later PR merely because verification queued.
+    // Branch names can match an existing PR. Allow only clock skew and
+    // brief hook latency, measured at report time, before the lookup queued.
     if !info.pr.repo.eq_ignore_ascii_case(&repo)
         || info.pr.head.as_deref() != Some(&candidate.head)
-        || !info
+        || info
             .created_ms
-            .is_some_and(|ms| ms >= reported_ms - 120_000 && ms <= reported_ms + 5_000)
+            .is_none_or(|ms| ms.abs_diff(reported_ms) > 5_000)
     {
         return Ok(None);
     }

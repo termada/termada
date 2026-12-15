@@ -194,8 +194,10 @@ card has three sections:
   Termada can also find the PR if the command bypassed the CLI wrapper or
   filtered its output. It checks the repository, branch, signed-in author and
   creation time, even before the turn ends. This requires
-  [CLI tracking](config.md) and a literal branch name. If Termada cannot
-  verify the match, you can still use `report_pr`.
+  [CLI tracking](config.md), a literal branch name and a creation time
+  within five seconds of the report. For conditional commands, only a
+  direct `cd /path && gh pr create` is recognized. If Termada cannot verify
+  the match, you can still use `report_pr`.
 
   Selecting a PR opens **PR Preview** inline inside the review panel
   with three sub-tabs:

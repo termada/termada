@@ -185,12 +185,19 @@ fn a_reported_create_tracks_the_worktree_pr_even_when_the_shell_filters_its_outp
 
     let bin = tempfile::tempdir().unwrap();
     let gh = bin.path().join("gh");
+    let earlier = jiff::Timestamp::from_millisecond(termada_proto::now_ms() - 90_000).unwrap();
+    std::fs::write(bin.path().join("earlier"), earlier.to_string()).unwrap();
     std::fs::write(&gh, r#"#!/bin/sh
 case "$1 $2" in
   'api user') echo dev ;;
   'pr view')
-    test "$3" = fix/billing && test "$4" = --repo && test "$5" = acme/other || exit 1
-    printf '{"number":77,"title":"Billing","url":"https://github.com/acme/other/pull/77","state":"OPEN","isDraft":false,"baseRefName":"main","headRefName":"fix/billing","author":{"login":"dev"},"createdAt":"%s","statusCheckRollup":[]}' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" ;;
+    test "$4" = --repo && test "$5" = acme/other || exit 1
+    case "$3" in
+      fix/billing) number=77; stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) ;;
+      fix/earlier) number=78; stamp=$(cat "$(dirname "$0")/earlier") ;;
+      *) exit 1 ;;
+    esac
+    printf '{"number":%s,"title":"Billing","url":"https://github.com/acme/other/pull/%s","state":"OPEN","isDraft":false,"baseRefName":"main","headRefName":"%s","author":{"login":"dev"},"createdAt":"%s","statusCheckRollup":[]}' "$number" "$number" "$3" "$stamp" ;;
   *) exit 1 ;;
 esac
 "#).unwrap();
@@ -213,24 +220,11 @@ esac
     let creator = open(&mut c, shared.path(), common::STAND_IN);
     let second = open(&mut c, shared.path(), common::STAND_IN);
     let command = "gh pr create --base main --head fix/billing --fill 2>&1 | tail -3";
-    let filtered = serde_json::json!("filtered");
-    for (pane, agent, cwd, command, response) in [
-        (
-            viewer,
-            "codex",
-            repo.path(),
-            "gh pr view --head fix/billing".to_owned(),
-            filtered.clone(),
-        ),
-        (second, "codex", repo.path(), command.to_owned(), filtered),
-        (
-            creator,
-            "claude",
-            shared.path(),
-            format!("cd '{}' && /opt/bin/{command}", repo.path().display()),
-            serde_json::json!({"stdout":"done","interrupted":false}),
-        ),
-    ] {
+    let report = |pane: termada_proto::PaneId,
+                  agent: &str,
+                  cwd: &Path,
+                  command: &str,
+                  response: serde_json::Value| {
         let payload = serde_json::json!({
             "hook_event_name":"PostToolUse","tool_name":"Bash",
             "cwd":cwd,
@@ -250,7 +244,37 @@ esac
             .write_all(payload.to_string().as_bytes())
             .unwrap();
         assert!(hook.wait().unwrap().success());
+    };
+    for skipped in [
+        "gh pr view --head fix/billing",
+        "false && gh pr create --head fix/billing --fill",
+        "gh pr create --head fix/billing --dry-run=true",
+        "gh pr create --head fix/billing --web=true",
+        "gh pr create --head fix/billing --help=true",
+        "gh pr create --head fix/earlier --fill",
+    ] {
+        report(
+            viewer,
+            "codex",
+            repo.path(),
+            skipped,
+            serde_json::json!("filtered"),
+        );
     }
+    report(
+        second,
+        "codex",
+        repo.path(),
+        command,
+        serde_json::json!("filtered"),
+    );
+    report(
+        creator,
+        "claude",
+        shared.path(),
+        &format!("cd '{}' && /opt/bin/{command}", repo.path().display()),
+        serde_json::json!({"stdout":"done","interrupted":false}),
+    );
     let model = c.wait_model(std::time::Duration::from_secs(5), |model| {
         [creator, second].iter().all(|pane| {
             model.session_in(*pane).is_some_and(|s| {
@@ -260,7 +284,8 @@ esac
             })
         })
     });
-    assert!(model.session_in(viewer).unwrap().prs.is_empty());
+    let unexpected = &model.session_in(viewer).unwrap().prs;
+    assert!(unexpected.is_empty(), "unexpected PRs: {unexpected:?}");
 }
 
 #[test]
