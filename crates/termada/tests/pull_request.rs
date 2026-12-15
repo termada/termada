@@ -177,3 +177,146 @@ exit 1
         "pane_b should never inherit pane_a's PR or attach a viewed PR: {sibling_prs:?}"
     );
 }
+
+#[test]
+fn a_reported_create_tracks_the_worktree_pr_even_when_the_shell_filters_its_output() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let bin = tempfile::tempdir().unwrap();
+    let gh = bin.path().join("gh");
+    let earlier = jiff::Timestamp::from_millisecond(termada_proto::now_ms() - 90_000).unwrap();
+    std::fs::write(bin.path().join("earlier"), earlier.to_string()).unwrap();
+    std::fs::write(&gh, r#"#!/bin/sh
+case "$1 $2" in
+  'api user') echo dev ;;
+  'pr view')
+    test "$4" = --repo && test "$5" = acme/other || exit 1
+    case "$3" in
+      fix/billing) number=77; stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) ;;
+      fix/earlier) number=78; stamp=$(cat "$(dirname "$0")/earlier") ;;
+      *) exit 1 ;;
+    esac
+    printf '{"number":%s,"title":"Billing","url":"https://github.com/acme/other/pull/%s","state":"OPEN","isDraft":false,"baseRefName":"main","headRefName":"%s","author":{"login":"dev"},"createdAt":"%s","statusCheckRollup":[]}' "$number" "$number" "$3" "$stamp" ;;
+  *) exit 1 ;;
+esac
+"#).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-q", "-b", "fix/billing"]);
+    git(
+        repo.path(),
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme/other.git",
+        ],
+    );
+    let shared = tempfile::tempdir().unwrap();
+    let d = Daemon::start_with_path(bin.path());
+    let mut c = Client::ready(&d.sock());
+    let viewer = open(&mut c, shared.path(), common::STAND_IN);
+    let creator = open(&mut c, shared.path(), common::STAND_IN);
+    let second = open(&mut c, shared.path(), common::STAND_IN);
+    let command = "gh pr create --base main --head fix/billing --fill 2>&1 | tail -3";
+    let report = |pane: termada_proto::PaneId,
+                  agent: &str,
+                  cwd: &Path,
+                  command: &str,
+                  response: serde_json::Value| {
+        let payload = serde_json::json!({
+            "hook_event_name":"PostToolUse","tool_name":"Bash",
+            "cwd":cwd,
+            "tool_input":{"command":command},"tool_response":response
+        });
+        let mut hook = common::pane_cmd(
+            &d.path().join("run/pane.sock"),
+            &pane.to_string(),
+            &["pane", "hook", agent],
+        )
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+        hook.stdin
+            .take()
+            .unwrap()
+            .write_all(payload.to_string().as_bytes())
+            .unwrap();
+        assert!(hook.wait().unwrap().success());
+    };
+    for skipped in [
+        "gh pr view --head fix/billing",
+        "false && gh pr create --head fix/billing --fill",
+        "gh pr create --head fix/billing --dry-run=true",
+        "gh pr create --head fix/billing --web=true",
+        "gh pr create --head fix/billing --help=true",
+        "gh pr create --head fix/earlier --fill",
+    ] {
+        report(
+            viewer,
+            "codex",
+            repo.path(),
+            skipped,
+            serde_json::json!("filtered"),
+        );
+    }
+    report(
+        second,
+        "codex",
+        repo.path(),
+        command,
+        serde_json::json!("filtered"),
+    );
+    report(
+        creator,
+        "claude",
+        shared.path(),
+        &format!("cd '{}' && /opt/bin/{command}", repo.path().display()),
+        serde_json::json!({"stdout":"done","interrupted":false}),
+    );
+    let model = c.wait_model(std::time::Duration::from_secs(5), |model| {
+        [creator, second].iter().all(|pane| {
+            model.session_in(*pane).is_some_and(|s| {
+                s.prs
+                    .iter()
+                    .any(|p| p.number == 77 && p.state.as_deref() == Some("OPEN"))
+            })
+        })
+    });
+    let unexpected = &model.session_in(viewer).unwrap().prs;
+    assert!(unexpected.is_empty(), "unexpected PRs: {unexpected:?}");
+}
+
+#[test]
+fn both_reporting_panes_get_the_pr_after_a_temporary_lookup_failure() {
+    let bin = tempfile::tempdir().unwrap();
+    let gh = bin.path().join("gh");
+    std::fs::write(&gh, r#"#!/bin/sh
+case "$1 $2" in
+  'pr create') echo https://github.com/acme/other/pull/77 ;;
+  'pr view')
+    if mkdir "$0.first" 2>/dev/null; then
+      sleep 1
+      echo 'gh: Service Unavailable (HTTP 503)' >&2
+      exit 1
+    fi
+    echo '{"number":77,"title":"Billing","url":"https://github.com/acme/other/pull/77","state":"OPEN","isDraft":false,"baseRefName":"main","headRefName":"fix/billing"}' ;;
+  *) exit 1 ;;
+esac
+"#).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let d = Daemon::start_with_path(bin.path());
+    let mut c = Client::ready(&d.sock());
+    let report = &["/bin/sh", "-c", "gh pr create --fill; exec sleep 15"];
+    let a = open(&mut c, shared.path(), report);
+    let b = open(&mut c, shared.path(), report);
+    c.wait_model(std::time::Duration::from_secs(7), |model| {
+        [a, b].iter().all(|id| {
+            model
+                .session_in(*id)
+                .is_some_and(|s| s.prs.len() == 1 && s.prs[0].number == 77)
+        })
+    });
+}

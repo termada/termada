@@ -20,6 +20,8 @@ termada-proto.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
+tree-sitter.workspace = true
+tree-sitter-bash.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

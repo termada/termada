@@ -190,7 +190,16 @@ card has three sections:
   produced by its turns, verified turn summaries, active branch discovery, or
   `report_pr` — Open/Draft first, then the 5 newest Merged/Closed PRs with a
   summary count for older ones), with live checks, review decision, and
-  comments. Selecting a PR opens **PR Preview** inline inside the review panel
+  comments. When an agent reports a completed `gh pr create --head BRANCH`,
+  Termada can also find the PR if the command bypassed the CLI wrapper or
+  filtered its output. It checks the repository, branch, signed-in author and
+  creation time, even before the turn ends. This requires
+  [CLI tracking](config.md), a literal branch name and a creation time
+  within five seconds of the report. For conditional commands, only a
+  direct `cd /path && gh pr create` is recognized. If Termada cannot verify
+  the match, you can still use `report_pr`.
+
+  Selecting a PR opens **PR Preview** inline inside the review panel
   with three sub-tabs:
   - **Summary**: rendered Markdown description, reviewers, labels, clickable
     links and `<details>` disclosures (`e` or click), and live CI check chips.

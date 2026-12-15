@@ -62,6 +62,7 @@ pub(super) fn report_events(model: &Model, report: &PaneReport, now_ms: i64) -> 
         | ReportBody::CommandRan { .. }
         | ReportBody::Plan { .. }
         | ReportBody::Pr { .. }
+        | ReportBody::PrCandidate(_)
         | ReportBody::Subagent { .. }
         | ReportBody::Released { .. } => None,
     };
@@ -90,9 +91,9 @@ pub(super) fn report_events(model: &Model, report: &PaneReport, now_ms: i64) -> 
         ReportBody::FilesEditing { .. } => {}
         ReportBody::CommandRan { .. } => command_ran(&mut r, report),
         ReportBody::Plan { .. } => plan(&mut r, report, &current),
-        // Hook PR URLs are verified against GitHub off-core before anything is
+        // Hook PR reports are verified against GitHub off-core before anything is
         // recorded in the event log.
-        ReportBody::Pr { .. } => {}
+        ReportBody::Pr { .. } | ReportBody::PrCandidate(_) => {}
         ReportBody::Released { .. } => released(&mut r, report, &current),
         ReportBody::Subagent { .. } => subagent(&mut r, report, &current),
     }

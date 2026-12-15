@@ -23,6 +23,12 @@ const STARTUP_LOOKBACK_MS: i64 = 48 * 60 * 60 * 1000;
 /// Work queued for the background pull-request refresher.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PrVerify {
+    /// A completed create command names a branch even if its output was filtered.
+    Created {
+        pane: PaneId,
+        candidate: termada_proto::PrCandidate,
+        reported_ms: i64,
+    },
     /// An explicit PR URL (from the `gh` shim or `report_pr`) waiting for
     /// GitHub verification before persistence.
     Url { pane: PaneId, url: String },
@@ -605,7 +611,8 @@ mod tests {
             .iter()
             .filter_map(|w| match w {
                 PrVerify::Branch { pane, .. } => Some(*pane),
-                PrVerify::Url { .. }
+                PrVerify::Created { .. }
+                | PrVerify::Url { .. }
                 | PrVerify::Commit { .. }
                 | PrVerify::TurnUrl { .. }
                 | PrVerify::TurnPrNumbers { .. } => None,
@@ -862,7 +869,8 @@ mod tests {
         )));
         // Pane B in the exact same folder receives none of Pane A's discovery work.
         assert!(work.iter().all(|w| match w {
-            PrVerify::Url { pane, .. }
+            PrVerify::Created { pane, .. }
+            | PrVerify::Url { pane, .. }
             | PrVerify::Branch { pane, .. }
             | PrVerify::Commit { pane, .. }
             | PrVerify::TurnUrl { pane, .. }

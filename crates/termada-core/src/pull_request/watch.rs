@@ -33,6 +33,8 @@ type ViewerPrCache = Arc<AsyncMutex<Option<(i64, Vec<ViewerPr>)>>>;
 struct BgState {
     core: crate::core::CoreHandle,
     in_flight: Arc<Mutex<HashSet<String>>>,
+    recipients: Arc<Mutex<HashMap<String, HashSet<PaneId>>>>,
+    // Only suppress periodic retries of unresolved records. Fresh evidence gets a new lookup.
     failed: Arc<Mutex<HashSet<String>>>,
     gh_user: Arc<Mutex<Option<String>>>,
     viewer_prs: ViewerPrCache,
@@ -44,6 +46,7 @@ impl BgState {
         Self {
             core,
             in_flight: Arc::new(Mutex::new(HashSet::new())),
+            recipients: Arc::new(Mutex::new(HashMap::new())),
             failed: Arc::new(Mutex::new(HashSet::new())),
             gh_user: Arc::new(Mutex::new(None)),
             viewer_prs: Arc::new(AsyncMutex::new(None)),
@@ -132,15 +135,65 @@ pub(crate) fn spawn_refresher(
 
 async fn dispatch_verify(store: &crate::store::Store, bg: &BgState, work: PrVerify) {
     match work {
-        PrVerify::Url { pane, url } => {
-            if bg
-                .failed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains(&url)
-            {
+        PrVerify::Created {
+            pane,
+            candidate,
+            reported_ms,
+        } => {
+            let Ok(model) = store.model().await else {
                 return;
-            }
+            };
+            let Some(owner) = model.panes.get(&pane) else {
+                return;
+            };
+            let cwd = owner.cwd.clone();
+            let session = owner.session;
+            let store = store.clone();
+            let bg = bg.clone();
+            tokio::spawn(async move {
+                let _permit = bg.limit.acquire_owned().await.ok();
+                let result = tokio::task::spawn_blocking(move || {
+                    super::created::verify(&candidate, &cwd, reported_ms)
+                })
+                .await;
+                let pr = match result {
+                    Ok(Ok(Some(pr))) => pr,
+                    Ok(Ok(None)) => return,
+                    Ok(Err(reason)) => {
+                        tracing::warn!(%pane, reason, "could not verify created pull request");
+                        return;
+                    }
+                    Err(error) => {
+                        tracing::warn!(%pane, %error, "pull request lookup stopped");
+                        return;
+                    }
+                };
+                let Ok(model) = store.model().await else {
+                    return;
+                };
+                let Some(current) = model.session_in(pane) else {
+                    return;
+                };
+                if current.id != session
+                    || current
+                        .prs
+                        .iter()
+                        .any(|p| p.url == pr.url && p.state.is_some())
+                {
+                    return;
+                }
+                if bg
+                    .core
+                    .submit(CommandId::new(), Command::SessionReportPr { pane, pr })
+                    .await
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!(%pane, "could not attach verified pull request");
+                }
+            });
+        }
+        PrVerify::Url { pane, url } => {
             let Ok(model) = store.model().await else {
                 return;
             };
@@ -182,14 +235,6 @@ async fn dispatch_verify(store: &crate::store::Store, bg: &BgState, work: PrVeri
             window_start_ms,
             window_end_ms,
         } => {
-            if bg
-                .failed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains(&url)
-            {
-                return;
-            }
             let Ok(model) = store.model().await else {
                 return;
             };
@@ -232,8 +277,10 @@ fn discover_branch_bg(pane: PaneId, dir: PathBuf, bg: BgState) {
         let query_dir = dir.clone();
         let found = tokio::task::spawn_blocking(move || {
             discover_branch_pr(&query_dir, OsStr::new("gh"), BG_LIMIT)
-                .ok()
-                .flatten()
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%pane, reason = super::lookup_error(&error), "branch PR lookup failed");
+                    None
+                })
         })
         .await
         .ok()
@@ -418,12 +465,16 @@ fn verify_turn_numbers_bg(
 }
 
 fn refresh_url_bg(url: String, panes: Vec<PaneId>, record_failure: bool, bg: BgState) {
+    // Share the lookup, including with reports arriving while gh is running.
     {
-        let mut guard = bg
-            .in_flight
+        let mut pending = bg
+            .recipients
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !guard.insert(url.clone()) {
+        let recipients = pending.entry(url.clone()).or_default();
+        let running = !recipients.is_empty();
+        recipients.extend(panes);
+        if running {
             return;
         }
     }
@@ -431,12 +482,31 @@ fn refresh_url_bg(url: String, panes: Vec<PaneId>, record_failure: bool, bg: BgS
         let _permit = bg.limit.acquire_owned().await.ok();
         let query_url = url.clone();
         let fetched = tokio::task::spawn_blocking(move || {
-            refresh_by_url(&query_url, OsStr::new("gh"), BG_LIMIT)
+            super::lookup(|| refresh_by_url(&query_url, OsStr::new("gh"), BG_LIMIT))
         })
-        .await
-        .ok()
-        .and_then(Result::ok);
-        if let Some(updated) = fetched {
+        .await;
+        let panes = bg
+            .recipients
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&url)
+            .unwrap_or_default();
+        let updated = match fetched {
+            Ok(Ok(pr)) => Some(pr),
+            Ok(Err(reason)) => {
+                tracing::warn!(reason, "pull request refresh failed");
+                None
+            }
+            Err(error) => {
+                tracing::warn!(%error, "pull request refresh stopped");
+                None
+            }
+        };
+        if let Some(updated) = updated {
+            bg.failed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&url);
             for pane in panes {
                 let cmd = if updated.url != url {
                     Command::SessionPrRedirected {
@@ -458,9 +528,5 @@ fn refresh_url_bg(url: String, panes: Vec<PaneId>, record_failure: bool, bg: BgS
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(url.clone());
         }
-        bg.in_flight
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&url);
     });
 }

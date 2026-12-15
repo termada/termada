@@ -15,6 +15,8 @@ use termada_proto::{
 
 use crate::limits;
 
+pub(crate) mod pr;
+
 const AGENT: &str = "claude";
 
 /// Seconds Claude Code lets the `PermissionRequest` hook wait; the install
@@ -261,21 +263,37 @@ pub fn claude_reports(
         }
         // A failed tool call moved past its request as much as one that
         // worked.
-        "PostToolUse" | "PostToolUseFailure" => files_edited(
-            hook.cwd.as_deref(),
-            edits(AGENT, hook.tool_name.as_deref(), hook.tool_input.as_ref()),
-        )
-        .into_iter()
-        .chain(claude_command(&hook))
-        .chain(claude_plan(&hook, env))
-        .chain([
-            ReportBody::RequestResolved {
-                matcher: matcher(&hook),
-                how: ResolvedHow::InAgent,
-            },
-            agent(AgentState::Working, None),
-        ])
-        .collect(),
+        "PostToolUse" | "PostToolUseFailure" => {
+            let command = claude_command(&hook);
+            let candidate = match &command {
+                Some(ReportBody::CommandRan { exit_code: 0, .. })
+                    if hook.hook_event_name == "PostToolUse" =>
+                {
+                    pr::candidate(
+                        hook.tool_name.as_deref(),
+                        hook.tool_input.as_ref(),
+                        hook.cwd.as_deref(),
+                    )
+                }
+                _ => None,
+            };
+            files_edited(
+                hook.cwd.as_deref(),
+                edits(AGENT, hook.tool_name.as_deref(), hook.tool_input.as_ref()),
+            )
+            .into_iter()
+            .chain(command)
+            .chain(claude_plan(&hook, env))
+            .chain([
+                ReportBody::RequestResolved {
+                    matcher: matcher(&hook),
+                    how: ResolvedHow::InAgent,
+                },
+                agent(AgentState::Working, None),
+            ])
+            .chain(candidate)
+            .collect()
+        }
         "Stop" => [
             turn(
                 TurnPhase::End,
