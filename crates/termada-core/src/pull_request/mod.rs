@@ -2,6 +2,7 @@
 //! user's own `gh`, in the repository's top folder. Runs programs and
 //! waits on them, so callers keep it off the core.
 
+mod created;
 mod discover;
 mod watch;
 
@@ -315,6 +316,42 @@ pub struct PrInspection {
     pub merged_ms: Option<i64>,
 }
 
+/// Classify diagnostics without logging repository URLs, command text or raw stderr.
+fn lookup_error(error: &str) -> &'static str {
+    match error {
+        SIGNED_OUT => "GitHub authentication required",
+        NO_GH => "GitHub CLI unavailable",
+        NO_PULL_REQUEST => "no matching pull request",
+        e if e.contains("rate limit") => "GitHub rate limit reached",
+        e if e.starts_with("gh did not answer") => "GitHub CLI timed out",
+        e if transient(e) => "GitHub temporarily unavailable",
+        _ => "GitHub lookup failed",
+    }
+}
+
+fn transient(error: &str) -> bool {
+    error.starts_with("gh did not answer")
+        || ["HTTP 502", "HTTP 503", "HTTP 504"]
+            .iter()
+            .any(|code| error.contains(code))
+}
+
+/// Retry a read once on timeout or temporary service failure. Never replay a mutation.
+fn lookup<T>(read: impl Fn() -> Result<T, String>) -> Result<T, &'static str> {
+    let result = read();
+    if let Err(error) = &result
+        && transient(error)
+    {
+        tracing::warn!(
+            reason = lookup_error(error),
+            "retrying pull request lookup once"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        return read().map_err(|error| lookup_error(&error));
+    }
+    result.map_err(|error| lookup_error(&error))
+}
+
 /// Refreshes one tracked pull request directly by its canonical URL, without
 /// requiring a git checkout in the current working directory.
 pub fn refresh_by_url(url: &str, gh: &OsStr, limit: Duration) -> Result<TrackedPr, String> {
@@ -342,7 +379,11 @@ pub fn inspect_by_url(url: &str, gh: &OsStr, limit: Duration) -> Result<PrInspec
         Instant::now() + limit,
         limit,
     )?;
-    let view: View = parse(&raw)?;
+    inspection(&raw)
+}
+
+fn inspection(raw: &str) -> Result<PrInspection, String> {
+    let view: View = parse(raw)?;
     let author = view
         .author
         .as_ref()

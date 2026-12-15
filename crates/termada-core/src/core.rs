@@ -516,6 +516,16 @@ impl Core {
         self.last_report.insert(key.clone(), report.seq);
         self.heard.insert(report.pane, crate::now_ms());
         let pr_verify = match &report.body {
+            termada_proto::ReportBody::CommandRan {
+                command,
+                exit_code: 0,
+            } if command.len() <= 64 * 1024 && command.contains("gh pr create") => {
+                Some(crate::pull_request::PrVerify::Created {
+                    pane: report.pane,
+                    command: command.clone(),
+                    reported_ms: crate::now_ms(),
+                })
+            }
             termada_proto::ReportBody::Pr { url } => termada_proto::TrackedPr::from_url(url, 0)
                 .map(|pr| crate::pull_request::PrVerify::Url {
                     pane: report.pane,
