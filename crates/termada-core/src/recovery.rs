@@ -51,7 +51,7 @@ pub async fn found(store: &Store, runtime: &Runtime) -> Option<Found> {
 }
 
 /// Adopts surviving keepers and records what was found.
-pub async fn recover(found: Found, runtime: Runtime, facts: Facts) {
+pub async fn recover(found: Found, runtime: Runtime, facts: Facts, previous_daemon: Option<u32>) {
     // Reads and writes a file, and on macOS runs sysctl: off the async
     // workers.
     let boot_file = runtime.paths.state.join("boot-id");
@@ -96,7 +96,7 @@ pub async fn recover(found: Found, runtime: Runtime, facts: Facts) {
                 facts,
                 scrollback,
                 saved,
-                Some(panes::files(&runtime.paths, pane)),
+                Some(panes::files(&runtime.paths, pane, previous_daemon)),
             );
             if adopted.is_err() {
                 // A keeper killed outright leaves its socket behind.

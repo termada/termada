@@ -141,6 +141,13 @@ a daemon crash, that output is kept above a line marking the restart. Closing th
 file. `[advanced] saved_output_lines` sets how many lines are kept; `0`
 saves nothing and deletes what was saved.
 
+During a clean upgrade, the old daemon leaves a private copy of the current
+screen in the runtime folder for the new daemon. The new daemon removes it on
+recovery and restores the screen before reading new output from the keeper.
+This needs both daemons to support screen handoff and `saved_output_lines`
+to cover the screen. After a crash or without a matching screen, Termada
+asks the program to redraw by briefly changing its width.
+
 A pane made while no window shows it, as by a script, starts at
 `[server]` `headless_cols` by `headless_rows` (80 by 24 by default) and
 takes a window's size once one shows it. After the machine restarts,

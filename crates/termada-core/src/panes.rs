@@ -35,7 +35,39 @@ struct Registry {
 /// A terminal's default text and background colours, `[r, g, b]`.
 type HostColors = (Option<[u8; 3]>, Option<[u8; 3]>);
 
+fn frame_path(paths: &Paths, pane: PaneId) -> PathBuf {
+    paths.runtime.join(format!("{pane}.frame"))
+}
+
 impl Panes {
+    /// Let the pane threads stop in parallel. A stuck pane must not
+    /// prevent an upgrade, which allows ten seconds for daemon shutdown.
+    pub(crate) async fn handoff(&self, paths: &Paths) {
+        let mut pending = Vec::new();
+        if let Ok(map) = self.0.read() {
+            for (&pane, handle) in &map.running {
+                let (done, wait) = tokio::sync::oneshot::channel();
+                if handle.send(PaneCmd::Handoff {
+                    path: frame_path(paths, pane),
+                    done,
+                }) {
+                    pending.push(wait);
+                }
+            }
+        }
+        let wait = async {
+            for task in pending {
+                let _ = task.await;
+            }
+        };
+        if tokio::time::timeout(std::time::Duration::from_secs(3), wait)
+            .await
+            .is_err()
+        {
+            tracing::warn!("some panes did not finish saving their screens before shutdown");
+        }
+    }
+
     /// The pane's handle, if its thread is running.
     pub fn get(&self, pane: PaneId) -> Option<PaneHandle> {
         self.0.read().ok()?.running.get(&pane).cloned()
@@ -254,14 +286,16 @@ pub fn start(
         facts,
         settings.advanced.scrollback_limit_bytes,
         saved(paths, launch.pane.id, settings),
-        Some(files(paths, launch.pane.id)),
+        Some(files(paths, launch.pane.id, None)),
     )
 }
 
 /// Where `pane` keeps what its program set.
-pub fn files(paths: &Paths, pane: PaneId) -> PaneFiles {
+pub fn files(paths: &Paths, pane: PaneId, previous_daemon: Option<u32>) -> PaneFiles {
     PaneFiles {
+        previous_daemon,
         modes: paths.pane_modes(pane),
+        frame: frame_path(paths, pane),
         resume: paths.program_resume(pane),
         run: paths.resume_run(pane),
     }
@@ -336,7 +370,12 @@ pub fn adopt(
     saved: Option<Saved>,
     files: Option<PaneFiles>,
 ) -> io::Result<(PaneHandle, u32)> {
-    let (adopted, link) = termada_keeper::adopt(socket)?;
+    let (adopted, link) = termada_keeper::adopt(socket).inspect_err(|_| {
+        // The keeper may have died while no daemon was running.
+        if let Some(files) = &files {
+            pane_actor::remove_kept(pane, &files.frame, "screen handoff");
+        }
+    })?;
     let child = adopted.child_pid;
     let handle = pane_actor::spawn(
         pane,

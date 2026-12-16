@@ -95,6 +95,45 @@ fn upgrade_keeps_panes_running() {
 }
 
 #[test]
+fn upgrade_keeps_the_prompt_when_a_full_screen_program_only_draws_changes() {
+    let d = Daemon::start();
+    let _started = Started(d.path().to_path_buf());
+    let mut c = Client::ready(&d.sock());
+    // Draw once, then write only at the cursor left inside the prompt.
+    let program = r#"printf '\033[?1049h\033[2J\033[2;3H\033[34mPanel\033[0m\033[5;1H+-------+\033[6;1H| >     |\033[7;1H+-------+\033[6;5H\033[32m'
+        while [ ! -f continue ]; do sleep 0.05; done
+        printf 'ok'
+        cat"#;
+    let pane = common::open(&mut c, d.path(), &["sh", "-c", program]);
+    c.attach(pane, common::SMALL);
+    let timeout = Duration::from_secs(5);
+    let before = c.wait_screen(pane, timeout, |s| s.alt_screen && s.line(6) == "+-------+");
+    drop(c);
+
+    upgrade(d.path());
+    let mut c = Client::ready(&d.sock());
+    c.attach(pane, common::SMALL);
+    std::fs::write(d.path().join("continue"), "").unwrap();
+    let after = c.wait_screen(pane, timeout, |s| {
+        s.lines().iter().any(|line| line.contains("ok"))
+    });
+    assert!(after.alt_screen);
+    assert_eq!(after.line(5), "| > ok  |");
+    assert_ne!(after.rows[5][4].style, Default::default());
+    for (y, row) in before.rows.iter().enumerate().filter(|(y, _)| *y != 5) {
+        assert_eq!(before.line(y), after.line(y), "row {y}");
+        for (x, cell) in row.iter().enumerate() {
+            let restored = &after.rows[y][x];
+            assert_eq!(
+                (cell.width, cell.style),
+                (restored.width, restored.style),
+                "cell {x},{y}"
+            );
+        }
+    }
+}
+
+#[test]
 fn upgrade_without_a_daemon_starts_one() {
     let home = common::home();
     let started = Started(home.path().to_path_buf());
