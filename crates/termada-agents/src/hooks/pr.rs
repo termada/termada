@@ -1,4 +1,5 @@
 //! Read literal PR arguments from a completed shell call without executing it.
+use super::shell::literal;
 use std::path::Path;
 
 use serde_json::Value;
@@ -16,18 +17,11 @@ pub(crate) fn candidate(
         return None;
     }
     let command = input.get("command")?.as_str()?;
-    if command.len() > 64 * 1024 || !command.contains("gh pr create") {
+    if !command.contains("gh pr create") {
         return None;
     }
-    let mut parser = tree_sitter::Parser::new();
-    parser
-        .set_language(&tree_sitter_bash::LANGUAGE.into())
-        .ok()?;
-    let tree = parser.parse(command, None)?;
+    let tree = super::shell::parse(command)?;
     let root = tree.root_node();
-    if root.has_error() {
-        return None;
-    }
     let text = |n: tree_sitter::Node<'_>| &command[n.byte_range()];
     let mut dir = cwd.filter(|p| p.is_absolute()).map(Path::to_owned);
     let mut node = root.named_child(root.named_child_count().checked_sub(1)?)?;
@@ -38,13 +32,8 @@ pub(crate) fn candidate(
             "list" if node.child(1)?.kind() == "&&" => {
                 // A completed shell call need not have reached the right
                 // side of &&. Only accept a direct worktree change.
-                let before = node.named_child(0)?;
-                if text(before.child_by_field_name("name")?) != "cd"
-                    || before.named_child_count() != 2
-                {
-                    return None;
-                }
-                let path = Path::new(literal(text(before.child_by_field_name("argument")?)));
+                let word = super::shell::cd_argument(node.named_child(0)?, command)?;
+                let path = Path::new(literal(text(word)));
                 if !path.is_absolute() {
                     return None;
                 }
@@ -92,13 +81,4 @@ pub(crate) fn candidate(
         repo,
         head: head.to_owned(),
     }))
-}
-
-fn literal(word: &str) -> &str {
-    for quote in ['"', '\''] {
-        if let Some(inner) = word.strip_prefix(quote).and_then(|s| s.strip_suffix(quote)) {
-            return inner;
-        }
-    }
-    word
 }

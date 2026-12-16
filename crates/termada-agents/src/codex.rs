@@ -118,13 +118,13 @@ pub fn reports(payload: &str, env: &CodexEnv) -> Result<Vec<ReportBody>, HookErr
         .flatten()
         .collect(),
         "PreToolUse" if tool == QUESTION_TOOL => vec![question(&hook)],
-        // A patch is about to change files: their worktrees can be
-        // captured first. That report waits for the capture, so it goes
-        // last.
+        // The checkpoint report waits for capture, so it goes last.
         "PreToolUse" => std::iter::once(agent(AgentState::Working, None))
-            .chain(crate::hooks::files_editing(
+            .chain(crate::hooks::before_tool(
+                AGENT,
+                hook.tool_name.as_deref(),
+                hook.tool_input.as_ref(),
                 hook.cwd.as_deref(),
-                patched(&hook),
             ))
             .collect(),
         "PermissionRequest" => vec![

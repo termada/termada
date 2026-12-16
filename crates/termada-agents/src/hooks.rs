@@ -16,6 +16,7 @@ use termada_proto::{
 use crate::limits;
 
 pub(crate) mod pr;
+mod shell;
 
 const AGENT: &str = "claude";
 
@@ -248,11 +249,11 @@ pub fn claude_reports(
             turn(TurnPhase::Start, None),
             agent(AgentState::Working, None),
         ],
-        // Installed for the edit tools only: the file is about to change,
-        // so its worktree can be captured first.
-        "PreToolUse" => files_editing(
+        "PreToolUse" => before_tool(
+            AGENT,
+            hook.tool_name.as_deref(),
+            hook.tool_input.as_ref(),
             hook.cwd.as_deref(),
-            edits(AGENT, hook.tool_name.as_deref(), hook.tool_input.as_ref()),
         )
         .into_iter()
         .collect(),
@@ -510,6 +511,22 @@ fn patch_paths(text: &str) -> Vec<PathBuf> {
                 .map(|p| PathBuf::from(p.trim()))
         })
         .collect()
+}
+
+/// Checkpoint a shell's working directory before it runs. Only an edit
+/// tool's completion can claim individual files as authored.
+pub(crate) fn before_tool(
+    agent: &str,
+    tool: Option<&str>,
+    input: Option<&Value>,
+    cwd: Option<&Path>,
+) -> Option<ReportBody> {
+    if tool == Some("Bash") {
+        let input = input?;
+        let dir = shell::worktree(cwd, input.get("command")?.as_str()?)?;
+        return Some(ReportBody::FilesEditing { paths: vec![dir] });
+    }
+    files_editing(cwd, edits(agent, tool, input))
 }
 
 /// A [`ReportBody::FilesEdited`] for the paths written, made absolute

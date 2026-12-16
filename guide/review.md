@@ -282,8 +282,18 @@ session changed files in during its last five turns. Claude Code, Codex,
 Copilot, Devin, Droid, Gemini CLI, Grok, Kimi Code, Letta, MastraCode,
 Qoder, and Qwen also report each file just before they write it, so the
 first edit in any other worktree is snapshotted before it lands; the edit
-waits at most 3 seconds for that. A file changed by a shell command in a
-worktree the turn has not snapshotted is not seen.
+waits at most 3 seconds for that.
+
+For Claude Code and Codex, Termada can also snapshot an existing linked
+worktree before a shell command runs there. It uses the working directory
+or a literal path in a leading `cd`, such as `cd ../billing && make`.
+If you connected Claude Code before this hook was added, run
+`termada connect claude` and start a new session to pick it up.
+
+A shell edit appears under
+**also changed** because the hook names the folder without identifying
+each file the command wrote. A script that changes folders internally or
+writes elsewhere can still change files outside the turn's snapshots.
 
 Every agent has turns. A connected agent that reports turns (see
 [Agents](agents.md#connecting-agents)) reports them with the prompt and the
