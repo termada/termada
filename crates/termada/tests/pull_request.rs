@@ -179,7 +179,7 @@ exit 1
 }
 
 #[test]
-fn a_reported_create_tracks_the_worktree_pr_even_when_the_shell_filters_its_output() {
+fn sessions_pick_up_created_prs_before_the_turn_ends_even_when_a_hook_or_url_is_missing() {
     use std::io::Write;
     use std::process::Stdio;
 
@@ -191,8 +191,19 @@ fn a_reported_create_tracks_the_worktree_pr_even_when_the_shell_filters_its_outp
 case "$1 $2" in
   'api user') echo dev ;;
   'pr view')
-    test "$4" = --repo && test "$5" = acme/other || exit 1
+    if test "$3" = https://github.com/acme/other/pull/79; then
+      if mkdir "$0.first" 2>/dev/null || mkdir "$0.second" 2>/dev/null; then
+        echo 'HTTP 503' >&2
+        exit 1
+      fi
+      set -- pr view fix/payment
+    elif test "$3" = https://github.com/acme/other/pull/77; then
+      set -- pr view fix/billing
+    else
+      test "$4" = --repo && test "$5" = acme/other || exit 1
+    fi
     case "$3" in
+      fix/payment) number=79; stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) ;;
       fix/billing) number=77; stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) ;;
       fix/earlier) number=78; stamp=$(cat "$(dirname "$0")/earlier") ;;
       *) exit 1 ;;
@@ -220,16 +231,7 @@ esac
     let creator = open(&mut c, shared.path(), common::STAND_IN);
     let second = open(&mut c, shared.path(), common::STAND_IN);
     let command = "gh pr create --base main --head fix/billing --fill 2>&1 | tail -3";
-    let report = |pane: termada_proto::PaneId,
-                  agent: &str,
-                  cwd: &Path,
-                  command: &str,
-                  response: serde_json::Value| {
-        let payload = serde_json::json!({
-            "hook_event_name":"PostToolUse","tool_name":"Bash",
-            "cwd":cwd,
-            "tool_input":{"command":command},"tool_response":response
-        });
+    let send = |pane: termada_proto::PaneId, agent: &str, payload: serde_json::Value| {
         let mut hook = common::pane_cmd(
             &d.path().join("run/pane.sock"),
             &pane.to_string(),
@@ -244,6 +246,18 @@ esac
             .write_all(payload.to_string().as_bytes())
             .unwrap();
         assert!(hook.wait().unwrap().success());
+    };
+    let report = |pane: termada_proto::PaneId,
+                  agent: &str,
+                  cwd: &Path,
+                  command: &str,
+                  response: serde_json::Value| {
+        let payload = serde_json::json!({
+            "hook_event_name":"PostToolUse","tool_name":"Bash",
+            "cwd":cwd,
+            "tool_input":{"command":command},"tool_response":response
+        });
+        send(pane, agent, payload);
     };
     for skipped in [
         "gh pr view --head fix/billing",
@@ -275,8 +289,105 @@ esac
         &format!("cd '{}' && /opt/bin/{command}", repo.path().display()),
         serde_json::json!({"stdout":"done","interrupted":false}),
     );
+    let chained = open(&mut c, shared.path(), common::STAND_IN);
+    let recorded = open(&mut c, shared.path(), common::STAND_IN);
+    let filtered = open(&mut c, shared.path(), common::STAND_IN);
+    let push = "cd /home/me/work && git push -u origin fix/billing && gh pr create -R acme/other --draft --fill";
+    let output = "branch pushed\nhttps://github.com/acme/other/pull/77\n";
+    report(
+        chained,
+        "codex",
+        shared.path(),
+        push,
+        serde_json::json!(output),
+    );
+    for command in [
+        "echo 'gh pr create'",
+        "false && gh pr create --head fix/billing >result; head result",
+        "gh pr create || gh pr view --json url --jq .url",
+        "gh pr create | cat another",
+        "gh pr create --title Other",
+    ] {
+        report(
+            viewer,
+            "codex",
+            shared.path(),
+            command,
+            serde_json::json!(output),
+        );
+    }
+    report(
+        filtered,
+        "claude",
+        shared.path(),
+        &format!("{push} --head fix/billing | tail -1"),
+        serde_json::json!({"stdout":"done","interrupted":false}),
+    );
+    let nested = open(&mut c, shared.path(), common::STAND_IN);
+    let published = open(&mut c, shared.path(), common::STAND_IN);
+    let redirected = open(&mut c, shared.path(), common::STAND_IN);
+    let unrelated = open(&mut c, shared.path(), common::STAND_IN);
+    let guarded = open(&mut c, shared.path(), common::STAND_IN);
+    let publish = r#"set -e; cd /home/me && test -f notes.md && runner release:open --title="Billing" --body-file=notes.md >result 2>&1 || { exit 1; }; cat result; gh pr list --json number"#;
+    let redirect = format!(
+        "cd '{}' && gh pr create --head fix/billing >result 2>&1; head result",
+        shared.path().display()
+    );
+    let receipt = "Opened release review PR: https://github.com/acme/other/pull/77\n";
+    for (pane, turn, script, result) in [
+        (recorded, "recorded", push, output),
+        (
+            nested,
+            "nested",
+            "export MODE=test; cd /home/me && (set -e; cat >notes.md <<'END'\nDetails\nEND\ngh pr create --base main --head fix/billing --title Billing --body-file notes.md)",
+            output,
+        ),
+        (published, "published", publish, receipt),
+        (
+            guarded,
+            "guarded",
+            "gh -R acme/other pr create --head fix/billing >result && cat result",
+            output,
+        ),
+        (redirected, "redirected", redirect.as_str(), output),
+        (
+            unrelated,
+            "unrelated",
+            "runner publish --title=Other --body-file=notes.md",
+            receipt,
+        ),
+    ] {
+        let log = shared.path().join(format!("{turn}.jsonl"));
+        std::fs::write(&log, "").unwrap();
+        send(
+            pane,
+            "codex",
+            serde_json::json!({
+                "hook_event_name":"UserPromptSubmit", "session_id":turn, "turn_id":turn,
+                "transcript_path":log, "cwd":shared.path(), "prompt":"publish"
+            }),
+        );
+        let event = serde_json::json!({"type":"event_msg","payload":{
+            "type":"item_completed", "turn_id":turn, "completed_at_ms":termada_proto::now_ms(),
+            "item":{"type":"CommandExecution","status":"completed","exit_code":0,
+                    "command":["sh","-lc",script],"aggregated_output":result}
+        }});
+        // A different command can finish in the same millisecond.
+        let mut events = String::new();
+        if pane == published {
+            let other = event.to_string().replace("Billing", "Other");
+            events.push_str(&other);
+            events.push('\n');
+        }
+        events.push_str(&format!("{event}\n"));
+        std::fs::write(&log, events).unwrap();
+    }
     let model = c.wait_model(std::time::Duration::from_secs(5), |model| {
-        [creator, second].iter().all(|pane| {
+        [
+            creator, second, chained, recorded, filtered, nested, published, redirected, guarded,
+        ]
+        .iter()
+        .all(|pane| {
             model.session_in(*pane).is_some_and(|s| {
                 s.prs
                     .iter()
@@ -284,8 +395,33 @@ esac
             })
         })
     });
+    for pane in [recorded, nested, published, redirected] {
+        assert!(
+            model
+                .open_turn(model.session_in(pane).unwrap().id)
+                .is_some()
+        );
+    }
+    assert!(model.session_in(unrelated).unwrap().prs.is_empty());
     let unexpected = &model.session_in(viewer).unwrap().prs;
     assert!(unexpected.is_empty(), "unexpected PRs: {unexpected:?}");
+
+    // A transient outage can outlast the first retry.
+    report(
+        creator,
+        "codex",
+        shared.path(),
+        "gh pr create --head fix/payment; echo done",
+        serde_json::json!("https://github.com/acme/other/pull/79\ndone"),
+    );
+    c.wait_model(std::time::Duration::from_secs(8), |model| {
+        model
+            .session_in(creator)
+            .unwrap()
+            .prs
+            .iter()
+            .any(|pr| pr.number == 79)
+    });
 }
 
 #[test]

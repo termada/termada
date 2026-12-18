@@ -273,6 +273,11 @@ pub fn claude_reports(
                     pr::candidate(
                         hook.tool_name.as_deref(),
                         hook.tool_input.as_ref(),
+                        hook.tool_response
+                            .as_ref()
+                            .and_then(|r| r.get("stdout")?.as_str())
+                            .unwrap_or_default(),
+                        Some(0),
                         hook.cwd.as_deref(),
                     )
                 }

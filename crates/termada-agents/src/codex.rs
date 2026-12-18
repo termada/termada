@@ -185,13 +185,14 @@ pub fn reports(payload: &str, env: &CodexEnv) -> Result<Vec<ReportBody>, HookErr
     Ok(reports)
 }
 
-/// A completed shell call has a text response but no exit code. Never
-/// infer a successful check or inspect the output.
+/// This hook supplies text without an exit code. GitHub verifies the result.
 fn pr_candidate(hook: &CodexHook) -> Option<ReportBody> {
-    hook.tool_response.as_ref()?.as_str()?;
+    let output = hook.tool_response.as_ref()?.as_str()?;
     crate::hooks::pr::candidate(
         hook.tool_name.as_deref(),
         hook.tool_input.as_ref(),
+        output,
+        None,
         hook.cwd.as_deref(),
     )
 }

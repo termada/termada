@@ -203,6 +203,8 @@ pub struct Reader {
     kind: Kind,
     /// The start of a line whose end has not been read yet.
     partial: Vec<u8>,
+    #[serde(default)]
+    creates: Vec<CreatedPr>,
     turns: Vec<Said>,
     /// The current turn's reply is Codex's final answer, which later
     /// commentary does not replace.
@@ -242,12 +244,22 @@ pub struct About {
     pub last_ms: Option<i64>,
 }
 
+/// A completed command scoped to its originating turn. Only the evidence
+/// needed for GitHub verification survives the transcript read.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreatedPr {
+    pub turn_id: String,
+    pub completed_at_ms: i64,
+    pub candidate: termada_proto::PrCandidate,
+}
+
 impl Reader {
     /// An empty reader for `kind`'s transcripts.
     pub fn new(kind: Kind) -> Self {
         Self {
             kind,
             partial: Vec::new(),
+            creates: Vec::new(),
             turns: Vec::new(),
             final_reply: false,
             about: About::default(),
@@ -258,6 +270,11 @@ impl Reader {
     /// Whose transcripts it reads.
     pub fn kind(&self) -> Kind {
         self.kind
+    }
+
+    /// Recent create commands, including ones whose tool hook never arrived.
+    pub fn creates(&self) -> &[CreatedPr] {
+        &self.creates
     }
 
     /// The turns read so far, oldest first.
@@ -305,6 +322,15 @@ impl Reader {
         let Ok(text) = std::str::from_utf8(line) else {
             return;
         };
+        if text.contains("CommandExecution")
+            && (text.contains("create") || text.contains("--title"))
+            && let Some(pr) = crate::hooks::pr::from_record(text)
+        {
+            self.creates.push(pr);
+            if self.creates.len() > 32 {
+                self.creates.remove(0);
+            }
+        }
         match self.kind {
             Kind::Claude
                 if text.contains("\"user\"")
