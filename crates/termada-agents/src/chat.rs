@@ -244,6 +244,8 @@ pub struct About {
     pub last_ms: Option<i64>,
 }
 
+pub(crate) const MAX_CREATES: usize = 32;
+
 /// A completed command scoped to its originating turn. Only the evidence
 /// needed for GitHub verification survives the transcript read.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -324,12 +326,11 @@ impl Reader {
         };
         if text.contains("CommandExecution")
             && (text.contains("create") || text.contains("--title"))
-            && let Some(pr) = crate::hooks::pr::from_record(text)
+            && let Some(prs) = crate::hooks::pr::from_record(text)
         {
-            self.creates.push(pr);
-            if self.creates.len() > 32 {
-                self.creates.remove(0);
-            }
+            self.creates.extend(prs);
+            self.creates
+                .drain(..self.creates.len().saturating_sub(MAX_CREATES));
         }
         match self.kind {
             Kind::Claude

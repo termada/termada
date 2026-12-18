@@ -270,7 +270,7 @@ pub fn claude_reports(
                 Some(ReportBody::CommandRan { exit_code: 0, .. })
                     if hook.hook_event_name == "PostToolUse" =>
                 {
-                    pr::candidate(
+                    pr::candidates(
                         hook.tool_name.as_deref(),
                         hook.tool_input.as_ref(),
                         hook.tool_response
@@ -281,7 +281,7 @@ pub fn claude_reports(
                         hook.cwd.as_deref(),
                     )
                 }
-                _ => None,
+                _ => Vec::new(),
             };
             files_edited(
                 hook.cwd.as_deref(),
