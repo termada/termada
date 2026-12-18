@@ -104,6 +104,9 @@ pub struct Session {
     /// restarts and refreshed with live state from GitHub.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prs: Vec<crate::TrackedPr>,
+    /// Canonical URLs excluded from automatic discovery until explicitly reported.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_prs: Vec<String>,
 }
 
 /// A subagent a session's agent started. It has no pane or session of its
@@ -168,6 +171,7 @@ impl Session {
             held_finish_ms: None,
             reports_turns: false,
             prs: Vec::new(),
+            removed_prs: Vec::new(),
         }
     }
 

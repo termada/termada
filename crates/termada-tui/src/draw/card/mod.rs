@@ -79,6 +79,8 @@ pub enum Act {
     OpenPr,
     /// Opens a tracked pull request's page on GitHub by URL.
     OpenUrl(String),
+    /// Detach this tracked URL from the chat, leaving GitHub alone.
+    RemovePr(String),
     /// Opens the PR Preview panel (`None` for the branch-local PR, `Some(url)`
     /// for a tracked PR) on Summary.
     PreviewPr(Option<String>),
@@ -502,6 +504,33 @@ pub fn layout(
     Layout { outer, lines }
 }
 
+const REMOVE: &str = "Remove";
+
+impl CardLine {
+    fn right_width(&self) -> u16 {
+        self.row
+            .right
+            .as_ref()
+            .map_or(0, |(text, _)| layout::cols(text) + 1)
+    }
+
+    /// Reserve a separate target before the state and browser link. Only
+    /// session PRs have a URL here. The branch row is always live.
+    fn remove_button(&self) -> Option<(Rect, &str)> {
+        let Act::PreviewPr(Some(url)) = self.row.act.as_ref()? else {
+            return None;
+        };
+        let width = layout::cols(REMOVE);
+        let offset = self.rect.width.checked_sub(self.right_width() + width)?;
+        (offset >= 12).then(|| {
+            (
+                Rect::new(self.rect.x + offset, self.rect.y, width, 1),
+                url.as_str(),
+            )
+        })
+    }
+}
+
 /// Draws the open card and, on desktop, the CI/PR hover popover beside it.
 pub fn draw(buf: &mut Buffer, screen: Rect, view: &ClientView) {
     let Some(Overlay::Card {
@@ -542,12 +571,11 @@ pub fn draw(buf: &mut Buffer, screen: Rect, view: &ClientView) {
             (true, Tone::Dim | Tone::Heading) => Tone::Text.style(&p).bg(p.surface0),
             (true, _) => tone.style(&p).bg(p.surface0),
         };
-        let right_width = line
-            .row
-            .right
-            .as_ref()
-            .map_or(0, |(t, _)| layout::cols(t) + 1);
-        let room = line.rect.width.saturating_sub(right_width);
+        let mut room = line.rect.width.saturating_sub(line.right_width());
+        if let Some((button, _)) = line.remove_button() {
+            put(buf, button, 0, REMOVE, style(Tone::Dim));
+            room = button.x - line.rect.x - 1;
+        }
         let mut x = 0;
         for (text, tone) in &line.row.spans {
             let left = usize::from(room.saturating_sub(x));
@@ -605,6 +633,11 @@ pub fn hit(view: &ClientView, screen: Rect, at: Position) -> Option<Option<(usiz
     Some(l.lines.into_iter().find_map(|line| {
         if !widened(line.rect).contains(at) {
             return None;
+        }
+        if let Some((button, url)) = line.remove_button()
+            && button.contains(at)
+        {
+            return line.act_index.zip(Some(Act::RemovePr(url.to_owned())));
         }
         let act = if let (Some((text, _)), Some(right_act)) = (&line.row.right, &line.row.right_act)
         {

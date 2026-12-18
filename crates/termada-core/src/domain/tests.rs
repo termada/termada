@@ -3097,17 +3097,31 @@ fn session_remove_pr_detaches_tracked_pr_and_is_idempotent() {
     .unwrap();
     assert!(m.sessions[&session].prs.is_empty());
 
+    // A replayed discovery or a late refresh cannot undo a removal.
+    run(
+        &mut m,
+        Command::SessionDiscoverPr {
+            pane,
+            pr: Box::new(tracked.clone()),
+        },
+    )
+    .unwrap();
+    assert!(m.sessions[&session].prs.is_empty());
+
     // Removing again emits no event.
     let again = decide(
         &m,
         &Command::SessionRemovePr {
             pane,
-            url: tracked.url,
+            url: tracked.url.clone(),
         },
         200,
     )
     .unwrap();
     assert!(again.events.is_empty());
+    run(&mut m, Command::SessionReportPr { pane, pr: tracked }).unwrap();
+    assert_eq!(m.sessions[&session].prs.len(), 1);
+    assert!(m.sessions[&session].removed_prs.is_empty());
 }
 
 #[test]

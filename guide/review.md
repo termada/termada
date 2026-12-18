@@ -216,6 +216,12 @@ card has three sections:
   against the repository and a five-second creation window. If neither
   result can be verified, you can use `report_pr`.
 
+  Click **Remove** on a tracked PR in the chat card or select its row
+  and press Delete. The card stays open. This only removes the link from
+  this chat. The PR stays unchanged on GitHub and other chats keep their links.
+  Automatic discovery remembers the removal after a restart. Use
+  `report_pr` to add the link back. The current branch’s PR remains visible.
+
   Selecting a PR opens **PR Preview** inline inside the review panel
   with three sub-tabs:
   - **Summary**: rendered Markdown description, reviewers, labels, clickable
