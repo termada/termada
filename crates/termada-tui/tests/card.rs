@@ -989,6 +989,11 @@ fn card_lists_all_session_tracked_prs_with_live_state_and_opens_them() {
     answer(&mut view, PullRequestReply::default());
     let pane = pane(&view);
     control::toggle_card(&mut view, pane);
+    let collapsed = render(&view, 200, 40);
+    assert!(collapsed.contains("1 past pull request"), "{collapsed}");
+    assert!(!collapsed.contains("#88 Ship login modal"), "{collapsed}");
+    choose(&mut view, &Act::ToggleSettledPrs);
+    assert!(press(&mut view, KeyCode::Enter).is_empty());
     let got = render(&view, 200, 40);
     for want in [
         "Pull requests",
@@ -1032,6 +1037,8 @@ fn card_hides_unverified_prs_sorts_open_first_and_collapses_settled_prs() {
             TrackedPr::from_url(&format!("https://github.com/{repo}/pull/{num}"), at).unwrap();
         pr.state = Some(state.into());
         pr.title = Some(title.into());
+        pr.activity_ms = Some(at);
+        pr.updated_ms = NOW_MS;
         pr.checks_failed = 2;
         pr
     };
@@ -1043,10 +1050,13 @@ fn card_hides_unverified_prs_sorts_open_first_and_collapses_settled_prs() {
         make("acme/api", 7, "OPEN", "Active work", NOW_MS),
     ];
 
-    branch(&mut view, status());
-    answer(&mut view, PullRequestReply::default());
-    let pane = pane(&view);
-    control::toggle_card(&mut view, pane);
+    let mut current = pr();
+    current.number = 11;
+    current.url = "https://github.com/acme/old/pull/11".into();
+    current.title = "Older high number".into();
+    current.state = "MERGED".into();
+    current.updated_ms = Some(NOW_MS - 600);
+    card_with(&mut view, current);
     let got = render(&view, 200, 40);
 
     // Unverified PRs are never rendered and never show `Checking…`.
@@ -1077,6 +1087,7 @@ fn card_hides_unverified_prs_sorts_open_first_and_collapses_settled_prs() {
     );
     let pos_open = expanded.find("#7 Active work").expect("missing #7");
     let pos_new = expanded.find("#2 Newest low number").expect("missing #2");
+    assert_eq!(expanded.matches("#11 Older high number").count(), 1);
     let pos_old = expanded.find("#11 Older high number").expect("missing #11");
     assert!(
         pos_open < pos_new && pos_new < pos_old,
@@ -1103,6 +1114,8 @@ fn card_hides_unverified_prs_sorts_open_first_and_collapses_settled_prs() {
         narrow.contains("Hide past"),
         "missing hide toggle at 46 cols:\n{narrow}"
     );
+
+    assert!(narrow.find("#7 Active").unwrap() < narrow.find("#11 Older").unwrap());
 
     // Collapsing again hides settled PRs cleanly.
     choose(&mut view, &Act::ToggleSettledPrs);
@@ -1228,6 +1241,9 @@ fn hovering_a_pr_row_shows_ci_details_in_side_popover_on_desktop_only() {
         "expected failed checks first:\n{hovered}"
     );
 
+    choose(&mut view, &Act::ToggleSettledPrs);
+    assert!(press(&mut view, KeyCode::Enter).is_empty());
+    let layout = termada_tui::draw::card::layout(&view, AREA, pane, 0, false, true);
     // Hover the merged tracked PR: side popover shows repo slug, branch, and check summary.
     let merged_line = layout
         .lines

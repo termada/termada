@@ -30,12 +30,12 @@ headRefOid,mergeable,mergeStateStatus,autoMergeRequest";
 
 /// Lighter fields used when refreshing tracked PRs by URL (no comment bodies).
 const TRACK_FIELDS: &str = "number,title,url,state,isDraft,baseRefName,headRefName,\
-reviewDecision,statusCheckRollup";
+reviewDecision,statusCheckRollup,updatedAt";
 
 /// Fields used when verifying whether a PR URL mentioned in a turn belongs to
 /// that turn (adds author and create/merge timestamps).
 const INSPECT_FIELDS: &str = "number,title,url,state,isDraft,baseRefName,headRefName,\
-reviewDecision,statusCheckRollup,author,createdAt,mergedAt";
+reviewDecision,statusCheckRollup,author,createdAt,mergedAt,updatedAt";
 
 /// What a branch with no pull request says.
 const NO_PULL_REQUEST: &str = "no pull request for this branch";
