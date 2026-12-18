@@ -36,19 +36,10 @@ impl Actor {
             .is_ok_and(|s| s == ghostty_vt::ActiveScreen::Alternate)
     }
 
-    /// Widest attached client that currently gives this pane focus.
-    pub(super) fn widest_focused(&self) -> Option<ConnId> {
-        self.focused
-            .iter()
-            .filter_map(|id| self.views.get(id).map(|sz| (*id, *sz)))
-            .max_by_key(|(_, sz)| (sz.cols, sz.rows))
-            .map(|(id, _)| id)
-    }
-
-    /// Marks `from` as the active client and resizes immediately if the pane
-    /// is on the alternate screen.
-    pub(super) fn set_active(&mut self, from: ConnId) {
-        self.active = Some(from);
+    /// Only interaction gives a client control. Losing it restores the
+    /// widest available size without promoting a passive observer.
+    pub(super) fn set_active(&mut self, client: Option<ConnId>) {
+        self.active = client;
         if self.in_alt_screen()
             && let Some(want) = self.desired_size()
         {

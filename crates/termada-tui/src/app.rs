@@ -671,6 +671,7 @@ impl App {
         ) {
             self.last_input = Instant::now();
         }
+        let had_overlay = self.view.overlay.is_some();
         match ev {
             TermEvent::Key(k) => {
                 if let Some(key) = input::key(k) {
@@ -697,22 +698,7 @@ impl App {
                 // Re-check terminal size on focus gained (mobile terminals
                 // such as Moshi can change height while unfocused).
                 self.sync_terminal_size();
-                // If the focused pane is currently sized smaller than this
-                // window (e.g. after phone use) and not pinned, re-send Focus
-                // so this window immediately reclaims its full size.
-                if let Some(pane) = self.view.focused()
-                    && self
-                        .view
-                        .model
-                        .panes
-                        .get(&pane)
-                        .is_none_or(|p| p.pinned_size.is_none())
-                    && let Some(screen) = self.view.screens.get(&pane)
-                    && let Some(&want) = self.attached.get(&pane)
-                    && (screen.size.cols < want.cols || screen.size.rows < want.rows)
-                {
-                    self.focus_sent = None;
-                }
+                self.reclaim_pane_size();
                 // A theme may have changed while away, and the window
                 // looked at decides the colours programs in panes see.
                 self.colors_asked = None;
@@ -726,6 +712,27 @@ impl App {
                 let (cols, rows) = terminal::size().unwrap_or((cols, rows));
                 self.apply_resize(cols, rows);
             }
+        }
+        if had_overlay && self.view.overlay.is_none() {
+            self.reclaim_pane_size();
+        }
+    }
+
+    // An overlay consumes the dismissal key locally. When returning to a
+    // smaller shared screen, reaffirm focus without typing into the program.
+    fn reclaim_pane_size(&mut self) {
+        if let Some(pane) = self.view.focused()
+            && self
+                .view
+                .model
+                .panes
+                .get(&pane)
+                .is_none_or(|p| p.pinned_size.is_none())
+            && let Some(screen) = self.view.screens.get(&pane)
+            && let Some(want) = self.attached.get(&pane)
+            && (screen.size.cols, screen.size.rows) < (want.cols, want.rows)
+        {
+            self.focus_sent = None;
         }
     }
 

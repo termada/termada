@@ -504,25 +504,24 @@ fn alt_screen_pane_sizes_to_the_active_attached_window() {
         s.alt_screen && s.size == BIG && s.has_line("ALT")
     });
 
-    // A narrower phone attaches and takes focus while desktop stays attached:
-    // because alternate screens cannot reflow locally, the PTY follows the
-    // active phone window so lines are not horizontally cropped.
-    let mut phone = Client::ready(&d.sock());
-    phone.attach(pane, SMALL);
-    phone.send(&ClientMsg::Input {
-        pane,
-        view: SMALL,
-        input: termada_proto::InputEvent::Focus(true),
-    });
-    phone.wait_screen(pane, 2 * SECOND, |s| s.alt_screen && s.size == SMALL);
-
-    // When the desktop regains focus, the PTY expands back to desktop width.
     desktop.send(&ClientMsg::Input {
         pane,
         view: BIG,
         input: termada_proto::InputEvent::Focus(true),
     });
-    desktop.wait_screen(pane, 2 * SECOND, |s| s.alt_screen && s.size == BIG);
+    // Attaching a second focused window must leave the active program alone.
+    let mut phone = Client::ready(&d.sock());
+    phone.attach(pane, SMALL);
+    // A client can announce focus again when recovery identifies the program.
+    for _ in 0..2 {
+        phone.send(&ClientMsg::Input {
+            pane,
+            view: SMALL,
+            input: termada_proto::InputEvent::Focus(true),
+        });
+    }
+    phone.drain(Duration::from_millis(200));
+    assert_eq!(phone.screens[&pane].size, BIG);
 
     // Passive mouse hover from the phone does not steal desktop's size, while
     // typing on the phone reclaims the alt-screen PTY size.
@@ -542,6 +541,42 @@ fn alt_screen_pane_sizes_to_the_active_attached_window() {
     phone.wait_screen(pane, 2 * SECOND, |s| {
         s.alt_screen && s.size == SMALL && s.has_line("PHONE")
     });
+
+    // Returning to the desktop restores its size without typing into the pane.
+    for focused in [false, true] {
+        desktop.send(&ClientMsg::Input {
+            pane,
+            view: BIG,
+            input: termada_proto::InputEvent::Focus(focused),
+        });
+    }
+    desktop.wait_screen(pane, 2 * SECOND, |s| s.size == BIG && s.has_line("PHONE"));
+
+    // A phone connecting just ahead of the desktop must not crop the
+    // program's existing screen while both windows reconnect.
+    desktop.type_text(pane, BIG, "printf '\\033[10;120HEDGE\\033[H'\n");
+    desktop.wait_screen(pane, 2 * SECOND, |s| s.line(9).contains("EDGE"));
+    drop(phone);
+    drop(desktop);
+    let mut phone = Client::ready(&d.sock());
+    let mut desktop = Client::ready(&d.sock());
+    phone.attach(pane, SMALL);
+    phone.wait_screen(pane, 2 * SECOND, |s| s.alt_screen);
+    desktop.attach(pane, BIG);
+    desktop.wait_screen(pane, 2 * SECOND, |s| s.alt_screen && s.size == BIG);
+    desktop.drain(Duration::from_millis(200));
+    assert!(desktop.screens[&pane].line(9).contains("EDGE"));
+
+    // The passive phone keeps watching while just the desktop reconnects.
+    desktop.type_text(pane, BIG, "printf 'DESKTOP\\n'\n");
+    desktop.wait_screen(pane, 2 * SECOND, |s| s.has_line("DESKTOP"));
+    drop(desktop);
+    phone.wait_screen(pane, 2 * SECOND, |s| {
+        s.size == SMALL && s.has_line("DESKTOP")
+    });
+    let mut desktop = Client::ready(&d.sock());
+    desktop.attach(pane, BIG);
+    desktop.wait_screen(pane, 2 * SECOND, |s| s.alt_screen && s.size == BIG);
 
     // Leaving alt-screen hands the PTY back to the widest attached window.
     phone.type_text(pane, SMALL, "printf '\\033[?1049l'\n");
