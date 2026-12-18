@@ -6,19 +6,28 @@ use serde_json::Value;
 use termada_proto::{PrCandidate, ReportBody, TrackedPr};
 
 /// Ignore examples, views and launches that do not wait for the command.
-pub(crate) fn candidate(
+pub(crate) fn candidates(
     tool: Option<&str>,
     input: Option<&Value>,
     output: &str,
     exit_code: Option<i32>,
     cwd: Option<&Path>,
-) -> Option<ReportBody> {
-    let input = input?;
+) -> Vec<ReportBody> {
+    let Some(input) = input else {
+        return Vec::new();
+    };
     if tool != Some("Bash") || input.get("run_in_background").and_then(Value::as_bool) == Some(true)
     {
-        return None;
+        return Vec::new();
     }
-    completed(input.get("command")?.as_str()?, output, exit_code, cwd).map(ReportBody::PrCandidate)
+    input
+        .get("command")
+        .and_then(Value::as_str)
+        .and_then(|command| completed(command, output, exit_code, cwd))
+        .unwrap_or_default()
+        .into_iter()
+        .map(ReportBody::PrCandidate)
+        .collect()
 }
 
 /// Prefer the URL printed on its own line. A push can also print a link
@@ -28,7 +37,7 @@ fn completed(
     output: &str,
     exit_code: Option<i32>,
     cwd: Option<&Path>,
-) -> Option<PrCandidate> {
+) -> Option<Vec<PrCandidate>> {
     let direct = command.contains("create") && command.contains("gh");
     let wrapper = exit_code == Some(0) && command.contains("--title") && command.contains("--body");
     if !(direct || wrapper) {
@@ -37,23 +46,35 @@ fn completed(
     let tree = shell::parse(command)?;
     let root = tree.root_node();
     if wrapper && let Some(candidate) = published(root, command, output) {
-        return Some(candidate);
+        return Some(vec![candidate]);
     }
     if !direct {
         return None;
     }
     let text = |n: tree_sitter::Node<'_>| &command[n.byte_range()];
-    let mut urls = output.lines().map(str::trim).filter_map(|line| {
-        let pr = TrackedPr::from_url(line, 0)?;
-        (line == pr.url).then_some(pr)
-    });
-    let result = urls.next();
-    if urls.any(|other| result.as_ref().is_none_or(|pr| pr.url != other.url)) {
-        return None;
+    let mut urls: Vec<_> = output
+        .lines()
+        .map(str::trim)
+        .filter_map(|line| {
+            let pr = TrackedPr::from_url(line, 0)?;
+            (line == pr.url).then_some(pr)
+        })
+        .take(crate::chat::MAX_CREATES + 1)
+        .collect();
+    let last = root.named_child(root.named_child_count().checked_sub(1)?)?;
+    if last.kind() == "for_statement" || urls.len() > 1 {
+        if exit_code != Some(0) || urls.is_empty() || urls.len() > crate::chat::MAX_CREATES {
+            return None;
+        }
+        if last.kind() == "for_statement" {
+            let (node, count) = loop_create(root, last, command)?;
+            return batch(command, std::iter::repeat_n(node, count), urls);
+        }
+        return batch(command, root.named_children(&mut root.walk()), urls);
     }
+    let result = urls.pop();
     let mut needs_repo = false;
     let mut dir = cwd.filter(|p| p.is_absolute()).map(Path::to_owned);
-    let last = root.named_child(root.named_child_count().checked_sub(1)?)?;
     let mut node = if let Some(pr) = &result {
         if command.contains(&pr.url) {
             return None;
@@ -87,6 +108,82 @@ fn completed(
             _ => return None,
         }
     }
+    Some(vec![creation(node, command, result, dir, needs_repo)?])
+}
+
+/// Only a literal iteration list gives a known number of results. Reject
+/// other gh invocations, including lookups nested in a substitution.
+fn loop_create<'a>(
+    root: tree_sitter::Node<'a>,
+    statement: tree_sitter::Node<'a>,
+    command: &str,
+) -> Option<(tree_sitter::Node<'a>, usize)> {
+    let mut count = 0;
+    for value in statement.children_by_field_name("value", &mut statement.walk()) {
+        if !matches!(value.kind(), "raw_string" | "word" | "number")
+            || command[value.byte_range()].contains(['*', '?', '[', '{'])
+        {
+            return None;
+        }
+        count += 1;
+    }
+    if !(1..=crate::chat::MAX_CREATES).contains(&count) {
+        return None;
+    }
+    let body = statement.child_by_field_name("body")?;
+    let mut create = body.named_child(body.named_child_count().checked_sub(1)?)?;
+    if create.kind() == "subshell" {
+        create = create.named_child(create.named_child_count().checked_sub(1)?)?;
+    }
+    if create.kind() != "command" || create.child_by_field_name("redirect").is_some() {
+        return None;
+    }
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        if node.kind() == "command" && node != create {
+            let name = node.child_by_field_name("name")?;
+            let path = Path::new(literal(&command[name.byte_range()]));
+            if matches!(path.file_name()?.to_str()?, "gh" | "echo" | "printf") {
+                return None;
+            }
+        }
+        pending.extend(node.named_children(&mut node.walk()));
+    }
+    Some((create, count))
+}
+
+/// Pair results in output order only when every creation has one distinct
+/// URL and a literal repository. A missing or extra line breaks that pairing.
+fn batch<'a>(
+    command: &str,
+    mut commands: impl Iterator<Item = tree_sitter::Node<'a>>,
+    urls: Vec<TrackedPr>,
+) -> Option<Vec<PrCandidate>> {
+    let mut results = Vec::new();
+    for pr in urls {
+        let create = commands.next()?;
+        if create.kind() != "command" || command.contains(&pr.url) {
+            return None;
+        }
+        if results
+            .iter()
+            .any(|seen| matches!(seen, PrCandidate::Url { url, .. } if url == &pr.url))
+        {
+            return None;
+        }
+        results.push(creation(create, command, Some(pr), None, true)?);
+    }
+    commands.next().is_none().then_some(results)
+}
+
+fn creation(
+    node: tree_sitter::Node<'_>,
+    command: &str,
+    result: Option<TrackedPr>,
+    dir: Option<std::path::PathBuf>,
+    needs_repo: bool,
+) -> Option<PrCandidate> {
+    let text = |n: tree_sitter::Node<'_>| &command[n.byte_range()];
     if Path::new(text(node.child_by_field_name("name")?)).file_name()? != "gh" {
         return None;
     }
@@ -131,6 +228,9 @@ fn completed(
         }
     }
     if let Some(pr) = result {
+        if needs_repo && repo.as_ref().is_none_or(|name| name.contains('$')) {
+            return None;
+        }
         if repo.as_deref().is_some_and(|name| {
             !name.contains('$')
                 && !name
@@ -323,7 +423,7 @@ fn published(root: tree_sitter::Node<'_>, command: &str, output: &str) -> Option
 }
 
 /// Accept only completed shell executions, never chat messages or tool input alone.
-pub(crate) fn from_record(line: &str) -> Option<crate::chat::CreatedPr> {
+pub(crate) fn from_record(line: &str) -> Option<Vec<crate::chat::CreatedPr>> {
     #[derive(serde::Deserialize)]
     struct Record {
         r#type: String,
@@ -364,15 +464,20 @@ pub(crate) fn from_record(line: &str) -> Option<crate::chat::CreatedPr> {
     {
         return None;
     }
-    let candidate = completed(
+    let candidates = completed(
         command,
         &item.aggregated_output,
         Some(item.exit_code),
         item.cwd.as_deref(),
     )?;
-    Some(crate::chat::CreatedPr {
-        turn_id: event.turn_id,
-        completed_at_ms: event.completed_at_ms,
-        candidate,
-    })
+    Some(
+        candidates
+            .into_iter()
+            .map(|candidate| crate::chat::CreatedPr {
+                turn_id: event.turn_id.clone(),
+                completed_at_ms: event.completed_at_ms,
+                candidate,
+            })
+            .collect(),
+    )
 }

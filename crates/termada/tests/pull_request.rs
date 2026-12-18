@@ -197,12 +197,15 @@ case "$1 $2" in
         exit 1
       fi
       set -- pr view fix/payment
+    elif test "${3%?}" = https://github.com/acme/other/pull/8; then
+      set -- pr view "fix/${3##*/}"
     elif test "$3" = https://github.com/acme/other/pull/77; then
       set -- pr view fix/billing
     else
       test "$4" = --repo && test "$5" = acme/other || exit 1
     fi
     case "$3" in
+      fix/8[1-4]) number=${3##*/}; stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) ;;
       fix/payment) number=79; stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) ;;
       fix/billing) number=77; stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) ;;
       fix/earlier) number=78; stamp=$(cat "$(dirname "$0")/earlier") ;;
@@ -333,8 +336,30 @@ esac
         "cd '{}' && gh pr create --head fix/billing >result 2>&1; head result",
         shared.path().display()
     );
+    let batch = open(&mut c, shared.path(), common::STAND_IN);
+    let mixed = open(&mut c, shared.path(), common::STAND_IN);
+    let urls = (81..=84)
+        .map(|n| format!("https://github.com/acme/other/pull/{n}\n"))
+        .collect::<String>();
+    let script = r#"set -e
+for row in '81 main' '82 main' '83 main' '84 main'; do
+  set -- ${=row}
+  (cd "work-$1"
+   export REV=$(git rev-parse HEAD)
+   python3 - <<'END'
+pass
+END
+   if grep -q private notes; then exit 1; fi
+   gh pr create -R acme/other --head "fix/$1" --base "$2" --title "$(git log -1 --format=%s)" --body-file notes)
+done"#;
+    let reads = script.replace(
+        "export REV=$(git rev-parse HEAD)",
+        "gh pr view --json url --jq .url",
+    );
     let receipt = "Opened release review PR: https://github.com/acme/other/pull/77\n";
     for (pane, turn, script, result) in [
+        (batch, "batch", script, urls.as_str()),
+        (mixed, "mixed", reads.as_str(), urls.as_str()),
         (recorded, "recorded", push, output),
         (
             nested,
@@ -383,17 +408,19 @@ esac
         std::fs::write(&log, events).unwrap();
     }
     let model = c.wait_model(std::time::Duration::from_secs(5), |model| {
-        [
-            creator, second, chained, recorded, filtered, nested, published, redirected, guarded,
-        ]
-        .iter()
-        .all(|pane| {
-            model.session_in(*pane).is_some_and(|s| {
-                s.prs
-                    .iter()
-                    .any(|p| p.number == 77 && p.state.as_deref() == Some("OPEN"))
+        model.session_in(batch).is_some_and(|s| s.prs.len() == 4)
+            && [
+                creator, second, chained, recorded, filtered, nested, published, redirected,
+                guarded,
+            ]
+            .iter()
+            .all(|pane| {
+                model.session_in(*pane).is_some_and(|s| {
+                    s.prs
+                        .iter()
+                        .any(|p| p.number == 77 && p.state.as_deref() == Some("OPEN"))
+                })
             })
-        })
     });
     for pane in [recorded, nested, published, redirected] {
         assert!(
@@ -402,6 +429,7 @@ esac
                 .is_some()
         );
     }
+    assert!(model.session_in(mixed).unwrap().prs.is_empty());
     assert!(model.session_in(unrelated).unwrap().prs.is_empty());
     let unexpected = &model.session_in(viewer).unwrap().prs;
     assert!(unexpected.is_empty(), "unexpected PRs: {unexpected:?}");
