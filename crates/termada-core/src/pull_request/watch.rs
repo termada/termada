@@ -238,7 +238,13 @@ async fn dispatch_verify(store: &crate::store::Store, bg: &BgState, work: PrVeri
                 }
                 if bg
                     .core
-                    .submit(CommandId::new(), Command::SessionReportPr { pane, pr })
+                    .submit(
+                        CommandId::new(),
+                        Command::SessionDiscoverPr {
+                            pane,
+                            pr: Box::new(pr),
+                        },
+                    )
                     .await
                     .await
                     .is_err()
@@ -313,7 +319,13 @@ fn discover_branch_bg(pane: PaneId, dir: PathBuf, bg: BgState) {
         if let Some(pr) = found {
             let _ = bg
                 .core
-                .submit(CommandId::new(), Command::SessionReportPr { pane, pr })
+                .submit(
+                    CommandId::new(),
+                    Command::SessionDiscoverPr {
+                        pane,
+                        pr: Box::new(pr),
+                    },
+                )
                 .await
                 .await;
         }
@@ -421,7 +433,10 @@ fn verify_turn_url_bg(
                     .core
                     .submit(
                         CommandId::new(),
-                        Command::SessionReportPr { pane, pr: info.pr },
+                        Command::SessionDiscoverPr {
+                            pane,
+                            pr: Box::new(info.pr),
+                        },
                     )
                     .await
                     .await;
@@ -485,9 +500,9 @@ fn refresh_url_bg(url: String, panes: Vec<PaneId>, record_failure: bool, bg: BgS
                         pr: Box::new(updated.clone()),
                     }
                 } else {
-                    Command::SessionReportPr {
+                    Command::SessionDiscoverPr {
                         pane,
-                        pr: updated.clone(),
+                        pr: Box::new(updated.clone()),
                     }
                 };
                 let _ = bg.core.submit(CommandId::new(), cmd).await.await;

@@ -390,6 +390,12 @@ pub enum Command {
         /// Pull request metadata (at minimum URL, repo, and number).
         pr: crate::TrackedPr,
     },
+    /// Record an automatically discovered PR unless this chat excluded it.
+    SessionDiscoverPr {
+        pane: PaneId,
+        /// Verified metadata returned by GitHub.
+        pr: Box<crate::TrackedPr>,
+    },
     /// Replace a redirected pull request URL (`from_url`) with its canonical
     /// `pr` record on `pane`'s session (for example after a repository transfer
     /// or rename).

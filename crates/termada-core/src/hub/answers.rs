@@ -171,6 +171,9 @@ pub(super) async fn answer(hub: &Hub, query: Query) -> Result<QueryReply, Comman
         }
         Query::PullRequestByUrl { pane, url } => {
             let model = read_model(hub).await?;
+            let tracked = model
+                .session_in(pane)
+                .is_some_and(|s| s.prs.iter().any(|known| known.url == url));
             let reply = blocking(move || {
                 let fallback_top = crate::review::looked_at(&model, pane, None)
                     .ok()
@@ -189,7 +192,9 @@ pub(super) async fn answer(hub: &Hub, query: Query) -> Result<QueryReply, Comman
                 Ok(reply)
             })
             .await?;
-            report_loaded_pr(hub, pane, &reply);
+            if tracked {
+                report_loaded_pr(hub, pane, &reply);
+            }
             Ok(QueryReply::PullRequest(reply))
         }
         Query::PullRequestDiff { pane, url } => {
@@ -297,7 +302,10 @@ fn report_loaded_pr(hub: &Hub, pane: PaneId, reply: &termada_proto::PullRequestR
         let _ = core
             .submit(
                 termada_proto::CommandId::new(),
-                termada_proto::Command::SessionReportPr { pane, pr: tracked },
+                termada_proto::Command::SessionDiscoverPr {
+                    pane,
+                    pr: Box::new(tracked),
+                },
             )
             .await
             .await;

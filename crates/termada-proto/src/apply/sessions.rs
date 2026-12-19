@@ -214,6 +214,7 @@ impl Model {
             }
             Event::SessionPrUpdated { session, pr } => {
                 if let Some(s) = self.sessions.get_mut(session) {
+                    s.removed_prs.retain(|url| url != &pr.url);
                     match s.prs.iter_mut().find(|known| known.url == pr.url) {
                         Some(known) => known.merge_from(pr),
                         None => s.prs.push(pr.clone()),
@@ -238,6 +239,9 @@ impl Model {
             Event::SessionPrRemoved { session, url } => {
                 if let Some(s) = self.sessions.get_mut(session) {
                     s.prs.retain(|known| known.url != *url);
+                    if !s.removed_prs.contains(url) {
+                        s.removed_prs.push(url.clone());
+                    }
                 }
             }
             Event::SessionNoticeDelivered { session, .. } => {

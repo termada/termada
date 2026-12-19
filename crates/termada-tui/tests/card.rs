@@ -1352,6 +1352,33 @@ fn card_pr_arrow_opens_browser_and_sidebar_shows_open_pr_pill_with_room() {
         .iter()
         .find(|l| l.row.spans.iter().any(|(t, _)| t.contains("#156")))
         .expect("missing #156 row");
+    let screen = render(&view, 200, 40);
+    let line = screen
+        .lines()
+        .find(|line| line.contains("#156 Improve"))
+        .unwrap();
+    let col = line[..line.find("Remove").unwrap()].chars().count();
+    let remove = control::mouse(
+        &mut view,
+        AREA,
+        MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            col: u16::try_from(col).unwrap(),
+            row: pr_line.rect.y,
+            mods: Default::default(),
+        },
+    );
+    assert_eq!(
+        remove,
+        vec![Effect::Command(
+            Command::SessionRemovePr {
+                pane: p,
+                url: "https://github.com/acme/web/pull/156".into(),
+            },
+            After::Nothing
+        )]
+    );
+    assert!(matches!(view.overlay, Some(Overlay::Card { .. })));
     let clicked_arrow = control::mouse(
         &mut view,
         AREA,
