@@ -199,7 +199,10 @@ fn start_places(
         if seen {
             continue;
         }
-        if let Some(checkpoint) = take(&top, objects, turn) {
+        if let Some(mut checkpoint) = take(&top, objects, turn) {
+            if !dir.starts_with(&checkpoint.top) {
+                checkpoint.opened_from = Some(dir.to_path_buf());
+            }
             taken.push(checkpoint);
         }
     }
@@ -306,6 +309,7 @@ fn take(dir: &Path, objects: &Path, turn: TurnId) -> Option<Checkpoint> {
             captured_ms: now_ms(),
             skipped,
             repo: Some(repo),
+            opened_from: None,
         }),
         Err(GitError::NotARepo(_)) => None,
         Err(e) => {
