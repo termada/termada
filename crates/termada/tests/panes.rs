@@ -556,6 +556,11 @@ fn alt_screen_pane_sizes_to_the_active_attached_window() {
     // program's existing screen while both windows reconnect.
     desktop.type_text(pane, BIG, "printf '\\033[10;120HEDGE\\033[H'\n");
     desktop.wait_screen(pane, 2 * SECOND, |s| s.line(9).contains("EDGE"));
+    // The desktop may disconnect first, leaving the phone briefly alone.
+    desktop.send(&ClientMsg::Detach { pane });
+    let screen = desktop.pane_text(pane, 0);
+    let edge = screen.lines().nth(9).unwrap_or_default();
+    assert!(edge.contains("EDGE"), "{screen}");
     drop(phone);
     drop(desktop);
     let mut phone = Client::ready(&d.sock());

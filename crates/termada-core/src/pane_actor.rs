@@ -604,19 +604,7 @@ impl Actor {
             }
             PaneCmd::Attach { from, view } => {
                 self.views.insert(from, view);
-                if let Some(want) = self.desired_size() {
-                    // A phone can reconnect just before the desktop. Give
-                    // both one resize interval before cropping the grid.
-                    if self.views.len() == 1
-                        && (want.cols < self.size.cols || want.rows < self.size.rows)
-                        && self.in_alt_screen()
-                    {
-                        self.last_resize = Instant::now();
-                        self.pending_resize = Some(want);
-                    } else {
-                        self.resize_now(want);
-                    }
-                }
+                self.resize_for_views();
             }
             PaneCmd::Detach { from } => {
                 self.views.remove(&from);
@@ -624,14 +612,8 @@ impl Actor {
                 if self.active == Some(from) {
                     self.active = None;
                 }
-                if let Some(want) = self.desired_size() {
-                    self.resize_now(want);
-                    if lost_focus && !self.has_focus() {
-                        self.write_focus(false);
-                    }
-                } else {
-                    // Nobody shows it now: the program has lost focus.
-                    self.pending_resize = None;
+                self.resize_for_views();
+                if self.views.is_empty() || (lost_focus && !self.has_focus()) {
                     self.write_focus(false);
                 }
             }

@@ -3,6 +3,22 @@
 use super::*;
 
 impl Actor {
+    /// A phone can be the only viewer for a moment, either as the desktop
+    /// leaves or as both reconnect. Cropping the alternate screen loses cells
+    /// a later resize cannot recover. User input still resizes immediately.
+    pub(super) fn resize_for_views(&mut self) {
+        let Some(want) = self.desired_size() else {
+            self.pending_resize = None;
+            return;
+        };
+        if (want.cols < self.size.cols || want.rows < self.size.rows) && self.in_alt_screen() {
+            self.last_resize = Instant::now();
+            self.pending_resize = Some(want);
+        } else {
+            self.resize_now(want);
+        }
+    }
+
     pub(super) fn resize_now(&mut self, view: Size) {
         if view.cols == 0 || view.rows == 0 {
             return;
