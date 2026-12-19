@@ -1392,7 +1392,11 @@ fn assemble(view: View, repo: GraphqlRepo) -> PullRequest {
         base: view.base_ref_name,
         head: view.head_ref_name,
         review: view.review_decision.filter(|d| !d.is_empty()),
-        checks: view.status_check_rollup.into_iter().map(check).collect(),
+        checks: view
+            .status_check_rollup
+            .into_iter()
+            .filter_map(check)
+            .collect(),
         comments,
         comments_capped,
         body: view.body,
@@ -1429,10 +1433,11 @@ fn millis(at: &str) -> i64 {
         .map_or(0, jiff::Timestamp::as_millisecond)
 }
 
-/// A rollup entry as a check.
-fn check(entry: Rollup) -> PrCheck {
+/// GitHub can return cancelled jobs alongside their replacements. They
+/// have no result and must not count towards either pass or failure totals.
+fn check(entry: Rollup) -> Option<PrCheck> {
     let non_empty = |u: Option<String>| u.filter(|u| !u.is_empty());
-    match entry {
+    Some(match entry {
         Rollup::CheckRun {
             name,
             status,
@@ -1441,6 +1446,7 @@ fn check(entry: Rollup) -> PrCheck {
         } => {
             let state = match (status.as_deref(), conclusion.as_deref()) {
                 (Some("COMPLETED"), Some("SUCCESS" | "NEUTRAL")) => PrCheckState::Passed,
+                (Some("COMPLETED"), Some("CANCELLED")) => return None,
                 (Some("COMPLETED"), Some("SKIPPED")) => PrCheckState::Skipped,
                 (Some("COMPLETED"), _) => PrCheckState::Failed,
                 _ => PrCheckState::Pending,
@@ -1464,7 +1470,7 @@ fn check(entry: Rollup) -> PrCheck {
             },
             url: non_empty(target_url),
         },
-    }
+    })
 }
 
 // These stand in for `gh` with shell scripts.
@@ -1622,6 +1628,31 @@ mod tests {
         assert_eq!(inline.hunk, [" b", "-c", "+d"]);
         assert!(inline.at_ms > review.at_ms);
         assert!(!pr.comments_capped);
+    }
+
+    #[test]
+    fn cancelled_runs_do_not_count_as_failures_or_passes() {
+        let mut view: serde_json::Value = serde_json::from_str(VIEW).unwrap();
+        view["statusCheckRollup"] = serde_json::json!([
+            {"__typename":"CheckRun","name":"lint","status":"COMPLETED","conclusion":"CANCELLED"},
+            {"__typename":"CheckRun","name":"lint","status":"COMPLETED","conclusion":"SUCCESS"},
+            {"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE"},
+            {"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"CANCELLED"},
+            {"__typename":"CheckRun","name":"build","status":"IN_PROGRESS"}
+        ]);
+        let pr = inspection(&view.to_string()).unwrap().pr;
+        assert_eq!(
+            (pr.checks_failed, pr.checks_passed, pr.checks_pending),
+            (1, 1, 1)
+        );
+        assert_eq!(pr.checks.len(), 3);
+        let failures: Vec<_> = pr
+            .checks
+            .iter()
+            .filter(|c| c.state == PrCheckState::Failed)
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(failures, ["test"]);
     }
 
     #[test]

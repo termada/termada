@@ -208,6 +208,8 @@ card has three sections:
   with three sub-tabs:
   - **Summary**: rendered Markdown description, reviewers, labels, clickable
     links and `<details>` disclosures (`e` or click), and live CI check chips.
+    Cancelled jobs stay in GitHub Actions history. Termada leaves them out
+    of check totals and feedback for the agent.
   - **Timeline**: failing checks and actionable open review comments (hiding
     resolved/outdated threads and automated bot summaries behind `a`), with
     diff hunks, `<details>` toggles (`e`), checkboxes (`space`), browser open
