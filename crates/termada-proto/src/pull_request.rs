@@ -278,6 +278,9 @@ pub struct TrackedPr {
     /// Head branch name, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
+    /// Last activity reported by GitHub, independent of local refresh time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_ms: Option<i64>,
     /// When this record was last updated (Unix milliseconds).
     #[serde(default)]
     pub updated_ms: i64,
@@ -328,6 +331,7 @@ impl TrackedPr {
             checks_pending: 0,
             checks: Vec::new(),
             head: None,
+            activity_ms: None,
             updated_ms: now_ms,
         })
     }
@@ -363,6 +367,7 @@ impl TrackedPr {
             checks_pending: pending,
             checks: pr.checks.clone(),
             head: Some(pr.head.clone()),
+            activity_ms: pr.updated_ms,
             updated_ms: now_ms,
         }
     }
@@ -390,6 +395,9 @@ impl TrackedPr {
         }
         if newer.head.is_some() {
             self.head.clone_from(&newer.head);
+        }
+        if newer.activity_ms.is_some() {
+            self.activity_ms = newer.activity_ms;
         }
         if newer.updated_ms > self.updated_ms {
             self.updated_ms = newer.updated_ms;

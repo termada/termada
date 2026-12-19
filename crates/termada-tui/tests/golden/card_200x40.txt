@@ -10,7 +10,7 @@
      Offline cache      10h │                                                                                    │                         │  ────────────────────────────────────────────────  │
    ops               12m +  │                                                                                    │                         │                                                    │
  ▾ search            15m +  │                                                                                    │                         │  Pull request                                      │
-     Reindex job        15m │                                                                                    │                         │    #12 Raise the store limit                   ↗  │
+     Reindex job        15m │                                                                                    │                         │    #12 Raise the store limit                   ↗  │
  ▾ data              30m +  │                                                                                    │                         │  Open · ✗ 1 of 4 checks failing · changes reques…  │
      Backfill events    30m │                                                                                    │                         │    Review feedback (3)                         ›  │
    research          45m +  │                                                                                    │                         │                                                    │

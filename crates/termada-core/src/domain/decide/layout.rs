@@ -230,17 +230,9 @@ pub(in crate::domain) fn decide(
                     }
                     let mut merged = existing.clone();
                     merged.merge_from(&pr);
-                    merged.repo == existing.repo
-                        && merged.number == existing.number
-                        && merged.title == existing.title
-                        && merged.state == existing.state
-                        && merged.draft == existing.draft
-                        && merged.review == existing.review
-                        && merged.checks_passed == existing.checks_passed
-                        && merged.checks_failed == existing.checks_failed
-                        && merged.checks_pending == existing.checks_pending
-                        && merged.checks == existing.checks
-                        && merged.head == existing.head
+                    // A refresh alone does not change the session.
+                    merged.updated_ms = existing.updated_ms;
+                    &merged == existing
                 })
             });
             if unchanged {
