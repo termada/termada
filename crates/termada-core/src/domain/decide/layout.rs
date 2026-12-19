@@ -217,6 +217,24 @@ pub(in crate::domain) fn decide(
                 watch: *watch,
             }]))
         }
+        Command::SessionDiscoverPr { pane: id, pr } => {
+            let p = pane(model, *id)?;
+            if model
+                .sessions
+                .get(&p.session)
+                .is_some_and(|s| s.removed_prs.contains(&pr.url))
+            {
+                return Ok(done(Vec::new()));
+            }
+            decide_command(
+                model,
+                &Command::SessionReportPr {
+                    pane: *id,
+                    pr: (**pr).clone(),
+                },
+                now_ms,
+            )
+        }
         Command::SessionReportPr { pane: id, pr } => {
             let p = pane(model, *id)?;
             let mut pr = pr.clone();
@@ -230,17 +248,9 @@ pub(in crate::domain) fn decide(
                     }
                     let mut merged = existing.clone();
                     merged.merge_from(&pr);
-                    merged.repo == existing.repo
-                        && merged.number == existing.number
-                        && merged.title == existing.title
-                        && merged.state == existing.state
-                        && merged.draft == existing.draft
-                        && merged.review == existing.review
-                        && merged.checks_passed == existing.checks_passed
-                        && merged.checks_failed == existing.checks_failed
-                        && merged.checks_pending == existing.checks_pending
-                        && merged.checks == existing.checks
-                        && merged.head == existing.head
+                    // A refresh alone does not change the session.
+                    merged.updated_ms = existing.updated_ms;
+                    &merged == existing
                 })
             });
             if unchanged {
@@ -265,6 +275,11 @@ pub(in crate::domain) fn decide(
                 .sessions
                 .get(&p.session)
                 .is_some_and(|s| s.prs.iter().any(|existing| existing.url == *from_url));
+            if model.sessions.get(&p.session).is_some_and(|s| {
+                s.removed_prs.contains(from_url) || s.removed_prs.contains(&pr.url)
+            }) {
+                return Ok(done(Vec::new()));
+            }
             if !has_old {
                 return decide_command(model, &Command::SessionReportPr { pane: *id, pr }, now_ms);
             }

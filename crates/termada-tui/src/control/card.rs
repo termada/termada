@@ -362,6 +362,11 @@ pub(super) fn key(view: &mut ClientView, key: &KeyInput) -> Vec<Effect> {
             set(view, cursor.saturating_sub(1));
         }
         KeyCode::Char('r') => refresh(view, pane),
+        KeyCode::Delete => {
+            if let Some(Act::PreviewPr(Some(url))) = acts.get(cursor) {
+                return act_on(view, pane, Act::RemovePr(url.clone()));
+            }
+        }
         KeyCode::Enter | KeyCode::Char(' ') => {
             if let Some(act) = acts.get(cursor).cloned() {
                 return act_on(view, pane, act);
@@ -438,6 +443,10 @@ pub fn act_on(view: &mut ClientView, pane: PaneId, act: Act) -> Vec<Effect> {
             view.overlay = None;
             vec![Effect::Open(url)]
         }
+        Act::RemovePr(url) => vec![Effect::Command(
+            termada_proto::Command::SessionRemovePr { pane, url },
+            After::Nothing,
+        )],
         Act::PreviewPr(url) => {
             view.overlay = None;
             super::pr::open(view, pane, url, crate::panel::PrSubTab::Summary)

@@ -30,12 +30,12 @@ headRefOid,mergeable,mergeStateStatus,autoMergeRequest";
 
 /// Lighter fields used when refreshing tracked PRs by URL (no comment bodies).
 const TRACK_FIELDS: &str = "number,title,url,state,isDraft,baseRefName,headRefName,\
-reviewDecision,statusCheckRollup";
+reviewDecision,statusCheckRollup,updatedAt";
 
 /// Fields used when verifying whether a PR URL mentioned in a turn belongs to
 /// that turn (adds author and create/merge timestamps).
 const INSPECT_FIELDS: &str = "number,title,url,state,isDraft,baseRefName,headRefName,\
-reviewDecision,statusCheckRollup,author,createdAt,mergedAt";
+reviewDecision,statusCheckRollup,author,createdAt,mergedAt,updatedAt";
 
 /// What a branch with no pull request says.
 const NO_PULL_REQUEST: &str = "no pull request for this branch";
@@ -402,6 +402,10 @@ fn inspection(raw: &str) -> Result<PrInspection, String> {
 
 /// Returns the GitHub login signed into `gh`, or `None` when unavailable.
 pub fn gh_login(gh: &OsStr, limit: Duration) -> Option<String> {
+    read_login(gh, limit).ok()
+}
+
+fn read_login(gh: &OsStr, limit: Duration) -> Result<String, String> {
     let dir = std::env::temp_dir();
     let raw = run(
         &dir,
@@ -409,80 +413,11 @@ pub fn gh_login(gh: &OsStr, limit: Duration) -> Option<String> {
         &["api", "user", "--jq", ".login"],
         Instant::now() + limit,
         limit,
-    )
-    .ok()?;
-    let login = raw.trim().to_owned();
-    (!login.is_empty()).then_some(login)
-}
-
-/// Summary of a pull request authored by the signed-in GitHub viewer, used to
-/// resolve short PR numbers (`#156`, `PR 156`) mentioned in a turn summary.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ViewerPr {
-    /// Pull request number.
-    pub number: u64,
-    /// Canonical `https://github.com/owner/repo/pull/N` URL.
-    pub url: String,
-    /// Creation timestamp (Unix milliseconds).
-    pub created_ms: Option<i64>,
-    /// Merge timestamp (Unix milliseconds), if merged.
-    pub merged_ms: Option<i64>,
-}
-
-const VIEWER_PRS_QUERY: &str = "query { \
-    viewer { \
-        created: pullRequests(first: 30, orderBy: {field: CREATED_AT, direction: DESC}) { \
-            nodes { number url createdAt mergedAt } \
-        } \
-        updated: pullRequests(first: 30, orderBy: {field: UPDATED_AT, direction: DESC}) { \
-            nodes { number url createdAt mergedAt } \
-        } \
-    } \
-}";
-
-/// Lists recent pull requests authored by the signed-in GitHub user across all
-/// accessible repositories (combining recently created and recently updated).
-pub fn viewer_recent_prs(gh: &OsStr, limit: Duration) -> Result<Vec<ViewerPr>, String> {
-    let dir = std::env::temp_dir();
-    let raw = run(
-        &dir,
-        gh,
-        &["api", "graphql", "-f", &format!("query={VIEWER_PRS_QUERY}")],
-        Instant::now() + limit,
-        limit,
     )?;
-    parse_viewer_prs(&raw)
-}
-
-fn parse_viewer_prs(raw: &str) -> Result<Vec<ViewerPr>, String> {
-    let reply: ViewerPrsReply = serde_json::from_str(raw)
-        .map_err(|e| format!("reading viewer pull requests failed: {e}"))?;
-    let Some(viewer) = reply.data.and_then(|d| d.viewer) else {
-        return Ok(Vec::new());
-    };
-    let mut out: Vec<ViewerPr> = Vec::new();
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for node in viewer
-        .created
-        .nodes
-        .into_iter()
-        .chain(viewer.updated.nodes)
-        .flatten()
-    {
-        let Some(canonical) = TrackedPr::from_url(&node.url, 0) else {
-            continue;
-        };
-        if !seen.insert(canonical.url.clone()) {
-            continue;
-        }
-        out.push(ViewerPr {
-            number: node.number,
-            url: canonical.url,
-            created_ms: node.created_at.as_deref().map(millis).filter(|&ms| ms > 0),
-            merged_ms: node.merged_at.as_deref().map(millis).filter(|&ms| ms > 0),
-        });
-    }
-    Ok(out)
+    let login = raw.trim().to_owned();
+    (!login.is_empty())
+        .then_some(login)
+        .ok_or_else(|| SIGNED_OUT.to_owned())
 }
 
 /// Maximum number of first-parent commits inspected for one turn when `HEAD`
@@ -1158,42 +1093,6 @@ struct TypedAuthor {
     login: String,
 }
 
-#[derive(Deserialize)]
-struct ViewerPrsReply {
-    #[serde(default)]
-    data: Option<ViewerPrsData>,
-}
-
-#[derive(Deserialize)]
-struct ViewerPrsData {
-    #[serde(default)]
-    viewer: Option<ViewerPrsViewer>,
-}
-
-#[derive(Deserialize, Default)]
-struct ViewerPrsViewer {
-    #[serde(default)]
-    created: ViewerPrConnection,
-    #[serde(default)]
-    updated: ViewerPrConnection,
-}
-
-#[derive(Deserialize, Default)]
-struct ViewerPrConnection {
-    #[serde(default)]
-    nodes: Vec<Option<ViewerPrNode>>,
-}
-
-#[derive(Deserialize)]
-struct ViewerPrNode {
-    number: u64,
-    url: String,
-    #[serde(rename = "createdAt", default)]
-    created_at: Option<String>,
-    #[serde(rename = "mergedAt", default)]
-    merged_at: Option<String>,
-}
-
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct ThreadConnection {
@@ -1392,7 +1291,11 @@ fn assemble(view: View, repo: GraphqlRepo) -> PullRequest {
         base: view.base_ref_name,
         head: view.head_ref_name,
         review: view.review_decision.filter(|d| !d.is_empty()),
-        checks: view.status_check_rollup.into_iter().map(check).collect(),
+        checks: view
+            .status_check_rollup
+            .into_iter()
+            .filter_map(check)
+            .collect(),
         comments,
         comments_capped,
         body: view.body,
@@ -1429,10 +1332,11 @@ fn millis(at: &str) -> i64 {
         .map_or(0, jiff::Timestamp::as_millisecond)
 }
 
-/// A rollup entry as a check.
-fn check(entry: Rollup) -> PrCheck {
+/// GitHub can return cancelled jobs alongside their replacements. They
+/// have no result and must not count towards either pass or failure totals.
+fn check(entry: Rollup) -> Option<PrCheck> {
     let non_empty = |u: Option<String>| u.filter(|u| !u.is_empty());
-    match entry {
+    Some(match entry {
         Rollup::CheckRun {
             name,
             status,
@@ -1441,6 +1345,7 @@ fn check(entry: Rollup) -> PrCheck {
         } => {
             let state = match (status.as_deref(), conclusion.as_deref()) {
                 (Some("COMPLETED"), Some("SUCCESS" | "NEUTRAL")) => PrCheckState::Passed,
+                (Some("COMPLETED"), Some("CANCELLED")) => return None,
                 (Some("COMPLETED"), Some("SKIPPED")) => PrCheckState::Skipped,
                 (Some("COMPLETED"), _) => PrCheckState::Failed,
                 _ => PrCheckState::Pending,
@@ -1464,7 +1369,7 @@ fn check(entry: Rollup) -> PrCheck {
             },
             url: non_empty(target_url),
         },
-    }
+    })
 }
 
 // These stand in for `gh` with shell scripts.
@@ -1622,6 +1527,31 @@ mod tests {
         assert_eq!(inline.hunk, [" b", "-c", "+d"]);
         assert!(inline.at_ms > review.at_ms);
         assert!(!pr.comments_capped);
+    }
+
+    #[test]
+    fn cancelled_runs_do_not_count_as_failures_or_passes() {
+        let mut view: serde_json::Value = serde_json::from_str(VIEW).unwrap();
+        view["statusCheckRollup"] = serde_json::json!([
+            {"__typename":"CheckRun","name":"lint","status":"COMPLETED","conclusion":"CANCELLED"},
+            {"__typename":"CheckRun","name":"lint","status":"COMPLETED","conclusion":"SUCCESS"},
+            {"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE"},
+            {"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"CANCELLED"},
+            {"__typename":"CheckRun","name":"build","status":"IN_PROGRESS"}
+        ]);
+        let pr = inspection(&view.to_string()).unwrap().pr;
+        assert_eq!(
+            (pr.checks_failed, pr.checks_passed, pr.checks_pending),
+            (1, 1, 1)
+        );
+        assert_eq!(pr.checks.len(), 3);
+        let failures: Vec<_> = pr
+            .checks
+            .iter()
+            .filter(|c| c.state == PrCheckState::Failed)
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(failures, ["test"]);
     }
 
     #[test]
@@ -2043,52 +1973,6 @@ fi"#
             .map(|c| c.body.as_str())
             .collect();
         assert_eq!(automated, vec!["Linked ticket", "Summary table"]);
-    }
-
-    #[test]
-    fn parse_viewer_prs_merges_created_and_updated_without_duplicates() {
-        let raw = r#"{
-            "data": {
-                "viewer": {
-                    "created": {
-                        "nodes": [
-                            {
-                                "number": 156,
-                                "url": "https://github.com/acme/services/pull/156",
-                                "createdAt": "2026-01-01T00:00:00Z",
-                                "mergedAt": null,
-                                "repository": {"nameWithOwner": "acme/services"}
-                            }
-                        ]
-                    },
-                    "updated": {
-                        "nodes": [
-                            {
-                                "number": 156,
-                                "url": "https://github.com/acme/services/pull/156",
-                                "createdAt": "2026-01-01T00:00:00Z",
-                                "mergedAt": null,
-                                "repository": {"nameWithOwner": "acme/services"}
-                            },
-                            {
-                                "number": 161,
-                                "url": "https://github.com/acme/services/pull/161",
-                                "createdAt": "2025-12-30T00:00:00Z",
-                                "mergedAt": "2026-01-01T00:05:00Z",
-                                "repository": {"nameWithOwner": "acme/services"}
-                            }
-                        ]
-                    }
-                }
-            }
-        }"#;
-        let prs = parse_viewer_prs(raw).unwrap();
-        assert_eq!(prs.len(), 2);
-        assert_eq!(prs[0].number, 156);
-        assert!(prs[0].created_ms.is_some());
-        assert_eq!(prs[0].merged_ms, None);
-        assert_eq!(prs[1].number, 161);
-        assert!(prs[1].merged_ms.is_some());
     }
 
     #[test]

@@ -278,6 +278,9 @@ pub struct TrackedPr {
     /// Head branch name, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
+    /// Last activity reported by GitHub, independent of local refresh time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_ms: Option<i64>,
     /// When this record was last updated (Unix milliseconds).
     #[serde(default)]
     pub updated_ms: i64,
@@ -328,6 +331,7 @@ impl TrackedPr {
             checks_pending: 0,
             checks: Vec::new(),
             head: None,
+            activity_ms: None,
             updated_ms: now_ms,
         })
     }
@@ -363,6 +367,7 @@ impl TrackedPr {
             checks_pending: pending,
             checks: pr.checks.clone(),
             head: Some(pr.head.clone()),
+            activity_ms: pr.updated_ms,
             updated_ms: now_ms,
         }
     }
@@ -390,6 +395,9 @@ impl TrackedPr {
         }
         if newer.head.is_some() {
             self.head.clone_from(&newer.head);
+        }
+        if newer.activity_ms.is_some() {
+            self.activity_ms = newer.activity_ms;
         }
         if newer.updated_ms > self.updated_ms {
             self.updated_ms = newer.updated_ms;
@@ -428,58 +436,6 @@ pub fn parse_github_pr_urls(text: &str, now_ms: i64) -> Vec<TrackedPr> {
     out
 }
 
-/// Extracts distinct pull request numbers referenced as `#N` or `PR N` in
-/// `text`, in order of first appearance (ignoring `#` fragments inside URLs).
-pub fn parse_pr_numbers(text: &str) -> Vec<u64> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let start = if bytes[i] == b'#' && !in_url(text, i) {
-            Some(i + 1)
-        } else if bytes.len().saturating_sub(i) >= 3
-            && bytes[i..i + 2].eq_ignore_ascii_case(b"pr")
-            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
-            && bytes[i + 2].is_ascii_whitespace()
-        {
-            let mut j = i + 2;
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            Some(j)
-        } else {
-            None
-        };
-        let Some(s) = start else {
-            i += 1;
-            continue;
-        };
-        let mut end = s;
-        while end < bytes.len() && bytes[end].is_ascii_digit() {
-            end += 1;
-        }
-        let len = end - s;
-        if (1..=7).contains(&len)
-            && (end == bytes.len() || !bytes[end].is_ascii_alphanumeric())
-            && let Ok(n) = text[s..end].parse::<u64>()
-            && n > 0
-            && !out.contains(&n)
-        {
-            out.push(n);
-        }
-        i = end.max(i + 1);
-    }
-    out
-}
-
-fn in_url(text: &str, hash_idx: usize) -> bool {
-    let before = &text[..hash_idx];
-    let token_start = before
-        .rfind(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '\'' | '<' | '`'))
-        .map_or(0, |p| p + 1);
-    before[token_start..].contains("://")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,19 +468,5 @@ mod tests {
         assert_eq!(tracked.title.as_deref(), Some("Fix auth"));
         assert_eq!(tracked.state.as_deref(), Some("OPEN"));
         assert_eq!(tracked.checks_passed, 4);
-    }
-
-    #[test]
-    fn parse_pr_numbers_extracts_hash_and_pr_numbers_without_url_fragments() {
-        assert_eq!(
-            parse_pr_numbers(
-                "Built web-services PR #156, PR 157, acme/portal#42, and merged (#159, #161)."
-            ),
-            vec![156, 157, 42, 159, 161]
-        );
-        assert!(
-            parse_pr_numbers("See https://github.com/acme/app/pull/42#1234 and APR 2026.")
-                .is_empty()
-        );
     }
 }

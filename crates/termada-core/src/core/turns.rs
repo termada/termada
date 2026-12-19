@@ -61,10 +61,7 @@ impl Core {
         let mut dirs: Vec<PathBuf> = edits
             .paths
             .iter()
-            .filter_map(|p| {
-                p.parent()
-                    .and_then(|dir| dir.ancestors().find(|d| d.is_dir()))
-            })
+            .filter_map(|p| p.ancestors().find(|d| d.is_dir()))
             .filter_map(termada_review::git::top_of)
             .filter(|top| !edits.known.contains(top))
             .collect();

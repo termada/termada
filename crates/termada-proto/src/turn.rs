@@ -169,12 +169,12 @@ impl Turn {
     /// them that changed. Other repositories, such as an agent's settings
     /// folder, are never picked for a pane inside a repository.
     pub fn followed_place(&self, cwd: &Path) -> Option<&TurnPlace> {
-        let Some(home) = self
+        // Only the machine that captured the checkpoint can resolve the pane's links.
+        let alias = self
             .places
             .iter()
-            .filter(|p| !p.top.as_os_str().is_empty() && cwd.starts_with(&p.top))
-            .max_by_key(|p| p.top.components().count())
-        else {
+            .find(|p| p.start.as_ref().and_then(|c| c.opened_from.as_deref()) == Some(cwd));
+        let Some(home) = alias.or_else(|| self.place_of(cwd)) else {
             return self.main_place();
         };
         let own =
@@ -318,6 +318,10 @@ pub struct Checkpoint {
     /// Names the repository: every checkout of it has the same one.
     #[serde(default)]
     pub repo: Option<String>,
+    /// The folder used to open the checkout when a link puts it outside
+    /// Git's reported root. Only `top` is used for reading and writing files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_from: Option<PathBuf>,
 }
 
 /// One changed file and its line counts.
