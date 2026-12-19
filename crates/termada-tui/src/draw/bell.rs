@@ -17,7 +17,7 @@ use crate::navigator::age;
 use crate::theme::{agent_icon, status_word};
 use crate::view::{ClientView, ConnectOffer, OfferKind, UpdateStage};
 
-/// The bell button's width: the bell and a two-digit badge.
+/// The bell, a two-digit badge and the current build's mark.
 pub const WIDTH: u16 = 6;
 
 /// The desktop card's widest.
@@ -161,6 +161,13 @@ pub fn draw_button(buf: &mut Buffer, screen: Rect, view: &ClientView) {
         (false, false) => "◇",
     };
     put(buf, rect, 1, icon, base.fg(colour));
+    if let Some(update) = items
+        .iter()
+        .find(|item| item.kind == BellKind::SystemUpdate)
+    {
+        let (symbol, colour) = mark(view, update);
+        put(buf, rect, WIDTH - 1, symbol, base.fg(colour));
+    }
     if unread == 0 {
         return;
     }

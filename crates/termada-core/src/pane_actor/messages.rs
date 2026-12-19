@@ -192,6 +192,11 @@ pub type Facts = tokio::sync::mpsc::UnboundedSender<Fact>;
 /// What the rest of the daemon asks of a pane.
 #[derive(Debug)]
 pub enum PaneCmd {
+    /// Stop reading the PTY at the exact point saved for the next daemon.
+    Handoff {
+        path: PathBuf,
+        done: tokio::sync::oneshot::Sender<()>,
+    },
     /// A client started watching at `view`.
     Attach { from: ConnId, view: Size },
     /// A client stopped watching.

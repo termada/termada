@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Read, Write};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -33,6 +34,7 @@ pub use messages::{Fact, Facts, PaneCmd, PaneScreen, PaneSignal};
 use screen_text::{blank_rows, read_row, screen_span, screen_text};
 
 mod exit;
+mod handoff;
 mod input;
 mod messages;
 mod output;
@@ -115,8 +117,8 @@ impl PaneHandle {
 pub enum Start {
     /// A new program: size the PTY to `Size`.
     Fresh(Size),
-    /// A program that outlived a daemon: keep the PTY's size and make
-    /// full-screen apps redraw.
+    /// A program that outlived a daemon: keep the PTY's size and restore
+    /// its screen or ask the program to redraw.
     Recovered,
 }
 
@@ -134,6 +136,10 @@ pub struct Saved {
 pub struct PaneFiles {
     /// The input modes it has on.
     pub modes: PathBuf,
+    /// A one-use terminal frame left by a clean daemon shutdown.
+    pub frame: PathBuf,
+    /// The only daemon whose screen this pane may restore.
+    pub previous_daemon: Option<u32>,
     /// Its token and the command it reported to resume with.
     pub resume: PathBuf,
     /// The command a restart has it run once, until it runs.
@@ -175,8 +181,13 @@ pub fn spawn(
         signals: signals.clone(),
         agent_pid: Arc::clone(&agent_pid),
     };
+    let frame = files
+        .as_ref()
+        .and_then(|f| handoff::take(f, pane, &adopted, size, start, saved.as_ref()));
+    let restored = frame.is_some();
     let history = saved
         .as_ref()
+        .filter(|_| frame.as_ref().is_none_or(|f| f.alternate))
         .and_then(|saved| fs::read_to_string(&saved.path).ok())
         .filter(|text| !text.trim().is_empty())
         .map(|text| history_input(&text, start, size));
@@ -202,6 +213,7 @@ pub fn spawn(
         .as_ref()
         .and_then(|f| resume::Resume::load(f, adopted.child_pid, start));
     let grid = Grid {
+        frame,
         size,
         scrollback_bytes,
         history,
@@ -211,7 +223,7 @@ pub fn spawn(
     let mut actor = Actor::new(pane, adopted, link, grid, facts, screen_tx, signals)?;
     actor.saved = saved;
     actor.agent_pid = agent_pid;
-    if start == Start::Recovered {
+    if start == Start::Recovered && !restored {
         actor.nudge();
     }
     std::thread::Builder::new()
@@ -233,6 +245,7 @@ fn history_input(text: &str, start: Start, size: Size) -> String {
 
 /// The terminal a pane draws into.
 struct Grid {
+    frame: Option<handoff::Frame>,
     size: Size,
     /// Scrollback kept, in bytes: Ghostty's limit is in bytes (`[advanced]
     /// scrollback_limit_bytes`, 10 MB by default).
@@ -248,6 +261,7 @@ struct Grid {
 }
 
 struct Actor {
+    keeper_pid: u32,
     pane: PaneId,
     term: Terminal,
     render: RenderState,
@@ -339,6 +353,7 @@ impl Actor {
         adopted: Adopted,
         link: KeeperLink,
         Grid {
+            frame,
             size,
             scrollback_bytes,
             history,
@@ -369,6 +384,7 @@ impl Actor {
         let master_fd = handle_of(&master);
         termada_keeper::set_nonblocking(master_fd)?;
         let mut actor = Self {
+            keeper_pid: adopted.keeper_pid,
             pane,
             term,
             render: RenderState::new().map_err(ghostty_err)?,
@@ -428,10 +444,16 @@ impl Actor {
         // Before the buffered output, which may change them again and is
         // kept in turn.
         if let Some((path, kept)) = modes {
-            if let Some(text) = &kept {
+            if frame.is_none()
+                && let Some(text) = &kept
+            {
                 actor.term.write(text.as_bytes());
             }
             actor.modes = Some((path, kept.unwrap_or_default()));
+        }
+        if let Some(frame) = frame {
+            // Reconstruct the grid without treating old text as new program output.
+            actor.term.write(frame.vt.as_bytes());
         }
         actor.feed(&adopted.buffered);
         if let Some(code) = adopted.exited {
@@ -471,7 +493,11 @@ impl Actor {
                 }
                 loop {
                     match rx.try_recv() {
-                        Ok(cmd) => self.handle(cmd),
+                        Ok(cmd) => {
+                            if self.handle(cmd).is_break() {
+                                return;
+                            }
+                        }
                         Err(mpsc::TryRecvError::Empty) => break,
                         Err(mpsc::TryRecvError::Disconnected) => {
                             orphaned = true;
@@ -566,8 +592,13 @@ impl Actor {
         }
     }
 
-    fn handle(&mut self, cmd: PaneCmd) {
+    fn handle(&mut self, cmd: PaneCmd) -> ControlFlow<()> {
         match cmd {
+            PaneCmd::Handoff { path, done } => {
+                self.handoff(&path);
+                let _ = done.send(());
+                return ControlFlow::Break(());
+            }
             PaneCmd::Attach { from, view } => {
                 self.views.insert(from, view);
                 if self.active.is_none() {
@@ -626,7 +657,7 @@ impl Actor {
                     if lost && self.focused.is_empty() {
                         self.write_focus(false);
                     }
-                    return;
+                    return ControlFlow::Continue(());
                 }
                 if matches!(input, InputEvent::Focus(true)) {
                     let was_empty = self.focused.is_empty();
@@ -635,7 +666,7 @@ impl Actor {
                     if was_empty {
                         self.write_focus(true);
                     }
-                    return;
+                    return ControlFlow::Continue(());
                 }
                 let passive_hover = matches!(
                     input,
@@ -660,7 +691,7 @@ impl Actor {
                             why: crate::domain::ShellWhy::Enter,
                         });
                     }
-                    return;
+                    return ControlFlow::Continue(());
                 }
                 // Only a person's Esc counts as an interrupt: typed answers
                 // and scripted keys come through `Keys`.
@@ -813,6 +844,7 @@ impl Actor {
                 }
             }
         }
+        ControlFlow::Continue(())
     }
 }
 
@@ -886,7 +918,7 @@ fn input_modes(term: &Terminal) -> String {
 }
 
 /// Deletes one of a pane's kept files, `what` naming it in the log.
-fn remove_kept(pane: PaneId, path: &Path, what: &str) {
+pub(crate) fn remove_kept(pane: PaneId, path: &Path, what: &str) {
     if let Err(e) = fs::remove_file(path)
         && e.kind() != io::ErrorKind::NotFound
     {

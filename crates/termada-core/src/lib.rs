@@ -97,7 +97,7 @@ pub(crate) fn run_cli(
 }
 
 use std::fs::{self, File, TryLockError};
-use std::io::{self, Seek, Write};
+use std::io::{self, Read, Seek, Write};
 use std::sync::Arc;
 
 use crate::store::{Store, StoreError};
@@ -149,7 +149,7 @@ pub async fn run_daemon(
     serve_api: impl FnOnce(local::Listener) + Send + 'static,
 ) -> Result<(), DaemonError> {
     paths.create()?;
-    let _lock = take_lock(&paths)?;
+    let (_lock, previous_daemon) = take_lock(&paths)?;
     archive::clear_unpacked(&paths);
     let catalog = Arc::new(catalog::Catalog::new(
         paths.state.join("catalog"),
@@ -267,7 +267,7 @@ pub async fn run_daemon(
     ));
     if let Some(found) = found {
         tokio::spawn(async move {
-            recovery::recover(found, runtime, facts).await;
+            recovery::recover(found, runtime, facts, previous_daemon).await;
             let _ = recovery_tx.send(());
         });
     } else {
@@ -295,6 +295,9 @@ pub async fn run_daemon(
             "daemon stopping after a failure; panes keep running in their keepers"
         ),
         None => tracing::info!("daemon stopping; panes keep running in their keepers"),
+    }
+    if failed.is_none() {
+        hub.panes.handoff(&paths).await;
     }
     hub.link.stop().await;
     let _ = fs::remove_file(&sock);
@@ -338,7 +341,7 @@ fn stop_asked() -> io::Result<impl Future<Output = ()>> {
 }
 
 /// Takes the one-daemon lock and records our pid in it.
-fn take_lock(paths: &Paths) -> Result<File, DaemonError> {
+fn take_lock(paths: &Paths) -> Result<(File, Option<u32>), DaemonError> {
     let path = paths.lock();
     let mut file = File::options()
         .read(true)
@@ -359,6 +362,16 @@ fn take_lock(paths: &Paths) -> Result<File, DaemonError> {
             return Err(io_err(format!("cannot lock {}", path.display()))(e));
         }
     }
+    // Capture the previous owner under the lock. An intervening older daemon
+    // can leave a stale screen for the same keeper at the same size.
+    let mut owner = String::new();
+    let previous = match Read::take(&mut file, 16).read_to_string(&mut owner) {
+        Ok(_) => owner.trim().parse().ok(),
+        Err(error) => {
+            tracing::warn!(%error, "previous daemon ID unavailable for screen recovery");
+            None
+        }
+    };
     file.set_len(0)
         .and_then(|()| file.rewind())
         .and_then(|()| write!(file, "{}", std::process::id()))
@@ -368,5 +381,5 @@ fn take_lock(paths: &Paths) -> Result<File, DaemonError> {
         "cannot write {}",
         paths.pid_file().display()
     )))?;
-    Ok(file)
+    Ok((file, previous))
 }

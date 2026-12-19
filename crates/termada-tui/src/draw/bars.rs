@@ -16,7 +16,7 @@ use crate::action::Action;
 use crate::keymap::PrefixState;
 use crate::layout;
 use crate::theme::Palette;
-use crate::view::{ClientView, Overlay, Trouble, UpdateNotice, UpdateStage};
+use crate::view::{ClientView, Overlay, Trouble, UpdateStage};
 
 /// A clickable label on a one-line bar: its columns and what it names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -391,16 +391,9 @@ pub fn tabs(buf: &mut Buffer, area: Rect, view: &ClientView) {
     }
 }
 
-/// True while the bar over the panes' last row has something to say: a
-/// lost machine, a mode, a prompt, a drag, an undo notice, a message, or
-/// Termada's builds.
+/// Build notices belong in the bell so they never cover a pane's prompt.
 pub fn status_shown(view: &ClientView) -> bool {
-    holds_bar(view) || view.update.is_some() || view.connecting.is_some()
-}
-
-/// True while something more pressing than the update notice has the bar.
-fn holds_bar(view: &ClientView) -> bool {
-    view.banner.is_some() || in_use(view)
+    view.banner.is_some() || view.connecting.is_some() || in_use(view)
 }
 
 /// True while the bar is the user's for something they are doing or were
@@ -415,18 +408,13 @@ fn in_use(view: &ClientView) -> bool {
         || view.note.is_some()
 }
 
-/// The update notice, while nothing more pressing has the bar. A newer
-/// build to switch to shows through a machine's trouble, which the update
-/// may be what clears, so trouble never keeps the user from updating.
-fn update_shown(view: &ClientView) -> Option<&UpdateNotice> {
-    view.update
-        .as_ref()
-        .filter(|u| !in_use(view) && (view.banner.is_none() || u.stage == UpdateStage::Available))
-}
-
-/// True while the bar offers a newer build: a click there updates.
+/// A phone can offer the update in its header even when a machine is offline.
 pub fn shows_update(view: &ClientView) -> bool {
-    update_shown(view).is_some_and(|u| u.stage == UpdateStage::Available)
+    !in_use(view)
+        && view
+            .update
+            .as_ref()
+            .is_some_and(|u| u.stage == UpdateStage::Available)
 }
 
 /// The key bound to `action` after the prefix: `?` for `prefix ?`.
@@ -449,27 +437,17 @@ fn after_prefix(view: &ClientView, action: Action) -> String {
 /// The bar's pieces in the current mode.
 fn mode_segments(
     view: &ClientView,
-    width: u16,
     (base, key, mode): (Style, Style, Style),
 ) -> Vec<(String, Style)> {
     let p = view.palette;
     let seg = |pieces: &[(&str, Style)]| -> Vec<(String, Style)> {
         pieces.iter().map(|(t, s)| ((*t).to_owned(), *s)).collect()
     };
-    let trouble = match &view.banner {
-        Some(Trouble::Error(text)) => vec![(" ERROR ".into(), mode), (format!(" {text}"), base)],
-        // Trouble Termada is getting past needs nothing from the user.
-        Some(Trouble::Waiting(text)) => vec![(format!(" ◌ {text}"), base.fg(p.yellow))],
-        None => Vec::new(),
-    };
-    if !trouble.is_empty() {
-        let Some(update) = update_shown(view) else {
-            return trouble;
+    if let Some(trouble) = &view.banner {
+        return match trouble {
+            Trouble::Error(text) => vec![(" ERROR ".into(), mode), (format!(" {text}"), base)],
+            Trouble::Waiting(text) => vec![(format!(" ◌ {text}"), base.fg(p.yellow))],
         };
-        let mut out = update_segments(view, update, width, (base, key, mode));
-        out.push(("   ".into(), base));
-        out.extend(trouble);
-        return out;
     }
     if let Some(copy) = &view.copy {
         if let Some(search) = copy.search.as_ref().filter(|s| s.typing) {
@@ -601,9 +579,6 @@ fn mode_segments(
     } else if let Some(note) = &view.note {
         out.push((format!(" {note}"), Style::new().fg(p.text).bg(p.panel_bg)));
     }
-    if let Some(update) = update_shown(view) {
-        return update_segments(view, update, width, (base, key, mode));
-    }
     // Reaching a machine is not trouble: plain words, when nothing else
     // has the bar.
     if out.is_empty()
@@ -612,42 +587,6 @@ fn mode_segments(
         out.push((format!(" {text}"), base));
     }
     out
-}
-
-/// The bar's pieces for the update notice: Available, then Updating, then
-/// Updated, as an app's own update goes, in a few words. A chip asks for
-/// something: a click to update, or a build still to install where
-/// machines differ.
-fn update_segments(
-    view: &ClientView,
-    update: &UpdateNotice,
-    width: u16,
-    (base, key, mode): (Style, Style, Style),
-) -> Vec<(String, Style)> {
-    const CHIP: &str = " UPDATE ";
-    const ACTION: &str = "Update now";
-    let p = view.palette;
-    let text = Style::new().fg(p.text).bg(p.panel_bg);
-    let chip = |words: String, colour| {
-        vec![
-            (CHIP.to_owned(), mode.bg(colour)),
-            (format!(" {words}"), text),
-        ]
-    };
-    match update.stage {
-        UpdateStage::Available => {
-            let room = usize::from(width).saturating_sub(CHIP.len() + 1 + 2 + ACTION.len());
-            let mut segments = chip(super::truncate(&update.text, room), p.green);
-            segments.extend([("  ".to_owned(), base), (ACTION.to_owned(), key)]);
-            segments
-        }
-        UpdateStage::Differs => chip(update.text.clone(), p.yellow),
-        UpdateStage::Updating => vec![(
-            format!(" {} {}", super::bell::spinner(view.now_ms), update.text),
-            base.fg(p.accent),
-        )],
-        UpdateStage::Updated => vec![(format!(" ✓ {}", update.text), base.fg(p.green))],
-    }
 }
 
 /// The mode bar over the panes' last row: the mode in the accent
@@ -670,7 +609,7 @@ pub fn status(buf: &mut Buffer, area: Rect, view: &ClientView) {
         .bg(p.accent)
         .add_modifier(Modifier::BOLD);
     let mut col = 0;
-    for (text, style) in mode_segments(view, area.width, (base, key, mode)) {
+    for (text, style) in mode_segments(view, (base, key, mode)) {
         if col >= area.width {
             break;
         }

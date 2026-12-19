@@ -1,7 +1,6 @@
-//! New builds. Each machine shown is asked every half minute whether a
-//! build other than the running one is installed there; the status line
-//! offers it ("Update now"), shows it going on ("Updating"), and says when
-//! it is done ("Updated"), keeping every pane. A window running a binary
+//! Each half minute the window asks each machine whether another build is
+//! installed. The bell offers the update and shows its progress without
+//! covering the terminal. A window running a binary
 //! that was replaced on disk starts again from the new one when any machine
 //! it shows reconnects, as its daemon does after `termada upgrade`, so it
 //! shows what the new build draws. Any machine counts, so a window showing
@@ -112,7 +111,7 @@ fn relay_source(machines: &[Machine], at: usize) -> Option<usize> {
         .map(|(_, i)| i)
 }
 
-/// A build just switched to, for the status line.
+/// A build just switched to, for the bell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Updated {
     /// The machines that switched while this window ran, by name; none
@@ -477,9 +476,7 @@ impl App {
         switching(m) || (fresh && m.conn.is_none() && m.info.is_none())
     }
 
-    /// The status line's word on builds: machines switching, a switch just
-    /// done, a build ready, or machines that run a different protocol than
-    /// this window.
+    /// The update in the bell, with progress taking priority over new offers.
     pub(super) fn update_notice(&self) -> Option<UpdateNotice> {
         let several = self.machines.len() > 1;
         let names = |shown: Vec<&Machine>| and_list(shown.iter().map(|m| m.name()).collect());

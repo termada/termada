@@ -1650,6 +1650,16 @@ impl Terminal {
         unwrap: bool,
         trim: bool,
     ) -> Result<String, Error> {
+        let selection = self.grid_selection(start, end, rectangle)?;
+        self.format_selection(&selection, format, unwrap, trim)
+    }
+
+    fn grid_selection(
+        &self,
+        start: ffi::GhosttyPoint,
+        end: ffi::GhosttyPoint,
+        rectangle: bool,
+    ) -> Result<ffi::GhosttySelection, Error> {
         let mut start_ref = ffi::GhosttyGridRef {
             size: mem::size_of::<ffi::GhosttyGridRef>(),
             ..Default::default()
@@ -1669,7 +1679,38 @@ impl Terminal {
             end: end_ref,
             rectangle,
         };
-        self.format_selection(&selection, format, unwrap, trim)
+        Ok(selection)
+    }
+
+    /// Encode the active grid for replay into a terminal of the same size.
+    /// Pass the inclusive screen coordinates of its first and last cells.
+    /// The result includes the cursor and style for subsequent output.
+    ///
+    /// # Errors
+    /// Returns an error if Ghostty cannot select or encode the grid.
+    pub fn redraw(&self, start: (u16, u32), end: (u16, u32)) -> Result<String, Error> {
+        let selection = self.grid_selection(
+            ghostty_screen_point(start.0, start.1),
+            ghostty_screen_point(end.0, end.1),
+            false,
+        )?;
+        let extra = ffi::GhosttyFormatterTerminalExtra {
+            size: mem::size_of::<ffi::GhosttyFormatterTerminalExtra>(),
+            modes: true,
+            scrolling_region: true,
+            keyboard: true,
+            screen: ffi::GhosttyFormatterScreenExtra {
+                size: mem::size_of::<ffi::GhosttyFormatterScreenExtra>(),
+                cursor: true,
+                style: true,
+                kitty_keyboard: true,
+                protection: true,
+                charsets: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        self.format_grid(&selection, FormatterFormat::Vt, true, false, extra)
     }
 
     fn format_selection(
@@ -1679,13 +1720,12 @@ impl Terminal {
         unwrap: bool,
         trim: bool,
     ) -> Result<String, Error> {
-        let mut formatter: ffi::GhosttyFormatter = ptr::null_mut();
-        let options = ffi::GhosttyFormatterTerminalOptions {
-            size: mem::size_of::<ffi::GhosttyFormatterTerminalOptions>(),
-            emit: format.as_raw(),
+        self.format_grid(
+            selection,
+            format,
             unwrap,
             trim,
-            extra: ffi::GhosttyFormatterTerminalExtra {
+            ffi::GhosttyFormatterTerminalExtra {
                 size: mem::size_of::<ffi::GhosttyFormatterTerminalExtra>(),
                 screen: ffi::GhosttyFormatterScreenExtra {
                     size: mem::size_of::<ffi::GhosttyFormatterScreenExtra>(),
@@ -1693,6 +1733,24 @@ impl Terminal {
                 },
                 ..Default::default()
             },
+        )
+    }
+
+    fn format_grid(
+        &self,
+        selection: &ffi::GhosttySelection,
+        format: FormatterFormat,
+        unwrap: bool,
+        trim: bool,
+        extra: ffi::GhosttyFormatterTerminalExtra,
+    ) -> Result<String, Error> {
+        let mut formatter: ffi::GhosttyFormatter = ptr::null_mut();
+        let options = ffi::GhosttyFormatterTerminalOptions {
+            size: mem::size_of::<ffi::GhosttyFormatterTerminalOptions>(),
+            emit: format.as_raw(),
+            unwrap,
+            trim,
+            extra,
             selection,
         };
         unsafe {
