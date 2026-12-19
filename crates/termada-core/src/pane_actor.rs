@@ -3,7 +3,7 @@
 //! 16 ms. Reading only as fast as the terminal digests keeps memory bounded
 //! under flood output: the PTY fills and the program waits.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
@@ -280,6 +280,9 @@ struct Actor {
     size: Size,
     /// Every attached client's current viewport size for this pane.
     views: HashMap<ConnId, Size>,
+    /// Focus can arrive before the asynchronous screen subscription.
+    /// A missing entry means the client hasn't reported focus yet.
+    focus: HashMap<ConnId, bool>,
     /// The attached client that most recently focused or sent input here; used
     /// to size alternate-screen programs that cannot reflow locally.
     active: Option<ConnId>,
@@ -301,10 +304,6 @@ struct Actor {
     detector: Option<Detector>,
     /// When the user last typed or pasted here.
     typed_at: Option<Instant>,
-    /// Attached windows that currently give this pane focus, so a program that
-    /// starts listening for focus late still hears it has it, and one window
-    /// losing focus never clears another's.
-    focused: HashSet<ConnId>,
     /// Sent text waiting for the user to pause.
     waiting_text: VecDeque<String>,
     facts: Facts,
@@ -401,6 +400,7 @@ impl Actor {
             read_buf: vec![0; 64 * 1024],
             size,
             views: HashMap::new(),
+            focus: HashMap::new(),
             active: None,
             pinned: None,
             pending_resize: None,
@@ -418,7 +418,6 @@ impl Actor {
             cwd: None,
             detector: Some(Detector::new(pane, adopted.child_pid, Instant::now())),
             typed_at: None,
-            focused: HashSet::new(),
             waiting_text: VecDeque::new(),
             facts,
             screen_tx,
@@ -592,6 +591,10 @@ impl Actor {
         }
     }
 
+    fn has_focus(&self) -> bool {
+        self.focus.values().any(|&focused| focused)
+    }
+
     fn handle(&mut self, cmd: PaneCmd) -> ControlFlow<()> {
         match cmd {
             PaneCmd::Handoff { path, done } => {
@@ -601,27 +604,16 @@ impl Actor {
             }
             PaneCmd::Attach { from, view } => {
                 self.views.insert(from, view);
-                if self.active.is_none() {
-                    self.active = Some(from);
-                }
-                if let Some(want) = self.desired_size() {
-                    self.resize_now(want);
-                }
+                self.resize_for_views();
             }
             PaneCmd::Detach { from } => {
                 self.views.remove(&from);
-                let lost_focus = self.focused.remove(&from);
+                let lost_focus = self.focus.remove(&from) == Some(true);
                 if self.active == Some(from) {
-                    self.active = self.widest_focused();
+                    self.active = None;
                 }
-                if let Some(want) = self.desired_size() {
-                    self.resize_now(want);
-                    if lost_focus && self.focused.is_empty() {
-                        self.write_focus(false);
-                    }
-                } else {
-                    // Nobody shows it now: the program has lost focus.
-                    self.focused.clear();
+                self.resize_for_views();
+                if self.views.is_empty() || (lost_focus && !self.has_focus()) {
                     self.write_focus(false);
                 }
             }
@@ -647,24 +639,25 @@ impl Actor {
                 // Normal screens stay at the widest attached window and reflow
                 // locally; alternate screens follow the active attached window
                 // because full-screen TUIs cannot reflow locally.
-                if matches!(input, InputEvent::Focus(false)) {
-                    let lost = self.focused.remove(&from);
-                    if self.active == Some(from)
-                        && let Some(next) = self.widest_focused()
-                    {
-                        self.set_active(next);
+                if let InputEvent::Focus(focused) = input {
+                    let had_focus = self.has_focus();
+                    let previous = self.focus.insert(from, focused);
+                    match (previous, focused) {
+                        (Some(false), true) => self.set_active(Some(from)),
+                        (_, false) if self.active == Some(from) => self.set_active(None),
+                        // Recovery can repeat the initial focus. A reaffirmation
+                        // may expand a pane after a popup, never shrink it.
+                        (Some(true), true)
+                            if self.views.get(&from).is_some_and(|view| {
+                                (view.cols, view.rows) > (self.size.cols, self.size.rows)
+                            }) =>
+                        {
+                            self.set_active(Some(from))
+                        }
+                        _ => {}
                     }
-                    if lost && self.focused.is_empty() {
-                        self.write_focus(false);
-                    }
-                    return ControlFlow::Continue(());
-                }
-                if matches!(input, InputEvent::Focus(true)) {
-                    let was_empty = self.focused.is_empty();
-                    self.focused.insert(from);
-                    self.set_active(from);
-                    if was_empty {
-                        self.write_focus(true);
+                    if had_focus != self.has_focus() {
+                        self.write_focus(!had_focus);
                     }
                     return ControlFlow::Continue(());
                 }
@@ -676,7 +669,7 @@ impl Actor {
                     })
                 );
                 if !passive_hover && self.views.contains_key(&from) {
-                    self.set_active(from);
+                    self.set_active(Some(from));
                 }
                 // Nothing reads keys once the program ended; Enter asks for
                 // the shell.

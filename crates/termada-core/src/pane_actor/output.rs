@@ -124,7 +124,7 @@ impl Actor {
         {
             self.resize_now(want);
         }
-        if !self.focused.is_empty() && !listened && self.listens_for_focus() {
+        if self.has_focus() && !listened && self.listens_for_focus() {
             self.write_focus(true);
         }
         self.keep_modes();
