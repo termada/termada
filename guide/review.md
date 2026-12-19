@@ -22,8 +22,10 @@ clicking that name, opens the scope menu:
 
 A turn covers every worktree its agent changed files in, not only the
 agent's own folder: an agent that starts in the main checkout and edits a
-linked worktree has that turn shown in the linked worktree. Each scope
-shows one worktree. By default the panel follows the agent: it shows the
+linked worktree has that turn shown in the linked worktree. If you open
+a checkout through a symbolic link, review and restore follow the checkout
+Git found when the turn started. Each scope shows one worktree.
+By default the panel follows the agent: it shows the
 worktree where the agent's newest turn changed most. When there is more
 than one worktree to show, the header names the one shown,
 `⌂ feature-x ▾`, and `w`, or clicking that name, opens the worktree menu:

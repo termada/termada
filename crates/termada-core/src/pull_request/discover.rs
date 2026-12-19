@@ -784,6 +784,7 @@ mod tests {
             .insert(session_b, Session::new(session_b, pane_b, 0));
 
         let cp = |top: &Path, head: &str| termada_proto::Checkpoint {
+            opened_from: None,
             top: top.to_path_buf(),
             commit: "cp".into(),
             head: Some(head.into()),
