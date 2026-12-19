@@ -240,7 +240,7 @@ fn a_reconnected_window_tells_its_pane_it_has_focus() {
     c.type_text(
         pane,
         BIG,
-        "stty raw -echo; (while :; do printf '\\033[?1004h'; sleep 1; done) & n=0; \
+        "stty raw -echo; (while printf '\\033[?1004h'; do sleep 1; done) & n=0; \
          while :; do dd bs=3 count=1 >/dev/null 2>&1; n=$((n+1)); printf 'heard%s\\r\\n' $n; done\n",
     );
     c.wait_screen(pane, Duration::from_secs(10), |s| s.shows("heard1"));
