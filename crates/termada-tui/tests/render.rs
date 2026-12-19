@@ -642,6 +642,10 @@ fn a_lost_machine_shows_only_on_the_bar() {
     // Trouble Termada is getting past is not an error.
     assert!(lines[39].contains(" ◌ devbox: quiet 7s"), "{screen}");
     assert!(!lines[39].contains("ERROR"), "{screen}");
+    view.update = Some(termada_tui::view::UpdateNotice {
+        stage: termada_tui::view::UpdateStage::Available,
+        text: "Termada abc1234 is available".into(),
+    });
     view.banner = Some(Trouble::Error("devbox unreachable: refused".into()));
     let screen = render(&view, 150, 40);
     let last = screen.lines().nth(39).unwrap_or_default();
@@ -649,25 +653,45 @@ fn a_lost_machine_shows_only_on_the_bar() {
 }
 
 #[test]
-fn trouble_on_the_bar_leaves_an_update_to_click() {
-    let mut view = view_at(150);
-    view.banner = Some(Trouble::Error("devbox unreachable: refused".into()));
-    view.update = Some(termada_tui::view::UpdateNotice {
-        stage: termada_tui::view::UpdateStage::Available,
-        text: "Termada abc1234 is available".into(),
-    });
-    let screen = render(&view, 150, 40);
-    let last = screen.lines().nth(39).unwrap_or_default();
-    assert!(
-        last.contains(" UPDATE  Termada abc1234 is available"),
-        "{screen}"
-    );
-    assert!(last.contains("ERROR  devbox unreachable"), "{screen}");
-    assert!(draw::bars::shows_update(&view));
+fn update_notices_leave_the_prompt_and_its_clicks_to_the_pane() {
+    use termada_tui::view::{UpdateNotice, UpdateStage};
+
+    for cols in [160, 46] {
+        let mut view = view_at(cols);
+        let area = ratatui::layout::Rect::new(0, 0, cols, 30);
+        let pane = view.focused().unwrap();
+        let rect = draw::regions(&view, area).panes;
+        let size = Size {
+            cols: rect.width,
+            rows: rect.height,
+        };
+        let mut lines = vec![""; usize::from(size.rows)];
+        *lines.last_mut().unwrap() = "Chat input >";
+        view.screens.insert(pane, text_screen(&lines, size));
+        for stage in [
+            UpdateStage::Updating,
+            UpdateStage::Updated,
+            UpdateStage::Differs,
+            UpdateStage::Available,
+        ] {
+            view.update = Some(UpdateNotice {
+                stage,
+                text: "Termada abc1234".into(),
+            });
+            let screen = render(&view, cols, area.height);
+            let row = screen.lines().nth(usize::from(rect.bottom() - 1)).unwrap();
+            assert!(row.contains("Chat input >"), "{cols} {stage:?}: {row}");
+        }
+        let click = termada_proto::MouseInput {
+            kind: termada_proto::MouseKind::Down(termada_proto::MouseButton::Left),
+            col: rect.x + 1,
+            row: rect.bottom() - 1,
+            mods: termada_proto::Mods::NONE,
+        };
+        assert!(!control::mouse(&mut view, area, click).contains(&control::Effect::Update));
+    }
 }
 
-/// Regression: the action came after the whole notice, so a phone cut it
-/// off, and the one row it sat on was too thin to tap.
 #[test]
 fn a_phone_keeps_the_update_in_reach() {
     let mut view = view_at(46);
@@ -676,8 +700,6 @@ fn a_phone_keeps_the_update_in_reach() {
         text: "Termada abc1234 is available for first-machine and second-machine".into(),
     });
     let screen = render(&view, 46, 30);
-    let last = screen.lines().nth(29).unwrap_or_default();
-    assert!(last.contains("Update now"), "{screen}");
     let header: Vec<&str> = screen.lines().take(2).collect();
     let col = header[1]
         .find("update")

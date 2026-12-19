@@ -130,7 +130,7 @@ impl Trouble {
     }
 }
 
-/// The status line's word on Termada's builds.
+/// The build notice in the bell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateNotice {
     /// Where the update stands.
@@ -139,7 +139,7 @@ pub struct UpdateNotice {
     pub text: String,
 }
 
-/// Where an update stands, as the status line shows it.
+/// Where an update stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateStage {
     /// A newer build is installed: a click or "Update Termada" switches to

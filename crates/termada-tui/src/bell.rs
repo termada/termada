@@ -210,7 +210,7 @@ pub fn items(view: &ClientView) -> Vec<BellItem> {
             MachineState::Attention => {
                 ("not answering; Enter to retry".to_owned(), true, Some(now))
             }
-            // The bar and TERMADA UPDATE section already show build status.
+            // The Termada update item already shows build status.
             MachineState::Online
             | MachineState::Connecting
             | MachineState::Updating
