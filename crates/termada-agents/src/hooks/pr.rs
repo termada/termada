@@ -51,7 +51,6 @@ fn completed(
     if !direct {
         return None;
     }
-    let text = |n: tree_sitter::Node<'_>| &command[n.byte_range()];
     let mut urls: Vec<_> = output
         .lines()
         .map(str::trim)
@@ -79,7 +78,9 @@ fn completed(
         if command.contains(&pr.url) {
             return None;
         }
-        output_command(last, command)?
+        let create = output_command(last, command)?;
+        only_source(root, create, command)?;
+        create
     } else {
         last
     };
@@ -90,12 +91,8 @@ fn completed(
             "list" if node.child(1)?.kind() == "&&" => {
                 // A zero exit status proves the right side of && ran. Unless
                 // the prefix is a simple cd, it can leave us in any repo.
-                if let Some(word) = shell::cd_argument(node.named_child(0)?, command) {
-                    let path = Path::new(literal(text(word)));
-                    if !path.is_absolute() {
-                        return None;
-                    }
-                    dir = Some(path.to_owned());
+                if let Some(path) = shell::cd(node.named_child(0)?, command, dir.as_deref()) {
+                    dir = Some(path);
                 } else if exit_code == Some(0) {
                     needs_repo = true;
                     dir = None;
@@ -138,18 +135,36 @@ fn loop_create<'a>(
     if create.kind() != "command" || create.child_by_field_name("redirect").is_some() {
         return None;
     }
+    only_source(root, create, command)?;
+    Some((create, count))
+}
+
+/// A pipeline can succeed after a failed create. A lookup sharing stdout
+/// could then supply the only URL, even when the author and date match.
+fn only_source(
+    root: tree_sitter::Node<'_>,
+    create: tree_sitter::Node<'_>,
+    command: &str,
+) -> Option<()> {
     let mut pending = vec![root];
     while let Some(node) = pending.pop() {
         if node.kind() == "command" && node != create {
             let name = node.child_by_field_name("name")?;
             let path = Path::new(literal(&command[name.byte_range()]));
-            if matches!(path.file_name()?.to_str()?, "gh" | "echo" | "printf") {
+            let before = node.end_byte() <= create.start_byte();
+            let prints = match path.file_name()?.to_str()? {
+                "gh" => true,
+                "cat" | "head" | "tail" => before,
+                "echo" | "printf" => before && !literal_args(node),
+                _ => false,
+            };
+            if prints && saved_to(node.parent()?, command).is_none() {
                 return None;
             }
         }
         pending.extend(node.named_children(&mut node.walk()));
     }
-    Some((create, count))
+    Some(())
 }
 
 /// Pair results in output order only when every creation has one distinct
@@ -220,7 +235,14 @@ fn creation(
             "--repo" | "-R" => repo = Some(value.or_else(|| args.next())?.to_owned()),
             "--web" | "-w" | "--dry-run" | "--help" | "-h" => return None,
             "--body" | "-b" | "--body-file" | "-F" | "--base" | "-B" if value.is_none() => {
-                args.next()?;
+                // Bash's syntax tree can leave the '-' in '--body-file - <<EOF'
+                // between the last argument and the heredoc.
+                if args.next().is_none() {
+                    let redirect = node.parent()?.child_by_field_name("redirect")?;
+                    if command.get(node.end_byte()..redirect.start_byte())?.trim() != "-" {
+                        return None;
+                    }
+                }
             }
             // Do not guess at grouped short flags such as -dw.
             _ if flag.starts_with('-') && !flag.starts_with("--") && flag.len() > 2 => return None,
@@ -261,6 +283,39 @@ fn creation(
     })
 }
 
+fn literal_args(node: tree_sitter::Node<'_>) -> bool {
+    node.children_by_field_name("argument", &mut node.walk())
+        .all(|arg| arg.kind() == "word")
+}
+
+/// Feeding a body to gh leaves its stdout intact. Feeding a file to
+/// the last command of a pipeline replaces the pipe's contents.
+fn preserves_output(redirect: tree_sitter::Node<'_>, command: &str) -> bool {
+    if let Some(fd) = redirect.child_by_field_name("descriptor") {
+        return &command[fd.byte_range()] == "2";
+    }
+    command[redirect.byte_range()].starts_with('<')
+        && redirect
+            .parent()
+            .and_then(|n| n.child_by_field_name("body"))
+            .is_some_and(|body| body.kind() == "command")
+}
+
+/// Match a single output file. Do not accept a second redirect that
+/// overwrites it or sends a different file into the reader.
+fn saved_to<'a>(node: tree_sitter::Node<'_>, command: &'a str) -> Option<&'a str> {
+    let mut cursor = node.walk();
+    let mut redirects = node
+        .children_by_field_name("redirect", &mut cursor)
+        .filter(|r| !preserves_output(*r, command));
+    let redirect = redirects.next()?;
+    if redirect.child(0)?.kind() != ">" || redirects.next().is_some() {
+        return None;
+    }
+    let dest = redirect.child_by_field_name("destination")?;
+    Some(literal(&command[dest.byte_range()]))
+}
+
 /// Only the successful side of an AND-list can supply a creation result.
 /// A fallback can print an unrelated URL even when the whole shell succeeds.
 fn result_command<'a>(
@@ -270,7 +325,13 @@ fn result_command<'a>(
     loop {
         node = match node.kind() {
             "command" => return Some(node),
-            "redirected_statement" => node.child_by_field_name("body")?,
+            "redirected_statement"
+                if node
+                    .children_by_field_name("redirect", &mut node.walk())
+                    .all(|r| preserves_output(r, command)) =>
+            {
+                node.child_by_field_name("body")?
+            }
             "subshell" => node.named_child(node.named_child_count().checked_sub(1)?)?,
             "list" if node.child(1)?.kind() == "&&" => node.named_child(1)?,
             "pipeline" if node.named_child_count() == 2 => {
@@ -288,19 +349,31 @@ fn result_command<'a>(
 /// An empty operand list reads stdin. Multiple file operands make the
 /// source ambiguous. Never open an output file named by the command.
 fn reads_from(reader: tree_sitter::Node<'_>, command: &str, source: Option<&str>) -> bool {
-    let text = |n: tree_sitter::Node<'_>| literal(&command[n.byte_range()]);
-    if !matches!(
-        reader.child_by_field_name("name").map(text),
-        Some("head" | "tail" | "cat")
-    ) {
+    if reader.child_by_field_name("redirect").is_some() {
         return false;
     }
-    let mut cursor = reader.walk();
-    reader
-        .children_by_field_name("argument", &mut cursor)
+    let text = |n: tree_sitter::Node<'_>| literal(&command[n.byte_range()]);
+    let Some(name @ ("head" | "tail" | "cat")) = reader.child_by_field_name("name").map(text)
+    else {
+        return false;
+    };
+    let mut args: Vec<_> = reader
+        .children_by_field_name("argument", &mut reader.walk())
         .map(text)
-        .filter(|s| !s.starts_with('-'))
-        .eq(source)
+        .collect();
+    if source.is_some() && args.pop() != source {
+        return false;
+    }
+    let count = match args.as_slice() {
+        [] => return true,
+        ["-n" | "--lines", count] => Some(*count),
+        [flag] => flag
+            .strip_prefix("--lines=")
+            .or_else(|| flag.strip_prefix("-n"))
+            .or_else(|| flag.strip_prefix('-')),
+        _ => None,
+    };
+    name != "cat" && count.is_some_and(|n| n.parse::<usize>().is_ok_and(|n| n > 0))
 }
 
 /// Trace the last output back to the producer, including a result saved
@@ -321,31 +394,23 @@ fn output_command<'a>(last: tree_sitter::Node<'a>, command: &str) -> Option<tree
         last.prev_named_sibling()?
     };
     let body = if name == "echo" {
-        if !reader
-            .children_by_field_name("argument", &mut reader.walk())
-            .all(|arg| arg.kind() == "word")
-        {
+        if !literal_args(reader) {
             return None;
         }
         previous
     } else {
-        let redirect = previous.child_by_field_name("redirect")?;
-        let dest = redirect.child_by_field_name("destination")?;
-        if redirect.child(0)?.kind() != ">"
-            || !reads_from(reader, command, Some(literal(&command[dest.byte_range()])))
-        {
+        if !reads_from(reader, command, Some(saved_to(previous, command)?)) {
             return None;
         }
         previous.child_by_field_name("body")?
     };
     // With ';' the reader can succeed after a skipped producer. Only
     // accept a direct command or a literal cd to an existing directory.
-    if !guarded && body.kind() == "list" {
-        let word = shell::cd_argument(body.named_child(0)?, command)?;
-        let path = Path::new(literal(&command[word.byte_range()]));
-        if !path.is_absolute() || !path.is_dir() {
-            return None;
-        }
+    if !guarded
+        && body.kind() == "list"
+        && !shell::cd(body.named_child(0)?, command, None)?.is_dir()
+    {
+        return None;
     }
     result_command(body, command)
 }
@@ -382,6 +447,12 @@ fn published(root: tree_sitter::Node<'_>, command: &str, output: &str) -> Option
             statement.named_child(0)?
         } else {
             statement
+        };
+        // The script identifies its own result even when it is read back from a file.
+        let source = if source.kind() == "redirected_statement" {
+            source.child_by_field_name("body")?
+        } else {
+            source
         };
         let node = result_command(source, command)?;
         let name =

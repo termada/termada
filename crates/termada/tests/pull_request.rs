@@ -282,7 +282,7 @@ esac
         second,
         "codex",
         repo.path(),
-        command,
+        &format!("cd . && {command}"),
         serde_json::json!("filtered"),
     );
     report(
@@ -308,6 +308,13 @@ esac
         "echo 'gh pr create'",
         "false && gh pr create --head fix/billing >result; head result",
         "gh pr create || gh pr view --json url --jq .url",
+        "gh pr view --json url --jq .url; gh pr create --fill >receipt",
+        "gh pr view --json url --jq .url && gh pr create --fill | tail -0",
+        "gh pr view --json url --jq .url; gh pr create --fill >receipt; echo done",
+        "gh pr view --json url --jq .url; gh pr create --fill | head -1",
+        "gh pr view --json url >lookup; cat lookup; gh pr create --fill | head -1",
+        "gh pr create --fill | cat <another",
+        "gh pr create --fill | cat <<< \"$other\"",
         "gh pr create | cat another",
         "gh pr create --title Other",
     ] {
@@ -360,11 +367,16 @@ done"#;
     for (pane, turn, script, result) in [
         (batch, "batch", script, urls.as_str()),
         (mixed, "mixed", reads.as_str(), urls.as_str()),
-        (recorded, "recorded", push, output),
+        (
+            recorded,
+            "recorded",
+            "gh pr view --json url >lookup; gh pr create --fill | head -n 1",
+            "https://github.com/acme/other/pull/77\n",
+        ),
         (
             nested,
             "nested",
-            "export MODE=test; cd /home/me && (set -e; cat >notes.md <<'END'\nDetails\nEND\ngh pr create --base main --head fix/billing --title Billing --body-file notes.md)",
+            "export MODE=test; cd /home/me && (set -e; gh pr create --base main --head fix/billing --title Billing --body-file - <<'END'\nDetails\nEND\n)",
             output,
         ),
         (published, "published", publish, receipt),

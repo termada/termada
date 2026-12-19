@@ -199,12 +199,13 @@ card has three sections:
   after several successful checks or inside a subshell. The command can
   also save its output and immediately show it with `head`, `tail` or `cat`.
   Use `gh pr create >result && cat result` so a failed command cannot
-  display an old result. A URL from a fallback command is ambiguous.
+  display an old result. Keep PR lookups in a separate command. If the
+  lookup and the create share output, Termada cannot tell which one
+  printed a link.
   For a batch, use separate `gh pr create -R owner/repo` commands or a
   `for` loop over a literal list ending each iteration with that command.
   Termada needs a successful exit and one distinct URL per creation (up
-  to 32). Keep PR lookups separate so their output cannot be mistaken
-  for new links.
+  to 32).
   When multiple agents work in the same folder, the branch alone does
   not identify which session created a PR. Termada checks the author and
   creation time on GitHub. A successful project script can also report
