@@ -14,12 +14,28 @@ pub(super) fn parse(command: &str) -> Option<Tree> {
     (!tree.root_node().has_error()).then_some(tree)
 }
 
-pub(super) fn cd_argument<'a>(node: Node<'a>, command: &str) -> Option<Node<'a>> {
+pub(super) fn cd(node: Node<'_>, command: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     let name = node.child_by_field_name("name")?;
-    if &command[name.byte_range()] != "cd" || node.named_child_count() != 2 {
+    if node.kind() != "command"
+        || &command[name.byte_range()] != "cd"
+        || node.named_child_count() != 2
+    {
         return None;
     }
-    node.child_by_field_name("argument")
+    let word = node.child_by_field_name("argument")?;
+    if !matches!(word.kind(), "word" | "raw_string" | "string") {
+        return None;
+    }
+    let path = literal(&command[word.byte_range()]);
+    if path.is_empty() || path.contains(['$', '`', '\\']) || path.starts_with(['-', '~']) {
+        return None;
+    }
+    let dir = Path::new(path);
+    Some(if dir.is_absolute() {
+        dir.to_owned()
+    } else {
+        cwd?.join(dir)
+    })
 }
 
 /// Only a leading directory change can establish the command's starting
@@ -40,20 +56,7 @@ pub(super) fn worktree(cwd: Option<&Path>, command: &str) -> Option<PathBuf> {
                 _ => break,
             };
         }
-        let word = cd_argument(first, command)?;
-        if !matches!(word.kind(), "word" | "raw_string" | "string") {
-            return None;
-        }
-        let path = literal(&command[word.byte_range()]);
-        if path.is_empty() || path.contains(['$', '`', '\\']) || path.starts_with(['-', '~']) {
-            return None;
-        }
-        let dir = Path::new(path);
-        if dir.is_absolute() {
-            dir.to_owned()
-        } else {
-            cwd?.join(dir)
-        }
+        cd(first, command, cwd)?
     } else {
         cwd?.to_owned()
     };

@@ -195,15 +195,29 @@ pub enum ReportBody {
     PrCandidate(PrCandidate),
 }
 
-/// Literal arguments from a shell hook. Never store the command or its output.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PrCandidate {
-    /// Working directory of the command, when the hook knows it.
-    pub cwd: Option<PathBuf>,
-    /// Explicit repository, otherwise resolve the Git remote.
-    pub repo: Option<String>,
-    /// Branch passed to `--head`.
-    pub head: String,
+/// Evidence from a completed command. Keep command text and output local.
+/// The branch form retains the original report's wire representation.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PrCandidate {
+    /// The canonical URL printed by the create command.
+    Url {
+        url: String,
+        /// Also check a literal head when the command supplied one.
+        head: Option<String>,
+        /// A project script's literal title must match GitHub.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    /// Literal arguments when a filter consumed the URL.
+    Branch {
+        /// Working directory of the command, when the hook knows it.
+        cwd: Option<PathBuf>,
+        /// Explicit repository, otherwise resolve the Git remote.
+        repo: Option<String>,
+        /// Branch passed to `--head`.
+        head: String,
+    },
 }
 
 /// How an agent moved past a request.

@@ -189,20 +189,40 @@ card has three sections:
 - **Pull requests**, for a repository with a remote or any verified PRs
   tracked on the session: shows the current branch's PR plus every verified PR
   the session created or touched (via `gh pr create` in that pane, commits
-  produced by its turns, verified turn summaries, active branch discovery, or
+  produced by its turns, active branch discovery, or
   `report_pr`), with live checks, review decision, and comments.
   Open and draft PRs appear first, newest activity first. The branch icon
   marks the current branch's PR. Expand **past pull requests** to see merged
   and closed PRs in the same order. When none are open, the two most recent
   stay visible. Older records without GitHub activity times use the last
-  recorded local update. When an agent reports a completed `gh pr create --head BRANCH`,
-  Termada can also find the PR if the command bypassed the CLI wrapper or
-  filtered its output. It checks the repository, branch, signed-in author and
-  creation time, even before the turn ends. This requires
-  [CLI tracking](config.md), a literal branch name and a creation time
-  within five seconds of the report. For conditional commands, only a
-  direct `cd /path && gh pr create` is recognized. If Termada cannot verify
-  the match, you can still use `report_pr`.
+  recorded local update.
+  With [CLI tracking](config.md) on, Termada also checks the
+  URL printed by `gh pr create` when an agent bypasses the wrapper, even
+  after several successful checks or inside a subshell. The command can
+  also save its output and immediately show it with `head`, `tail` or `cat`.
+  Use `gh pr create >result && cat result` so a failed command cannot
+  display an old result. Keep PR lookups in a separate command. If the
+  lookup and the create share output, Termada cannot tell which one
+  printed a link.
+  For a batch, use separate `gh pr create -R owner/repo` commands or a
+  `for` loop over a literal list ending each iteration with that command.
+  Termada needs a successful exit and one distinct URL per creation (up
+  to 32).
+  When multiple agents work in the same folder, the branch alone does
+  not identify which session created a PR. Termada checks the author and
+  creation time on GitHub. A successful project script can also report
+  creation by printing a line like `Opened release PR: URL` or
+  `Created pull request: URL`. The script must take a literal `--title`
+  and either `--body` or `--body-file`. For both scripts and direct commands
+  with a literal title, the title must match on GitHub and the PR must have
+  been created within 30 seconds of completion. If GitHub times out or is
+  temporarily unavailable, Termada retries verification up to four times
+  while the daemon is running. It never repeats the create command.
+  Mentioning a PR in a reply does not attach it to the session.
+  If the agent records completed commands with turn IDs, Termada can recover a missed hook while the turn is running.
+  If a filter hides the URL, Termada can still check a literal `--head`
+  against the repository and a five-second creation window. If neither
+  result can be verified, you can use `report_pr`.
 
   Selecting a PR opens **PR Preview** inline inside the review panel
   with three sub-tabs:

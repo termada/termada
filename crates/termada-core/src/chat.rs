@@ -229,6 +229,9 @@ fn read_from(path: &Path, offset: u64, reader: &mut Reader) -> std::io::Result<u
         *reader = Reader::new(reader.kind());
         at = 0;
     }
+    if at == len {
+        return Ok(at);
+    }
     file.seek(SeekFrom::Start(at))?;
     let mut buf = vec![0; CHUNK];
     loop {

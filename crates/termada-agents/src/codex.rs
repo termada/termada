@@ -141,7 +141,7 @@ pub fn reports(payload: &str, env: &CodexEnv) -> Result<Vec<ReportBody>, HookErr
                 },
                 agent(AgentState::Working, None),
             ])
-            .chain(pr_candidate(&hook))
+            .chain(pr_candidates(&hook))
             .collect(),
         "Stop" => {
             let summary = hook
@@ -185,13 +185,16 @@ pub fn reports(payload: &str, env: &CodexEnv) -> Result<Vec<ReportBody>, HookErr
     Ok(reports)
 }
 
-/// A completed shell call has a text response but no exit code. Never
-/// infer a successful check or inspect the output.
-fn pr_candidate(hook: &CodexHook) -> Option<ReportBody> {
-    hook.tool_response.as_ref()?.as_str()?;
-    crate::hooks::pr::candidate(
+/// This hook supplies text without an exit code. GitHub verifies the result.
+fn pr_candidates(hook: &CodexHook) -> Vec<ReportBody> {
+    let Some(output) = hook.tool_response.as_ref().and_then(|v| v.as_str()) else {
+        return Vec::new();
+    };
+    crate::hooks::pr::candidates(
         hook.tool_name.as_deref(),
         hook.tool_input.as_ref(),
+        output,
+        None,
         hook.cwd.as_deref(),
     )
 }
