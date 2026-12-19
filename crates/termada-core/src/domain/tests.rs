@@ -2227,6 +2227,7 @@ fn restart_returns_sent_comments() {
 
 fn start_checkpoint(commit: &str, skipped: &[&str]) -> Checkpoint {
     Checkpoint {
+        opened_from: None,
         top: PathBuf::from("/srv/demo"),
         commit: commit.into(),
         head: Some("h1".into()),
