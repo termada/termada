@@ -164,11 +164,10 @@ pub enum ReportBody {
         /// The files, absolute.
         paths: Vec<PathBuf>,
     },
-    /// The agent's edit tools are about to write files, so review can
-    /// capture a worktree the turn has not worked in yet before it changes.
+    /// Capture any new worktree before an edit tool or shell command runs.
     /// Answered once the capture is taken.
     FilesEditing {
-        /// The files, absolute.
+        /// Absolute file paths or shell working directories.
         paths: Vec<PathBuf>,
     },
     /// `pane.report_command`: the agent ran a shell command and it

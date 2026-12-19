@@ -89,6 +89,8 @@ fn install_preserves_user_hooks_and_comments() {
     let pre = hooks_for(&value, "PreToolUse");
     assert_eq!(pre[0], "dcg");
     assert!(pre[1].contains("termada-agent-state.sh"), "{pre:?}");
+    assert_eq!(value["hooks"]["PreToolUse"][2]["matcher"], "^Bash$");
+    assert!(pre[2].contains("termada-agent-state.sh"), "{pre:?}");
     let stop = hooks_for(&value, "Stop");
     assert_eq!(stop[0], "notify-send done");
     assert!(stop[1].contains("termada-agent-state.sh"), "{stop:?}");
@@ -106,7 +108,7 @@ fn install_preserves_user_hooks_and_comments() {
         assert_eq!(hooks_for(&value, event).len(), 1, "{event}: {text}");
     }
     assert!(record.script.exists());
-    assert_eq!(record.hooks.len(), 11);
+    assert_eq!(record.hooks.len(), 12);
     assert!(matches!(
         status("claude", &settings, Path::new(BIN)).unwrap(),
         IntegrationStatus::Installed
