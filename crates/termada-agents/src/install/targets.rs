@@ -189,6 +189,10 @@ pub(super) const TARGETS: [Target; 19] = [
                 matcher: Some(Matcher::Edits),
                 ..hook("PreToolUse", None, TIMEOUT_SECS)
             },
+            Hook {
+                matcher: Some(Matcher::Text("^Bash$")),
+                ..hook("PreToolUse", Some(HookAction::Editing), TIMEOUT_SECS)
+            },
             hook("PermissionRequest", None, PERMISSION_WAIT_SECS),
             hook("PostToolUse", None, TIMEOUT_SECS),
             hook("PostToolUseFailure", None, TIMEOUT_SECS),

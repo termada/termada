@@ -22,8 +22,10 @@ clicking that name, opens the scope menu:
 
 A turn covers every worktree its agent changed files in, not only the
 agent's own folder: an agent that starts in the main checkout and edits a
-linked worktree has that turn shown in the linked worktree. Each scope
-shows one worktree. By default the panel follows the agent: it shows the
+linked worktree has that turn shown in the linked worktree. If you open
+a checkout through a symbolic link, review and restore follow the checkout
+Git found when the turn started. Each scope shows one worktree.
+By default the panel follows the agent: it shows the
 worktree where the agent's newest turn changed most. When there is more
 than one worktree to show, the header names the one shown,
 `⌂ feature-x ▾`, and `w`, or clicking that name, opens the worktree menu:
@@ -187,22 +189,53 @@ card has three sections:
 - **Pull requests**, for a repository with a remote or any verified PRs
   tracked on the session: shows the current branch's PR plus every verified PR
   the session created or touched (via `gh pr create` in that pane, commits
-  produced by its turns, verified turn summaries, active branch discovery, or
-  `report_pr` — Open/Draft first, then the 5 newest Merged/Closed PRs with a
-  summary count for older ones), with live checks, review decision, and
-  comments. When an agent reports a completed `gh pr create --head BRANCH`,
-  Termada can also find the PR if the command bypassed the CLI wrapper or
-  filtered its output. It checks the repository, branch, signed-in author and
-  creation time, even before the turn ends. This requires
-  [CLI tracking](config.md), a literal branch name and a creation time
-  within five seconds of the report. For conditional commands, only a
-  direct `cd /path && gh pr create` is recognized. If Termada cannot verify
-  the match, you can still use `report_pr`.
+  produced by its turns, active branch discovery, or
+  `report_pr`), with live checks, review decision, and comments.
+  Open and draft PRs appear first, newest activity first. The branch icon
+  marks the current branch's PR. Expand **past pull requests** to see merged
+  and closed PRs in the same order. When none are open, the two most recent
+  stay visible. Older records without GitHub activity times use the last
+  recorded local update.
+  With [CLI tracking](config.md) on, Termada also checks the
+  URL printed by `gh pr create` when an agent bypasses the wrapper, even
+  after several successful checks or inside a subshell. The command can
+  also save its output and immediately show it with `head`, `tail` or `cat`.
+  Use `gh pr create >result && cat result` so a failed command cannot
+  display an old result. Keep PR lookups in a separate command. If the
+  lookup and the create share output, Termada cannot tell which one
+  printed a link.
+  For a batch, use separate `gh pr create -R owner/repo` commands or a
+  `for` loop over a literal list ending each iteration with that command.
+  Termada needs a successful exit and one distinct URL per creation (up
+  to 32).
+  When multiple agents work in the same folder, the branch alone does
+  not identify which session created a PR. Termada checks the author and
+  creation time on GitHub. A successful project script can also report
+  creation by printing a line like `Opened release PR: URL` or
+  `Created pull request: URL`. The script must take a literal `--title`
+  and either `--body` or `--body-file`. For both scripts and direct commands
+  with a literal title, the title must match on GitHub and the PR must have
+  been created within 30 seconds of completion. If GitHub times out or is
+  temporarily unavailable, Termada retries verification up to four times
+  while the daemon is running. It never repeats the create command.
+  Mentioning a PR in a reply does not attach it to the session.
+  If the agent records completed commands with turn IDs, Termada can recover a missed hook while the turn is running.
+  If a filter hides the URL, Termada can still check a literal `--head`
+  against the repository and a five-second creation window. If neither
+  result can be verified, you can use `report_pr`.
+
+  Click **Remove** on a tracked PR in the chat card or select its row
+  and press Delete. The card stays open. This only removes the link from
+  this chat. The PR stays unchanged on GitHub and other chats keep their links.
+  Automatic discovery remembers the removal after a restart. Use
+  `report_pr` to add the link back. The current branch’s PR remains visible.
 
   Selecting a PR opens **PR Preview** inline inside the review panel
   with three sub-tabs:
   - **Summary**: rendered Markdown description, reviewers, labels, clickable
     links and `<details>` disclosures (`e` or click), and live CI check chips.
+    Cancelled jobs stay in GitHub Actions history. Termada leaves them out
+    of check totals and feedback for the agent.
   - **Timeline**: failing checks and actionable open review comments (hiding
     resolved/outdated threads and automated bot summaries behind `a`), with
     diff hunks, `<details>` toggles (`e`), checkboxes (`space`), browser open
@@ -282,8 +315,18 @@ session changed files in during its last five turns. Claude Code, Codex,
 Copilot, Devin, Droid, Gemini CLI, Grok, Kimi Code, Letta, MastraCode,
 Qoder, and Qwen also report each file just before they write it, so the
 first edit in any other worktree is snapshotted before it lands; the edit
-waits at most 3 seconds for that. A file changed by a shell command in a
-worktree the turn has not snapshotted is not seen.
+waits at most 3 seconds for that.
+
+For Claude Code and Codex, Termada can also snapshot an existing linked
+worktree before a shell command runs there. It uses the working directory
+or a literal path in a leading `cd`, such as `cd ../billing && make`.
+If you connected Claude Code before this hook was added, run
+`termada connect claude` and start a new session to pick it up.
+
+A shell edit appears under
+**also changed** because the hook names the folder without identifying
+each file the command wrote. A script that changes folders internally or
+writes elsewhere can still change files outside the turn's snapshots.
 
 Every agent has turns. A connected agent that reports turns (see
 [Agents](agents.md#connecting-agents)) reports them with the prompt and the

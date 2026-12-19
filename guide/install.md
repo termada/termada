@@ -82,15 +82,16 @@ cargo build --release -p termada
 install -m 0755 target/release/termada ~/.local/bin/termada
 ```
 
-To move to a new build, install it the same way. Nothing restarts yet:
-within half a minute every window showing that machine says
-"UPDATE Termada a1b2c3d is available · Update now" at the bottom. Click
-it, tap the green `update` button at the top of a phone window, or choose "Update Termada" in the command palette,
-and each machine shown with a new build switches to it ("UPDATING"), then
-the window says "UPDATED Updated to Termada a1b2c3d" for a few seconds; on
-another machine, install the same build there too. `termada upgrade` does
-the same for this machine from a terminal. `termada --version` names the
-build.
+To move to a new build, install it the same way. Nothing restarts yet.
+Within half a minute a green ↑ appears beside the bell. Open the bell
+and choose **Update now**, tap **update** at the top of a phone window,
+or choose **Update Termada** in the command palette. Each machine shown
+with a new build switches to it. The bell shows progress and a check
+mark when the update finishes. A yellow ↑ means a build still needs to
+be installed. Open the bell to see which machine needs it.
+
+From a terminal, `termada upgrade` updates this machine.
+`termada --version` names the build.
 
 Updating stops the running daemon and starts one from the new binary, and
 every pane keeps running: each pane's terminal is held by its own keeper

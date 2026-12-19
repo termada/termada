@@ -58,10 +58,6 @@ pub(super) fn chrome(
     if left && view.undo.is_some() && bars::status_shown(view) && r.status.contains(at) {
         return Some(super::super::undo::undo(view));
     }
-    // So is the update notice; a click there updates.
-    if left && bars::shows_update(view) && r.status.contains(at) {
-        return Some(vec![super::super::Effect::Update]);
-    }
     if (left || right) && view.overlay == Some(Overlay::Navigator) {
         // A click outside the navigator gives the keys back.
         close_navigator(view);

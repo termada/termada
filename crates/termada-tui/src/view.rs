@@ -159,8 +159,7 @@ pub struct ClientView {
     pub overlay: Option<Overlay>,
     /// What the bar says while a machine is in trouble.
     pub banner: Option<Trouble>,
-    /// What the status line says about Termada's builds: one ready to
-    /// switch to, one updating, or machines running different builds.
+    /// The build notice in the bell and the phone's header.
     pub update: Option<UpdateNotice>,
     /// Machines being reached, in plain words for the status line when it
     /// has nothing else to say: `Connecting to worker…`. Not trouble.

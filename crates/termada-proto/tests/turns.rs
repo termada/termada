@@ -30,6 +30,7 @@ fn started(session: SessionId, number: u32, at: i64) -> Turn {
 
 fn checkpoint(commit: &str) -> Checkpoint {
     Checkpoint {
+        opened_from: None,
         top: PathBuf::from("/srv/app"),
         commit: commit.into(),
         head: Some("h".into()),

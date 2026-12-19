@@ -134,27 +134,39 @@ pub(super) fn pull_request(
     let branch_url = f.pr().map(|pr| {
         termada_proto::TrackedPr::from_url(&pr.url, 0).map_or_else(|| pr.url.clone(), |t| t.url)
     });
-    let mut open_extra: Vec<&termada_proto::TrackedPr> = Vec::new();
-    let mut settled_extra: Vec<&termada_proto::TrackedPr> = Vec::new();
+    // The branch has its own preview and actions, but shares the list's order.
+    struct Entry<'a> {
+        open: bool,
+        activity: i64,
+        number: u64,
+        tracked: Option<&'a termada_proto::TrackedPr>,
+    }
+    let mut entries = Vec::new();
+    let mut branch_activity = None;
     for pr in tracked {
-        if pr.state.is_none() || branch_url.as_deref() == Some(pr.url.as_str()) {
-            continue;
-        }
-        if pr.state.as_deref() == Some("OPEN") {
-            open_extra.push(pr);
-        } else {
-            settled_extra.push(pr);
+        let activity = pr.activity_ms.unwrap_or(pr.updated_ms);
+        if branch_url.as_deref() == Some(pr.url.as_str()) {
+            branch_activity = Some(activity);
+        } else if let Some(state) = &pr.state {
+            entries.push(Entry {
+                open: state == "OPEN",
+                activity,
+                number: pr.number,
+                tracked: Some(pr),
+            });
         }
     }
-    let newest_first = |a: &&termada_proto::TrackedPr, b: &&termada_proto::TrackedPr| {
-        b.updated_ms
-            .cmp(&a.updated_ms)
-            .then_with(|| b.number.cmp(&a.number))
-    };
-    open_extra.sort_by(newest_first);
-    settled_extra.sort_by(newest_first);
-    let has_open = f.pr().is_some_and(|pr| pr.state == "OPEN") || !open_extra.is_empty();
-    let total_prs = usize::from(f.pr().is_some()) + open_extra.len() + settled_extra.len();
+    if let Some(pr) = f.pr() {
+        entries.push(Entry {
+            open: pr.state == "OPEN",
+            activity: pr.updated_ms.or(branch_activity).unwrap_or_default(),
+            number: pr.number,
+            tracked: None,
+        });
+    }
+    entries.sort_by_key(|pr| std::cmp::Reverse((pr.open, pr.activity, pr.number)));
+    let open = entries.partition_point(|pr| pr.open);
+    let total_prs = entries.len();
     let heading = if total_prs > 1 {
         "Pull requests"
     } else {
@@ -164,33 +176,23 @@ pub(super) fn pull_request(
         Some(action) => Row::heading(heading, Some(("+", Tone::Dim)), Some(Act::Git(action))),
         None => Row::heading(heading, None, None),
     }];
-    if f.pr().is_some() || !open_extra.is_empty() || !settled_extra.is_empty() {
-        if f.pr().is_some() {
-            rows.extend(pr_rows(view, f));
-        }
-        for pr in open_extra {
-            rows.extend(tracked_pr_rows(view, pr, f.tracked_pr(&pr.url)));
-        }
-        // Never replace a single settled PR with a one-line toggle.
-        let default_shown = if settled_extra.len() <= 1 {
-            settled_extra.len()
-        } else if has_open {
-            0
+    if !entries.is_empty() {
+        let shown = if open > 0 {
+            open
         } else {
-            RECENT_SETTLED_PRS.min(settled_extra.len())
+            RECENT_SETTLED_PRS.min(total_prs)
         };
-        let collapsible = settled_extra.len() > default_shown;
-        let visible = if settled_prs || !collapsible {
-            settled_extra.as_slice()
-        } else {
-            &settled_extra[..default_shown]
-        };
-        for pr in visible {
-            rows.extend(tracked_pr_rows(view, pr, None));
+        let visible = if settled_prs { total_prs } else { shown };
+        for entry in &entries[..visible] {
+            if let Some(pr) = entry.tracked {
+                rows.extend(tracked_pr_rows(view, pr, f.tracked_pr(&pr.url)));
+            } else {
+                rows.extend(pr_rows(view, f));
+            }
         }
-        if collapsible {
-            let hidden = settled_extra.len() - default_shown;
-            let kind = if has_open { "past" } else { "older" };
+        if shown < total_prs {
+            let hidden = total_prs - shown;
+            let kind = if open > 0 { "past" } else { "older" };
             let label = if settled_prs {
                 format!("▾  Hide {kind} pull requests")
             } else {
@@ -232,6 +234,10 @@ fn settled_pr_row(
     right_act: Act,
     detail: PrDetail,
 ) -> Row {
+    let icon = match &detail {
+        PrDetail::Branch => Icon::Branch,
+        PrDetail::Tracked(_) => Icon::PullRequest,
+    };
     let right = if merged {
         ("Merged ↗", Tone::Merged)
     } else {
@@ -239,7 +245,7 @@ fn settled_pr_row(
     };
     Row::acting(
         vec![
-            (format!("{}  ", Icon::PullRequest.get(view)), Tone::Dim),
+            (format!("{}  ", icon.get(view)), Tone::Dim),
             (format!("#{number} "), Tone::Bold),
             (title, Tone::Text),
         ],
@@ -424,7 +430,7 @@ fn pr_rows(view: &ClientView, f: &ChatFacts) -> Vec<Row> {
     let mut rows = vec![
         Row::acting(
             vec![
-                (format!("{}  ", Icon::PullRequest.get(view)), Tone::Dim),
+                (format!("{}  ", Icon::Branch.get(view)), Tone::Dim),
                 (format!("#{} ", pr.number), Tone::Bold),
                 (pr.title.clone(), Tone::Text),
             ],

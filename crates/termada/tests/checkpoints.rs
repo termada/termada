@@ -151,3 +151,75 @@ fn checkpoints_over_the_size_cap_are_pruned_oldest_first() {
         "the turn record stays"
     );
 }
+
+#[test]
+fn a_shell_edit_in_a_linked_worktree_restores_the_preexisting_changes() {
+    let mut a = Agent::start("");
+    let parent = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        // The pane can name the checkout through a link while Git reports its real path.
+        let alias = parent.path().join("app");
+        std::os::unix::fs::symlink(&a.repo, &alias).unwrap();
+        a.pane = common::open(&mut a.c, &alias, common::STAND_IN);
+        a.session = a.c.snapshot().1.session_in(a.pane).unwrap().id;
+    }
+    let linked = parent.path().join("billing work");
+    common::git(
+        &a.repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            linked.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let file = linked.join("a.txt");
+    std::fs::write(&file, "local\n").unwrap();
+    let command = format!("cd '{}' && printf 'edit\\n' >> a.txt", linked.display());
+    let call = json!({"tool_name":"Bash", "tool_input":{"command":command}});
+    a.hook("UserPromptSubmit", json!({"prompt":"edit billing"}));
+    a.hook("PreToolUse", call.clone());
+    assert!(
+        std::process::Command::new("sh")
+            .current_dir(&a.repo)
+            .args(["-c", &command])
+            .status()
+            .unwrap()
+            .success()
+    );
+    a.hook("PostToolUse", call);
+    a.hook("Stop", json!({"last_assistant_message":"done"}));
+    let session = a.session;
+    let model = a.c.wait_model(Duration::from_secs(5), |m| {
+        m.turns_of(session)
+            .first()
+            .is_some_and(|t| t.ended_ms.is_some() && t.changed().is_some())
+    });
+    let t = model.turns_of(session)[0];
+    assert_eq!(t.changed(), Some(1));
+    assert!(t.authored.is_empty());
+    let turn = t.id;
+    let restore = plan(&mut a, turn);
+    assert_eq!(restore.files, paths(&["a.txt"]));
+    assert_eq!(
+        a.c.command(Command::TurnRestore {
+            turn,
+            files: restore.files,
+            place: None
+        }),
+        Ok(ReplyBody::Done)
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "local\n");
+    assert_eq!(a.read("a.txt").as_deref(), Some("one\n"));
+    a.c.wait_model(Duration::from_secs(5), |m| {
+        m.turns[&turn].restored.is_some()
+    });
+    assert_eq!(
+        a.c.command(Command::TurnRestoreUndo { turn }),
+        Ok(ReplyBody::Done)
+    );
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "local\nedit\n");
+}

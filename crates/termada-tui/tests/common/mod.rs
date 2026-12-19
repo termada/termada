@@ -328,6 +328,7 @@ pub fn add_turn(view: &mut ClientView) -> TurnId {
     let session = view.focused_session().unwrap().id;
     let id = TurnId::new();
     let checkpoint = |commit: &str, at: i64| Checkpoint {
+        opened_from: None,
         top: PathBuf::from("/srv/api"),
         commit: commit.into(),
         head: None,

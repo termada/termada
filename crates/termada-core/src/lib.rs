@@ -243,7 +243,13 @@ pub async fn run_daemon(
     tokio::spawn(clipboard::run(hub.clipboard.clone()));
     git_watch::spawn(store.clone(), hub.core.clone());
     let (recovery_tx, recovery_rx) = tokio::sync::oneshot::channel();
-    pull_request::spawn_refresher(store.clone(), hub.core.clone(), pr_verify_rx, recovery_rx);
+    pull_request::spawn_refresher(
+        store.clone(),
+        hub.core.clone(),
+        hub.chats.clone(),
+        pr_verify_rx,
+        recovery_rx,
+    );
     tokio::spawn(reports::serve(reports, facts.clone()));
     catalog.spawn();
     releases.spawn();
