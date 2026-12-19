@@ -156,6 +156,14 @@ fn checkpoints_over_the_size_cap_are_pruned_oldest_first() {
 fn a_shell_edit_in_a_linked_worktree_restores_the_preexisting_changes() {
     let mut a = Agent::start("");
     let parent = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        // The pane can name the checkout through a link while Git reports its real path.
+        let alias = parent.path().join("app");
+        std::os::unix::fs::symlink(&a.repo, &alias).unwrap();
+        a.pane = common::open(&mut a.c, &alias, common::STAND_IN);
+        a.session = a.c.snapshot().1.session_in(a.pane).unwrap().id;
+    }
     let linked = parent.path().join("billing work");
     common::git(
         &a.repo,

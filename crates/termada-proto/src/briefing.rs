@@ -482,6 +482,7 @@ mod tests {
     fn turn(m: &mut Model, session: SessionId, number: u32, ended_ms: i64, outcome: TurnOutcome) {
         let top = PathBuf::from("/work/api");
         let point = |at| Checkpoint {
+            opened_from: None,
             top: top.clone(),
             commit: "c".into(),
             head: None,
