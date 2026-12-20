@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use termada_proto::{
-    AgentState, Event, EventEnvelope, Model, Pane, PaneId, PaneStatus, Session, SessionId, TurnEdge,
+    AgentState, Event, EventEnvelope, Model, Pane, PaneId, PaneStatus, SessionId, TurnEdge,
 };
 
 use super::PrInspection;
@@ -17,6 +17,8 @@ const TURN_GRACE_MS: i64 = 10 * 60 * 1000;
 
 /// How far back daemon startup catches up turns on live panes (48 hours).
 const STARTUP_LOOKBACK_MS: i64 = 48 * 60 * 60 * 1000;
+
+pub(crate) type BranchDirs = HashMap<PaneId, Vec<PathBuf>>;
 
 /// Work queued for the background pull-request refresher.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,14 +32,13 @@ pub(crate) enum PrVerify {
     /// An explicit PR URL (from the `gh` shim or `report_pr`) waiting for
     /// GitHub verification before persistence.
     Url { pane: PaneId, url: String },
-    /// Discover any pull request for the checked-out branch in `dirs` for
-    /// `pane` (skipping default branches and repositories without a remote).
-    Branch { pane: PaneId, dirs: Vec<PathBuf> },
+    /// Resolve ownership for the whole batch together, off the core.
+    Branches(BranchDirs),
     /// Discover pull requests containing commits landed between `start_sha`
     /// and `sha` during a turn in `dir` for `pane`, via
     /// `GET /repos/{owner}/{repo}/commits/{sha}/pulls`. Non-tip commits in the
     /// range are verified against the signed-in GitHub author and the turn's
-    /// time window.
+    /// time window. An empty `start_sha` limits the lookup to the tip.
     Commit {
         pane: PaneId,
         dir: PathBuf,
@@ -48,66 +49,22 @@ pub(crate) enum PrVerify {
     },
 }
 
-/// Panes and folders that should be checked for branch PRs on the background
-/// tick: actively working panes (or open turns) and any pane that is the sole
-/// running pane in its folder. Idle neighbours sharing a workspace folder are
-/// skipped so a branch PR never attaches to unrelated sessions.
-pub(crate) fn active_branch_candidates(model: &Model) -> Vec<(PaneId, Vec<PathBuf>)> {
-    let open_places = open_turn_places(model);
-    let owners = branch_owners(model, &open_places);
-    let mut out = Vec::new();
-    for pane in model.panes.values() {
-        if !matches!(pane.status, PaneStatus::Running { .. }) {
-            continue;
-        }
-        let Some(session) = model.sessions.get(&pane.session) else {
-            continue;
-        };
-        let mut dirs = Vec::new();
-        if !pane.cwd.as_os_str().is_empty() {
-            dirs.push(pane.cwd.clone());
-        }
-        if let Some(places) = open_places.get(&session.id) {
-            for dir in places {
-                if !dir.as_os_str().is_empty() && !dirs.contains(dir) {
-                    dirs.push(dir.clone());
-                }
-            }
-        }
-        dirs.retain(|dir| owners.get(dir.as_path()) == Some(&Some(pane.id)));
-        if dirs.is_empty() {
-            continue;
-        }
-        if dirs.len() == 1
-            && dirs[0] == pane.cwd
-            && known_branch_needs_no_discovery(model, pane, session)
-        {
-            continue;
-        }
-        out.push((pane.id, dirs));
-    }
-    out
-}
-
 /// Discovery work triggered by durable events:
 /// - `TurnEnded`: checks the turn’s folders and moved HEAD commits.
 /// - `TurnCheckpointed (End)`: checks any place whose `HEAD` commit moved
 ///   during the turn via GitHub's `commits/{sha}/pulls` API.
-/// - `PaneGit` / `WorkspaceGit`: checks qualifying (active or sole-in-folder)
-///   panes when no open PR is already tracked for that branch.
+/// - `PaneGit` / `WorkspaceGit`: identifies folders whose branch changed.
 pub(crate) fn branch_discovery_for_events(
     model: &Model,
     written: &[EventEnvelope],
 ) -> Vec<PrVerify> {
-    let mut per_pane: HashMap<PaneId, Vec<PathBuf>> = HashMap::new();
+    let mut per_pane = BranchDirs::new();
     let mut extra: Vec<PrVerify> = Vec::new();
     let push_dir = |dirs: &mut Vec<PathBuf>, dir: PathBuf| {
         if !dir.as_os_str().is_empty() && !dirs.contains(&dir) {
             dirs.push(dir);
         }
     };
-    let open_places = open_turn_places(model);
-    let owners = branch_owners(model, &open_places);
     for env in written {
         match &env.event {
             Event::TurnEnded { turn, at_ms, .. } => {
@@ -123,8 +80,16 @@ pub(crate) fn branch_discovery_for_events(
                 let window_end_ms = turn.ended_ms.unwrap_or(*at_ms);
                 let dirs = per_pane.entry(pane.id).or_default();
                 for place in &turn.places {
-                    push_dir(dirs, place.top.clone());
-                    if let Some((start_sha, sha)) = moved_head(place) {
+                    // Review also checkpoints earlier checkouts. Only this
+                    // turn's own work can claim another checkout by branch.
+                    if place.top != pane.cwd
+                        && turn.work_in(place) > 0
+                        && !peers(model, turn, place, window_end_ms)
+                            .any(|(other, peer)| other.work_in(peer) > 0)
+                    {
+                        push_dir(dirs, place.top.clone());
+                    }
+                    if let Some((start_sha, sha)) = moved_head(model, turn, place) {
                         let work = PrVerify::Commit {
                             pane: pane.id,
                             dir: place.top.clone(),
@@ -139,11 +104,6 @@ pub(crate) fn branch_discovery_for_events(
                     }
                 }
                 push_dir(dirs, pane.cwd.clone());
-                dirs.retain(|dir| {
-                    owners
-                        .get(dir.as_path())
-                        .is_none_or(|owner| *owner == Some(pane.id))
-                });
             }
             Event::TurnCheckpointed {
                 turn,
@@ -160,7 +120,7 @@ pub(crate) fn branch_discovery_for_events(
                     continue;
                 };
                 if let Some(place) = turn.places.iter().find(|p| p.top == checkpoint.top)
-                    && let Some((start_sha, sha)) = moved_head(place)
+                    && let Some((start_sha, sha)) = moved_head(model, turn, place)
                 {
                     let work = PrVerify::Commit {
                         pane: pane.id,
@@ -177,7 +137,7 @@ pub(crate) fn branch_discovery_for_events(
             }
             Event::PaneGit {
                 pane: pane_id,
-                branch: Some(branch),
+                branch: Some(_),
             } => {
                 let Some(pane) = model.panes.get(pane_id) else {
                     continue;
@@ -185,14 +145,7 @@ pub(crate) fn branch_discovery_for_events(
                 if !matches!(pane.status, PaneStatus::Running { .. }) {
                     continue;
                 }
-                let Some(session) = model.sessions.get(&pane.session) else {
-                    continue;
-                };
-                if owners.get(pane.cwd.as_path()) == Some(&Some(pane.id))
-                    && !has_open_pr_for_branch(session, branch)
-                {
-                    push_dir(per_pane.entry(pane.id).or_default(), pane.cwd.clone());
-                }
+                push_dir(per_pane.entry(pane.id).or_default(), pane.cwd.clone());
             }
             Event::WorkspaceGit {
                 id: workspace,
@@ -205,26 +158,16 @@ pub(crate) fn branch_discovery_for_events(
                     {
                         continue;
                     }
-                    let Some(session) = model.sessions.get(&pane.session) else {
-                        continue;
-                    };
-                    if owners.get(pane.cwd.as_path()) == Some(&Some(pane.id))
-                        && !has_open_pr_for_branch(session, &git.branch)
-                    {
-                        push_dir(per_pane.entry(pane.id).or_default(), pane.cwd.clone());
-                    }
+                    push_dir(per_pane.entry(pane.id).or_default(), pane.cwd.clone());
                 }
             }
             _ => {}
         }
     }
-    let mut out: Vec<PrVerify> = per_pane
-        .into_iter()
-        .filter(|(_, dirs)| !dirs.is_empty())
-        .map(|(pane, dirs)| PrVerify::Branch { pane, dirs })
-        .collect();
-    out.extend(extra);
-    out
+    if !per_pane.is_empty() {
+        extra.push(PrVerify::Branches(per_pane));
+    }
+    extra
 }
 
 /// One-shot startup backfill for live running panes: inspects every turn from
@@ -250,7 +193,7 @@ pub(crate) fn startup_backfill(model: &Model, now_ms: i64) -> Vec<PrVerify> {
         for turn in turns {
             let window_end_ms = turn.ended_ms.unwrap_or(turn.started_ms);
             for place in &turn.places {
-                if let Some((start_sha, sha)) = moved_head(place)
+                if let Some((start_sha, sha)) = moved_head(model, turn, place)
                     && seen_commits.insert((place.top.clone(), start_sha.clone(), sha.clone()))
                 {
                     out.push(PrVerify::Commit {
@@ -292,52 +235,113 @@ pub(crate) fn turn_pr_matches(
     in_window(inspection.created_ms) || in_window(inspection.merged_ms)
 }
 
-/// Returns `(start.head, end.head)` when `place` has a non-empty folder and
-/// its `HEAD` commit moved during the turn (`start.head != end.head`).
-fn moved_head(place: &termada_proto::TurnPlace) -> Option<(String, String)> {
+/// Other sessions using this checkout during the turn.
+fn peers<'a>(
+    model: &'a Model,
+    turn: &'a termada_proto::Turn,
+    place: &'a termada_proto::TurnPlace,
+    ended: i64,
+) -> impl Iterator<Item = (&'a termada_proto::Turn, &'a termada_proto::TurnPlace)> {
+    model.turns.values().filter_map(move |other| {
+        if other.session == turn.session
+            || other.ended_ms.is_some_and(|ms| ms < turn.started_ms)
+            || other.started_ms > ended
+        {
+            return None;
+        }
+        Some((other, other.place(&place.top)?))
+    })
+}
+
+/// A moved HEAD identifies a turn only if another session in this checkout
+/// could not have made the same move. An idle neighbour poses no ambiguity.
+fn moved_head(
+    model: &Model,
+    turn: &termada_proto::Turn,
+    place: &termada_proto::TurnPlace,
+) -> Option<(String, String)> {
     if place.top.as_os_str().is_empty() {
         return None;
     }
-    let start = place.start.as_ref().and_then(|c| c.head.as_deref())?;
-    let end = place.end.as_ref().and_then(|c| c.head.as_deref())?;
-    (!end.is_empty() && start != end).then(|| (start.to_owned(), end.to_owned()))
+    let start = place.start.as_ref()?.head.as_deref()?;
+    let checkpoint = place.end.as_ref()?;
+    let end = checkpoint.head.as_deref()?;
+    if end.is_empty() || start == end {
+        return None;
+    }
+    let ended = turn.ended_ms.unwrap_or(checkpoint.captured_ms);
+    let mut from = start;
+    for (other, peer) in peers(model, turn, place, ended) {
+        let peer_start = peer.start.as_ref().and_then(|c| c.head.as_deref());
+        if peer_start == Some(end) {
+            continue;
+        }
+        // A peer still working at this turn's end may own the move,
+        // even if its final checkout differs when startup replays both.
+        let peer_end = peer.end.as_ref()?.head.as_deref()?;
+        if other.ended_ms? > ended || peer_end == end {
+            return None;
+        }
+        if peer_end != start && Some(peer_end) != peer_start {
+            // The tip is unique, but earlier commits are shared.
+            from = "";
+        }
+    }
+    Some((from.to_owned(), end.to_owned()))
 }
 
-/// Prefer an active session over an idle neighbour. Ties need evidence
-/// from a command or a commit, never a guess based on the shared branch.
-fn branch_owners<'a>(
-    model: &'a Model,
-    places: &'a HashMap<SessionId, Vec<PathBuf>>,
-) -> HashMap<&'a Path, Option<PaneId>> {
+/// A branch belongs to the one active pane in its checkout, or to the
+/// only pane there. A tie needs evidence from a command or a commit.
+/// Without a batch of changed folders, check all current folders.
+pub(super) fn branch_targets(
+    model: &Model,
+    changed: Option<&BranchDirs>,
+    checkout: impl Fn(&Path) -> Option<PathBuf>,
+) -> HashSet<(PaneId, PathBuf)> {
+    let places = open_turn_places(model);
+    let mut roots = HashMap::new();
+    let mut root = |dir: &PathBuf| {
+        roots
+            .entry(dir.clone())
+            .or_insert_with(|| checkout(dir))
+            .clone()
+    };
     let mut running = HashMap::new();
     let mut working = HashMap::new();
+    let mut targets = HashSet::new();
     for pane in model.panes.values() {
         if !matches!(pane.status, PaneStatus::Running { .. }) {
             continue;
         }
-        let cwd = pane.cwd.as_path();
-        running
-            .entry(cwd)
-            .and_modify(|owner| *owner = None)
-            .or_insert(Some(pane.id));
+        let Some(session) = model.session_in(pane.id) else {
+            continue;
+        };
         let open = places.get(&pane.session);
-        if open.is_some()
-            || model
-                .sessions
-                .get(&pane.session)
-                .is_some_and(|s| s.activity == AgentState::Working)
-        {
-            for dir in std::iter::once(cwd).chain(open.into_iter().flatten().map(PathBuf::as_path))
-            {
-                let owner = working.entry(dir).or_insert(Some(pane.id));
-                if *owner != Some(pane.id) {
-                    *owner = None;
-                }
+        let owners = if open.is_some() || session.activity == AgentState::Working {
+            &mut working
+        } else {
+            &mut running
+        };
+        for dir in std::iter::once(&pane.cwd).chain(open.into_iter().flatten()) {
+            let Some(top) = root(dir) else { continue };
+            let owner = owners.entry(top.clone()).or_insert(Some(pane.id));
+            if *owner != Some(pane.id) {
+                *owner = None;
+            }
+            if changed.is_none() && (dir != &pane.cwd || !known_default_branch(model, pane)) {
+                targets.insert((pane.id, top));
+            }
+        }
+        if let Some(dirs) = changed.and_then(|batch| batch.get(&pane.id)) {
+            for top in dirs.iter().filter_map(&mut root) {
+                targets.insert((pane.id, top));
             }
         }
     }
     running.extend(working);
-    running
+    // A turn can finish in a linked checkout no pane currently occupies.
+    targets.retain(|(pane, top)| running.get(top).is_none_or(|owner| *owner == Some(*pane)));
+    targets
 }
 
 fn open_turn_places(model: &Model) -> HashMap<SessionId, Vec<PathBuf>> {
@@ -346,7 +350,10 @@ fn open_turn_places(model: &Model) -> HashMap<SessionId, Vec<PathBuf>> {
         if turn.ended_ms.is_none() {
             let entry = places.entry(turn.session).or_default();
             for place in &turn.places {
-                if !place.top.as_os_str().is_empty() && !entry.contains(&place.top) {
+                if !place.top.as_os_str().is_empty()
+                    && turn.work_in(place) > 0
+                    && !entry.contains(&place.top)
+                {
                     entry.push(place.top.clone());
                 }
             }
@@ -355,19 +362,9 @@ fn open_turn_places(model: &Model) -> HashMap<SessionId, Vec<PathBuf>> {
     places
 }
 
-fn has_open_pr_for_branch(session: &Session, branch: &str) -> bool {
-    session
-        .prs
-        .iter()
-        .any(|pr| pr.state.as_deref() == Some("OPEN") && pr.head.as_deref() == Some(branch))
-}
-
-/// True when `git_watch` already knows the pane is on its default branch, or
-/// the session already tracks an `OPEN` PR for that branch (which the URL
-/// refresh loop keeps up to date).
-fn known_branch_needs_no_discovery(model: &Model, pane: &Pane, session: &Session) -> bool {
-    if let Some(branch) = model.pane_git.get(&pane.id) {
-        return has_open_pr_for_branch(session, branch);
+fn known_default_branch(model: &Model, pane: &Pane) -> bool {
+    if model.pane_git.contains_key(&pane.id) {
+        return false;
     }
     let Some(ws_id) = model.workspace_of(pane.id) else {
         return false;
@@ -381,14 +378,14 @@ fn known_branch_needs_no_discovery(model: &Model, pane: &Pane, session: &Session
     let Some(git) = model.git.get(&ws_id) else {
         return false;
     };
-    matches!(git.branch.as_str(), "main" | "master") || has_open_pr_for_branch(session, &git.branch)
+    matches!(git.branch.as_str(), "main" | "master")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use termada_proto::{
-        Layout, Tab, TabId, Turn, TurnId, TurnOutcome, TurnPlace, Workspace, WorkspaceGit,
+        Layout, Session, Tab, TabId, Turn, TurnId, TurnOutcome, TurnPlace, Workspace, WorkspaceGit,
         WorkspaceId,
     };
 
@@ -489,12 +486,13 @@ mod tests {
             },
         };
         let work = branch_discovery_for_events(&model, &[ws_event]);
-        let panes: HashSet<_> = work
-            .iter()
-            .filter_map(|w| match w {
-                PrVerify::Branch { pane, .. } => Some(*pane),
-                PrVerify::Created { .. } | PrVerify::Url { .. } | PrVerify::Commit { .. } => None,
-            })
+        let [PrVerify::Branches(dirs)] = work.as_slice() else {
+            panic!("expected one batch")
+        };
+        let checkout = |dir: &Path| Some(dir.to_owned());
+        let panes: HashSet<_> = branch_targets(&model, Some(dirs), checkout)
+            .into_iter()
+            .map(|(pane, _)| pane)
             .collect();
         // Active pane and sole-in-folder pane are checked; idle neighbour in shared folder is not.
         assert!(panes.contains(&active_pane));
@@ -504,7 +502,7 @@ mod tests {
         // Two working sessions sharing a branch need stronger evidence.
         model.sessions.get_mut(&idle_session).unwrap().activity = AgentState::Working;
         assert_eq!(
-            active_branch_candidates(&model)
+            branch_targets(&model, None, checkout)
                 .iter()
                 .map(|(pane, _)| *pane)
                 .collect::<Vec<_>>(),
@@ -532,7 +530,7 @@ mod tests {
                     end: None,
                     files: None,
                 }],
-                authored: Vec::new(),
+                authored: vec![extra_repo.join("src/lib.rs")],
                 checks: Vec::new(),
                 restored: None,
                 source: Default::default(),
@@ -550,14 +548,38 @@ mod tests {
             },
         };
         assert!(startup_backfill(&model, 3).is_empty());
-        let work = branch_discovery_for_events(&model, &[turn_event]);
+        // The other chat only kept this checkout for review.
+        let mut peer = model.turns[&turn_id].clone();
+        peer.id = TurnId::new();
+        peer.session = active_session;
+        peer.authored.clear();
+        let peer_id = peer.id;
+        model.turns.insert(peer_id, peer);
+        let work = branch_discovery_for_events(&model, std::slice::from_ref(&turn_event));
+        let [PrVerify::Branches(dirs)] = work.as_slice() else {
+            panic!("expected one batch")
+        };
         assert_eq!(
-            work,
-            vec![PrVerify::Branch {
-                pane: idle_pane,
-                dirs: vec![extra_repo],
-            }]
+            branch_targets(&model, Some(dirs), checkout),
+            HashSet::from([(idle_pane, extra_repo.clone())])
         );
+
+        // When both chats worked here, the branch alone cannot choose.
+        model
+            .turns
+            .get_mut(&peer_id)
+            .unwrap()
+            .authored
+            .push(extra_repo.join("src/other.rs"));
+        let work = branch_discovery_for_events(&model, &[turn_event]);
+        for check in work {
+            if let PrVerify::Branches(dirs) = check {
+                assert!(
+                    !branch_targets(&model, Some(&dirs), checkout)
+                        .contains(&(idle_pane, extra_repo.clone()))
+                );
+            }
+        }
     }
 
     #[test]
@@ -619,7 +641,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_backfill_uses_commits_but_ignores_pr_mentions() {
+    fn only_unambiguous_commit_moves_identify_a_turns_pull_requests() {
         let mut model = Model::default();
         let ws = WorkspaceId::new();
         let tab = TabId::new();
@@ -737,7 +759,7 @@ mod tests {
         let work = startup_backfill(&model, now);
         assert!(work.contains(&PrVerify::Commit {
             pane: pane_a,
-            dir: worktree,
+            dir: worktree.clone(),
             start_sha: "1111111".into(),
             sha: "2222222".into(),
             window_start_ms: now - 2_000,
@@ -752,8 +774,44 @@ mod tests {
         assert!(work.iter().all(|w| match w {
             PrVerify::Created { pane, .. }
             | PrVerify::Url { pane, .. }
-            | PrVerify::Branch { pane, .. }
             | PrVerify::Commit { pane, .. } => *pane == pane_a,
+            PrVerify::Branches(_) => false,
         }));
+
+        let other_id = TurnId::new();
+        let mut other = model.turns[&turn_id].clone();
+        other.id = other_id;
+        other.session = session_b;
+        model.turns.insert(other_id, other);
+        assert!(startup_backfill(&model, now).is_empty());
+
+        // A later move by the remaining session identifies just the new tip.
+        let other = model.turns.get_mut(&other_id).unwrap();
+        other.ended_ms = Some(now - 500);
+        other.places[0].end = Some(cp(&worktree, "3333333"));
+        assert!(matches!(
+            startup_backfill(&model, now).as_slice(),
+            [PrVerify::Commit { pane, start_sha, sha, .. }]
+                if *pane == pane_b && start_sha.is_empty() && sha == "3333333"
+        ));
+
+        let other = model.turns.get_mut(&other_id).unwrap();
+        other.ended_ms = None;
+        other.places[0].end = None;
+        let event = EventEnvelope {
+            seq: 1,
+            at_ms: now,
+            command_id: None,
+            event: Event::TurnCheckpointed {
+                turn: turn_id,
+                edge: TurnEdge::End,
+                checkpoint: cp(&worktree, "2222222"),
+            },
+        };
+        assert!(branch_discovery_for_events(&model, &[event]).is_empty());
+
+        // The neighbour that started at this tip did not move to it.
+        model.turns.get_mut(&other_id).unwrap().places[0].start = Some(cp(&worktree, "2222222"));
+        assert_eq!(startup_backfill(&model, now), work);
     }
 }

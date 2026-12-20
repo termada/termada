@@ -157,6 +157,7 @@ pub(super) async fn answer(hub: &Hub, query: Query) -> Result<QueryReply, Comman
         }
         Query::PullRequest { pane } => {
             let model = read_model(hub).await?;
+            let snapshot = model.clone();
             let reply = blocking(move || {
                 let (dir, _) = crate::review::looked_at(&model, pane, None)?;
                 Ok(crate::pull_request::pull_request(
@@ -166,14 +167,12 @@ pub(super) async fn answer(hub: &Hub, query: Query) -> Result<QueryReply, Comman
                 ))
             })
             .await?;
-            report_loaded_pr(hub, pane, &reply);
+            refresh_tracked_pr(hub, &snapshot, pane, &reply);
             Ok(QueryReply::PullRequest(reply))
         }
         Query::PullRequestByUrl { pane, url } => {
             let model = read_model(hub).await?;
-            let tracked = model
-                .session_in(pane)
-                .is_some_and(|s| s.prs.iter().any(|known| known.url == url));
+            let snapshot = model.clone();
             let reply = blocking(move || {
                 let fallback_top = crate::review::looked_at(&model, pane, None)
                     .ok()
@@ -192,9 +191,7 @@ pub(super) async fn answer(hub: &Hub, query: Query) -> Result<QueryReply, Comman
                 Ok(reply)
             })
             .await?;
-            if tracked {
-                report_loaded_pr(hub, pane, &reply);
-            }
+            refresh_tracked_pr(hub, &snapshot, pane, &reply);
             Ok(QueryReply::PullRequest(reply))
         }
         Query::PullRequestDiff { pane, url } => {
@@ -290,12 +287,23 @@ pub(super) async fn answer(hub: &Hub, query: Query) -> Result<QueryReply, Comman
     }
 }
 
-/// Persists a freshly fetched PR onto `pane`'s session so tracked metadata
-/// stays up to date across cards and restarts.
-fn report_loaded_pr(hub: &Hub, pane: PaneId, reply: &termada_proto::PullRequestReply) {
+/// The card previews a branch even when several chats share it. Reading
+/// the card can refresh a link, but only discovery or a user can add one.
+fn refresh_tracked_pr(
+    hub: &Hub,
+    model: &termada_proto::Model,
+    pane: PaneId,
+    reply: &termada_proto::PullRequestReply,
+) {
     let Some(pr) = &reply.pr else {
         return;
     };
+    if !model
+        .session_in(pane)
+        .is_some_and(|s| s.prs.iter().any(|known| known.url == pr.url))
+    {
+        return;
+    }
     let tracked = termada_proto::TrackedPr::from_pull_request(pr, termada_proto::now_ms());
     let core = hub.core.clone();
     tokio::spawn(async move {

@@ -496,3 +496,155 @@ esac
         })
     });
 }
+
+#[test]
+fn branch_prs_follow_one_checkout_even_when_repositories_share_a_branch_name() {
+    use termada_proto::{Command, PaneStatus, TrackedPr};
+
+    let bin = tempfile::tempdir().unwrap();
+    let gh = bin.path().join("gh");
+    std::fs::write(&gh, r#"#!/bin/sh
+branch=$(git symbolic-ref --short HEAD) || exit 1
+case "$1 $2 $3" in
+  'api graphql '*) echo '{}'; exit 0 ;;
+  'pr view --json') number=13; source=acme/app ;;
+  'pr list --head')
+    echo '[{"number":13,"headRefName":"work","headRepository":{"nameWithOwner":"acme/app"}},{"number":12,"headRefName":"work","headRepository":{"nameWithOwner":"Fork/App"}}]'
+    exit 0 ;;
+  'pr view 12') number=12; source=Fork/App ;;
+  *) exit 1 ;;
+esac
+printf '{"number":%s,"title":"Review","url":"https://github.com/acme/app/pull/%s","state":"OPEN","isDraft":false,"baseRefName":"main","headRefName":"%s","headRepository":{"nameWithOwner":"%s"}}' "$number" "$number" "$branch" "$source"
+"#).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().join("app");
+    let alias = project.path().join("alias");
+    let linked = root.join("work");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::os::unix::fs::symlink(root.join("src"), &alias).unwrap();
+    git(&root, &["init", "-q", "-b", "shared"]);
+    git(&root, &["commit", "--allow-empty", "-qm", "start"]);
+    git(&root, &["worktree", "add", "-q", "work"]);
+
+    let d = Daemon::start_with_path(bin.path());
+    let mut c = Client::ready(&d.sock());
+    let first = open(&mut c, &root, common::STAND_IN);
+    let second = open(&mut c, &alias, common::STAND_IN);
+    let sole = open(&mut c, &linked, common::STAND_IN);
+    c.wait_model(std::time::Duration::from_secs(5), |m| {
+        [first, second, sole]
+            .iter()
+            .all(|id| matches!(m.panes[id].status, PaneStatus::Running { .. }))
+    });
+    let mut other = TrackedPr::from_url("https://github.com/shop/app/pull/88", 0).unwrap();
+    other.state = Some("OPEN".into());
+    other.head = Some("work".into());
+    c.command(Command::SessionReportPr {
+        pane: sole,
+        pr: other,
+    })
+    .unwrap();
+    git(
+        &root,
+        &["remote", "add", "origin", "git@github.com:acme/app.git"],
+    );
+    git(
+        &root,
+        &["remote", "add", "publish", "git@github.com:fork/app.git"],
+    );
+    git(&root, &["config", "branch.work.pushRemote", "publish"]);
+    // The card reads the branch even for a chat that merely shares the checkout.
+    let QueryReply::PullRequest(reply) = c.query(Query::PullRequest { pane: first }).unwrap()
+    else {
+        panic!("expected a branch preview")
+    };
+    assert_eq!(reply.pr.unwrap().number, 13);
+    c.command(Command::PaneGit {
+        found: vec![
+            (first, Some("shared".into())),
+            (second, Some("shared".into())),
+            (sole, Some("work".into())),
+        ],
+    })
+    .unwrap();
+    let model = c.wait_model(std::time::Duration::from_secs(5), |m| {
+        m.session_in(sole).unwrap().prs.len() >= 2
+    });
+    let prs = |pane| &model.session_in(pane).unwrap().prs;
+    let found = prs(sole).iter().find(|pr| pr.repo == "acme/app").unwrap();
+    assert_eq!(found.head.as_deref(), Some("work"));
+    assert_eq!(found.number, 12, "the branch pushes to the fork");
+    assert_eq!(
+        (prs(first).len(), prs(second).len(), prs(sole).len()),
+        (0, 0, 2),
+        "the ambiguous checkout must remain unlinked"
+    );
+}
+
+#[test]
+fn a_checkpoint_for_an_earlier_turn_does_not_claim_its_branch() {
+    use serde_json::json;
+    use std::time::Duration;
+
+    let mut agent = common::agent::Agent::start("");
+    let bin = tempfile::tempdir().unwrap();
+    let gh = bin.path().join("gh");
+    std::fs::write(&gh, r#"#!/bin/sh
+test "$1 $2" = 'pr view' || exit 1
+branch=$(git symbolic-ref --short HEAD) || exit 1
+case "$branch" in first) n=21 ;; next) n=22 ;; *) exit 1 ;; esac
+printf '{"number":%s,"title":"Review","url":"https://github.com/acme/extra/pull/%s","state":"OPEN","isDraft":false,"baseRefName":"main","headRefName":"%s","headRepository":{"nameWithOwner":"acme/extra"}}' "$n" "$n" "$branch"
+"#).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.path().display());
+    agent.d.restart_with_env(&[("PATH", &path)]);
+    agent.c = Client::ready(&agent.d.sock());
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().canonicalize().unwrap();
+    git(&repo, &["init", "-q", "-b", "first"]);
+    git(&repo, &["commit", "--allow-empty", "-qm", "start"]);
+    git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme/extra.git",
+        ],
+    );
+    let file = repo.join("one.txt");
+    let edit = json!({"tool_name":"Write","tool_input":{"file_path":file}});
+    agent.hook(
+        "UserPromptSubmit",
+        json!({"prompt":"edit the second checkout"}),
+    );
+    agent.hook("PreToolUse", edit.clone());
+    std::fs::write(&file, "one").unwrap();
+    agent.hook("PostToolUse", edit);
+    agent.hook("Stop", json!({"last_assistant_message":"done"}));
+    let session = agent.session;
+    let has_pr = |m: &termada_proto::Model, number| {
+        m.sessions[&session].prs.iter().any(|p| p.number == number)
+    };
+    let wait = Duration::from_secs(5);
+    agent.c.wait_model(wait, |m| {
+        has_pr(m, 21)
+            && m.turns_of(session)
+                .first()
+                .is_some_and(|t| t.changed() == Some(1))
+    });
+
+    git(&repo, &["checkout", "-qb", "next"]);
+    let second = agent.turn(|_| {}, &[]);
+    agent.c.drain(Duration::from_millis(500));
+    let model = agent.c.snapshot().1;
+    assert!(
+        model.turns[&second].place(&repo).is_some(),
+        "review keeps the checkpoint"
+    );
+    assert!(
+        !has_pr(&model, 22),
+        "this turn did nothing in that checkout"
+    );
+}

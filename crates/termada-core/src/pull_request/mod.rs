@@ -280,9 +280,20 @@ pub fn merged(dir: &Path, gh: &OsStr, limit: Duration) -> Result<bool, String> {
         head_ref_oid: String,
     }
     let top = termada_review::git::repo_root(dir).map_err(|e| e.to_string())?;
-    let out = view_branch_pr(&top, "state,headRefOid", gh, Instant::now() + limit, limit)?;
+    // Archiving needs a verified destination even if gh can show a preview.
+    let Some(source) = current_push(&top) else {
+        return Ok(false);
+    };
+    let out = view_pushed_branch(
+        &top,
+        &source,
+        "state,headRefOid,number,headRefName",
+        gh,
+        Instant::now() + limit,
+        limit,
+    )?;
     let pr = parse::<State>(&out)?;
-    if pr.state != "MERGED" {
+    if pr.state != "MERGED" || current_push(&top) != Some(source) {
         return Ok(false);
     }
     termada_review::git::base::nothing_past(&top, &pr.head_ref_oid).map_err(|e| e.to_string())
@@ -557,37 +568,45 @@ fn github_owner_repo(remote: &str) -> Option<(&str, &str)> {
     Some((owner, repo))
 }
 
-/// Discovers the pull request for the checked-out `HEAD` branch in `dir`,
-/// skipping non-git folders, detached `HEAD`, default branches, and
-/// repositories with no git remote.
-pub fn discover_branch_pr(
-    dir: &Path,
+/// The source of a PR. Its URL names the base, which many forks can share.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PushedBranch {
+    local: String,
+    repo: String,
+    head: String,
+}
+
+/// Verify the checkout still pushes to the same branch after asking GitHub.
+fn discover_branch_pr(
+    top: &Path,
+    head: &str,
+    confirmed_source: Option<&PushedBranch>,
     gh: &OsStr,
     limit: Duration,
-) -> Result<Option<TrackedPr>, String> {
-    let Ok(top) = termada_review::git::repo_root(dir) else {
-        return Ok(None);
-    };
-    let Some(head) = current_branch(&top) else {
-        return Ok(None);
-    };
-    if is_default_branch(&top, &head) {
+) -> Result<Option<(PushedBranch, TrackedPr)>, String> {
+    if is_default_branch(top, head) {
         return Ok(None);
     }
-    if termada_review::git::remote_url(&top).is_none() {
+    let Some(source) = pushed_branch(top, head) else {
+        return Ok(None);
+    };
+    if confirmed_source == Some(&source) {
         return Ok(None);
     }
     let deadline = Instant::now() + limit;
-    let raw = match view_branch_pr(&top, TRACK_FIELDS, gh, deadline, limit) {
+    let raw = match view_pushed_branch(top, &source, TRACK_FIELDS, gh, deadline, limit) {
         Ok(raw) => raw,
         Err(why) if why == NO_PULL_REQUEST => return Ok(None),
         Err(why) => return Err(why),
     };
     let view: View = parse(&raw)?;
+    if current_push(top).as_ref() != Some(&source) {
+        return Ok(None);
+    }
     let pr = assemble(view, GraphqlRepo::default());
-    Ok(Some(TrackedPr::from_pull_request(
-        &pr,
-        termada_proto::now_ms(),
+    Ok(Some((
+        source,
+        TrackedPr::from_pull_request(&pr, termada_proto::now_ms()),
     )))
 }
 
@@ -625,76 +644,105 @@ fn git_stdout(top: &Path, args: &[&str]) -> Option<String> {
     (out.status.success() && !text.is_empty()).then_some(text)
 }
 
-/// Both `gh` calls for a branch checkout, or the problem in words.
+/// Preview a branch, even where only gh knows the repository.
 fn read(top: &Path, gh: &OsStr, deadline: Instant, limit: Duration) -> Result<PullRequest, String> {
-    let view = view_branch_pr(top, VIEW_FIELDS, gh, deadline, limit)?;
+    let view = match current_push(top) {
+        Some(source) => view_pushed_branch(top, &source, VIEW_FIELDS, gh, deadline, limit)?,
+        None => run(
+            top,
+            gh,
+            &["pr", "view", "--json", VIEW_FIELDS],
+            deadline,
+            limit,
+        )?,
+    };
     let view: View = parse(&view)?;
     let gql = read_graphql(top, &view, gh, deadline, limit)?;
     Ok(assemble(view, gql))
 }
 
-/// Runs `gh pr view --json <fields>` for `top`'s checked-out branch, falling
-/// back to `gh pr list --head <branch>` when `gh` finds no tracking PR and to
-/// `origin`'s `--repo owner/repo` when a repository has multiple remotes
-/// without `gh repo set-default`.
-fn view_branch_pr(
+fn current_push(top: &Path) -> Option<PushedBranch> {
+    pushed_branch(top, &current_branch(top)?)
+}
+
+/// A branch name alone is ambiguous across forks, even for a successful
+/// `gh pr view`. Check both direct results and list candidates against Git.
+fn view_pushed_branch(
     top: &Path,
+    source: &PushedBranch,
     fields: &str,
     gh: &OsStr,
     deadline: Instant,
     limit: Duration,
 ) -> Result<String, String> {
-    match run(top, gh, &["pr", "view", "--json", fields], deadline, limit) {
-        Ok(raw) => Ok(raw),
-        Err(why) if why == NO_PULL_REQUEST => {
-            match fallback_branch_pr(top, None, gh, deadline, limit) {
-                Some(num) => run(
-                    top,
-                    gh,
-                    &["pr", "view", &num.to_string(), "--json", fields],
-                    deadline,
-                    limit,
-                ),
-                None => Err(why),
-            }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Source {
+        name_with_owner: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Item {
+        number: u64,
+        head_ref_name: String,
+        head_repository: Option<Source>,
+    }
+    let branch = source.head.as_str();
+    let matches = |item: &Item| {
+        item.head_ref_name == branch
+            && item
+                .head_repository
+                .as_ref()
+                .is_some_and(|repo| repo.name_with_owner.eq_ignore_ascii_case(&source.repo))
+    };
+    let fields = format!("{fields},headRepository");
+    let view = |args: &[&str]| {
+        let raw = run(top, gh, args, deadline, limit)?;
+        if !matches(&parse(&raw)?) {
+            return Err(NO_PULL_REQUEST.to_owned());
         }
+        Ok(raw)
+    };
+    let base = match view(&["pr", "view", "--json", &fields]) {
+        Err(why) if why == NO_PULL_REQUEST => None,
         Err(why) if is_no_default_repo(&why) => {
-            let (Some(repo), Some(branch)) = (origin_github_repo(top), current_branch(top)) else {
+            let Some(repo) = origin_github_repo(top) else {
                 return Err(why);
             };
-            match run(
-                top,
-                gh,
-                &["pr", "view", &branch, "--repo", &repo, "--json", fields],
-                deadline,
-                limit,
-            ) {
-                Ok(raw) => Ok(raw),
-                Err(no_pr) if no_pr == NO_PULL_REQUEST => {
-                    match fallback_branch_pr(top, Some(&repo), gh, deadline, limit) {
-                        Some(num) => run(
-                            top,
-                            gh,
-                            &[
-                                "pr",
-                                "view",
-                                &num.to_string(),
-                                "--repo",
-                                &repo,
-                                "--json",
-                                fields,
-                            ],
-                            deadline,
-                            limit,
-                        ),
-                        None => Err(no_pr),
-                    }
-                }
-                Err(other) => Err(other),
+            match view(&["pr", "view", branch, "--repo", &repo, "--json", &fields]) {
+                Err(no_pr) if no_pr == NO_PULL_REQUEST => Some(repo),
+                result => return result,
             }
         }
-        Err(why) => Err(why),
+        result => return result,
+    };
+    if current_branch(top).as_ref() != Some(&source.local) {
+        return Err(NO_PULL_REQUEST.to_owned());
     }
+    let mut args = vec![
+        "pr",
+        "list",
+        "--head",
+        branch,
+        "--state",
+        "all",
+        "--json",
+        "number,headRefName,headRepository",
+    ];
+    if let Some(repo) = &base {
+        args.extend(["--repo", repo]);
+    }
+    let items: Vec<Item> = parse(&run(top, gh, &args, deadline, limit)?)?;
+    let item = items
+        .into_iter()
+        .find(matches)
+        .ok_or_else(|| NO_PULL_REQUEST.to_owned())?;
+    let number = item.number.to_string();
+    let mut args = vec!["pr", "view", &number, "--json", &fields];
+    if let Some(repo) = &base {
+        args.extend(["--repo", repo]);
+    }
+    view(&args)
 }
 
 fn is_no_default_repo(why: &str) -> bool {
@@ -705,6 +753,56 @@ fn origin_github_repo(top: &Path) -> Option<String> {
     let remote = termada_review::git::remote_url(top)?;
     let (owner, repo) = github_owner_repo(&remote)?;
     Some(format!("{owner}/{repo}"))
+}
+
+/// Git can push to a fork and under a different name. An explicit refspec
+/// supplies the remote ref. An upstream push supplies its tracking ref.
+fn pushed_branch(top: &Path, branch: &str) -> Option<PushedBranch> {
+    let refs = git_stdout(
+        top,
+        &[
+            "for-each-ref",
+            "--format=%(push:remotename)%00%(push:remoteref)%00%(push)",
+            &format!("refs/heads/{branch}"),
+        ],
+    );
+    let (remote, dest, tracking) = if let Some(refs) = &refs {
+        let mut parts = refs.split('\0');
+        (parts.next()?, parts.next()?, parts.next()?)
+    } else {
+        // No local ref until the branch has its first commit.
+        ("", "", "")
+    };
+    let remote = if remote.is_empty() {
+        let names = git_stdout(top, &["remote"])?;
+        if names.contains('\n') {
+            "origin".to_owned()
+        } else {
+            names
+        }
+    } else {
+        remote.to_owned()
+    };
+    let head = if !dest.is_empty() {
+        dest.strip_prefix("refs/heads/")?
+    } else if !tracking.is_empty() {
+        tracking.strip_prefix(&format!("refs/remotes/{remote}/"))?
+    } else {
+        branch
+    };
+    let urls = git_stdout(
+        top,
+        &["remote", "get-url", "--push", "--all", "--", &remote],
+    )?;
+    if urls.contains('\n') {
+        return None;
+    }
+    let (owner, repo) = github_owner_repo(&urls)?;
+    Some(PushedBranch {
+        local: branch.to_owned(),
+        repo: format!("{owner}/{repo}"),
+        head: head.to_owned(),
+    })
 }
 
 /// Both `gh` calls for a specific pull request URL, or the problem in words.
@@ -786,33 +884,6 @@ fn pr_owner_repo(url: &str) -> Option<(&str, &str)> {
         return None;
     }
     Some((owner, repo))
-}
-
-/// Fallback when `gh pr view` finds no tracking PR for the branch
-/// (e.g. fork/upstream setups or unpushed tracking refs): looks up the newest
-/// PR whose head branch matches `HEAD`.
-fn fallback_branch_pr(
-    top: &Path,
-    repo: Option<&str>,
-    gh: &OsStr,
-    deadline: Instant,
-    limit: Duration,
-) -> Option<u64> {
-    #[derive(Deserialize)]
-    struct Item {
-        number: u64,
-    }
-    let branch = current_branch(top)?;
-    let mut args = vec![
-        "pr", "list", "--head", &branch, "--state", "all", "--limit", "1", "--json", "number",
-    ];
-    if let Some(repo) = repo {
-        args.push("--repo");
-        args.push(repo);
-    }
-    let out = run(top, gh, &args, deadline, limit).ok()?;
-    let items: Vec<Item> = serde_json::from_str(&out).ok()?;
-    items.first().map(|i| i.number)
 }
 
 fn parse<T: for<'de> Deserialize<'de>>(text: &str) -> Result<T, String> {
@@ -1389,7 +1460,8 @@ mod tests {
 
     const VIEW: &str = r#"{"number":12,"title":"Refactor the store",
 "url":"https://example.com/pull/12","state":"OPEN","isDraft":true,
-"baseRefName":"main","headRefName":"work","reviewDecision":"CHANGES_REQUESTED",
+"baseRefName":"main","headRefName":"work","headRepository":{"nameWithOwner":"acme/app"},
+"reviewDecision":"CHANGES_REQUESTED",
 "statusCheckRollup":[
  {"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://ci.example.com/test"},
  {"__typename":"CheckRun","name":"deploy","status":"IN_PROGRESS","conclusion":"","detailsUrl":""},
@@ -1440,6 +1512,22 @@ mod tests {
             self.script(&format!(
                 "case \"$1\" in pr) cat '{bin}/view.json' ;; api) cat '{bin}/comments.json' ;; esac"
             ))
+        }
+
+        fn git(&self, args: &[&str]) {
+            let ok = Command::new("git")
+                .args(args)
+                .current_dir(self.repo.path())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "Me")
+                .env("GIT_AUTHOR_EMAIL", "me@example.com")
+                .env("GIT_COMMITTER_NAME", "Me")
+                .env("GIT_COMMITTER_EMAIL", "me@example.com")
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
         }
 
         fn script(&self, body: &str) -> PathBuf {
@@ -1709,68 +1797,108 @@ mod tests {
         let must_not_run = s.script("echo 'gh should not be invoked' >&2; exit 99");
         // Local-only repository (no remote): returns Ok(None) without calling `gh`.
         assert_eq!(
-            discover_branch_pr(s.repo.path(), must_not_run.as_os_str(), LIMIT).unwrap(),
+            discover_branch_pr(s.repo.path(), "work", None, must_not_run.as_os_str(), LIMIT)
+                .unwrap(),
             None
         );
 
         // Add a remote and an origin/main ref so `main` is recognised as the default branch.
-        let git = |args: &[&str]| {
-            let ok = Command::new("git")
-                .args(args)
-                .current_dir(s.repo.path())
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_AUTHOR_NAME", "Me")
-                .env("GIT_AUTHOR_EMAIL", "me@example.com")
-                .env("GIT_COMMITTER_NAME", "Me")
-                .env("GIT_COMMITTER_EMAIL", "me@example.com")
-                .status()
-                .unwrap()
-                .success();
-            assert!(ok, "git {args:?}");
-        };
-        git(&["remote", "add", "origin", "https://github.com/acme/app.git"]);
-        git(&["commit", "--allow-empty", "-m", "init"]);
-        git(&["branch", "main"]);
-        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        git(&[
+        s.git(&["remote", "add", "origin", "https://github.com/acme/app.git"]);
+        s.git(&["commit", "--allow-empty", "-m", "init"]);
+        s.git(&["branch", "main"]);
+        s.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        s.git(&[
             "symbolic-ref",
             "refs/remotes/origin/HEAD",
             "refs/remotes/origin/main",
         ]);
 
         // On a feature branch with a remote: discovers the branch's PR through `gh`.
-        let found = discover_branch_pr(s.repo.path(), s.gh(VIEW, "[]").as_os_str(), LIMIT)
-            .unwrap()
-            .expect("expected PR on feature branch");
+        let (source, found) = discover_branch_pr(
+            s.repo.path(),
+            "work",
+            None,
+            s.gh(VIEW, "[]").as_os_str(),
+            LIMIT,
+        )
+        .unwrap()
+        .expect("expected PR on feature branch");
         assert_eq!(found.number, 12);
         assert_eq!(found.state.as_deref(), Some("OPEN"));
         assert_eq!(found.head.as_deref(), Some("work"));
 
-        // On the default branch: returns Ok(None) without calling `gh`.
-        git(&["checkout", "-q", "main"]);
+        // Suppress a repeat only while this checkout pushes to the same fork.
+        let quiet = s.script("exit 99");
+        let lookup = |source: Option<&PushedBranch>, gh: &Path| {
+            discover_branch_pr(s.repo.path(), "work", source, gh.as_os_str(), LIMIT).unwrap()
+        };
+        assert!(lookup(Some(&source), &quiet).is_none());
+        s.git(&["remote", "add", "publish", "git@github.com:fork/app.git"]);
+        s.git(&["config", "branch.work.pushRemote", "publish"]);
+        let fork = VIEW.replace("acme/app", "fork/app");
+        let (from, _) = lookup(Some(&source), &s.gh(&fork, "[]")).unwrap();
+        assert_eq!(from.repo, "fork/app");
+
+        // The same fork can have both the local name and the pushed name.
+        let published = fork.replace("\"work\"", "\"review/work\"");
+        s.git(&["config", "branch.work.remote", "publish"]);
+        s.git(&["config", "branch.work.merge", "refs/heads/review/work"]);
+        s.git(&["config", "push.default", "upstream"]);
+        let (_, pr) = lookup(Some(&from), &s.gh(&published, "[]")).expect("renamed upstream");
+        assert_eq!(pr.head.as_deref(), Some("review/work"));
+        s.git(&["config", "push.default", "current"]);
+        s.git(&[
+            "config",
+            "remote.publish.push",
+            "refs/heads/work:refs/heads/review/work",
+        ]);
+        let (_, pr) = lookup(None, &s.gh(&published, "[]")).expect("explicit push ref");
+        assert_eq!(pr.head.as_deref(), Some("review/work"));
+        s.git(&["config", "--unset", "remote.publish.push"]);
+
+        // A push destination can change without switching branches.
+        let changed = s.script(&format!(
+            "git config branch.work.pushRemote origin && cat <<'EOF'\n{fork}\nEOF"
+        ));
+        assert!(lookup(None, &changed).is_none());
+
+        // A different turn can switch branches while the lookup is in flight.
+        let switched = s.script(&format!(
+            "git checkout -qb second && cat <<'EOF'\n{}\nEOF",
+            VIEW.replace("\"work\"", "\"second\"")
+        ));
         assert_eq!(
-            discover_branch_pr(s.repo.path(), must_not_run.as_os_str(), LIMIT).unwrap(),
+            discover_branch_pr(s.repo.path(), "work", None, switched.as_os_str(), LIMIT).unwrap(),
+            None
+        );
+
+        // On the default branch: returns Ok(None) without calling `gh`.
+        s.git(&["checkout", "-q", "main"]);
+        assert_eq!(
+            discover_branch_pr(s.repo.path(), "main", None, must_not_run.as_os_str(), LIMIT)
+                .unwrap(),
             None
         );
     }
 
     #[test]
+    fn a_merge_cannot_archive_a_checkout_with_two_push_destinations() {
+        let s = Setup::new();
+        let top = s.repo.path();
+        s.git(&["commit", "-qm", "first", "--allow-empty"]);
+        s.git(&["remote", "add", "origin", "git@github.com:acme/app.git"]);
+        for url in ["git@github.com:acme/app.git", "git@github.com:fork/app.git"] {
+            s.git(&["remote", "set-url", "--add", "--push", "origin", url]);
+        }
+        let gh = s.gh(r#"{"number":12,"state":"MERGED","headRefOid":"HEAD","headRefName":"work","headRepository":{"nameWithOwner":"acme/app"}}"#, "[]");
+        assert!(!merged(top, gh.as_os_str(), LIMIT).unwrap());
+    }
+
+    #[test]
     fn branch_pr_lookup_falls_back_to_origin_repo_when_no_default_remote_is_set() {
         let s = Setup::new();
-        let git = |args: &[&str]| {
-            let ok = Command::new("git")
-                .args(args)
-                .current_dir(s.repo.path())
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .status()
-                .unwrap()
-                .success();
-            assert!(ok, "git {args:?}");
-        };
-        git(&["remote", "add", "origin", "https://github.com/acme/app.git"]);
-        git(&[
+        s.git(&["remote", "add", "origin", "https://github.com/acme/app.git"]);
+        s.git(&[
             "remote",
             "add",
             "archive",
@@ -1799,7 +1927,7 @@ exit 1"#,
             view_file.display()
         ));
 
-        let found = discover_branch_pr(s.repo.path(), gh.as_os_str(), LIMIT)
+        let (_, found) = discover_branch_pr(s.repo.path(), "work", None, gh.as_os_str(), LIMIT)
             .unwrap()
             .expect("expected PR via origin --repo fallback");
         assert_eq!(found.number, 12);
