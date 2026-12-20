@@ -214,8 +214,30 @@ impl Core {
                     .await
             }
             Fact::Observed(obs) => {
+                let shown = if obs.new_occupant || obs.blocker.is_none() {
+                    self.dialogs.remove(&obs.pane).and_then(|d| d.request())
+                } else {
+                    None
+                };
+                // A prompt can briefly leave just its title during redraw.
+                // Keep its original request until it actually closes.
+                if let Some(blocker) = obs.blocker
+                    && let std::collections::hash_map::Entry::Vacant(slot) =
+                        self.dialogs.entry(obs.pane)
+                {
+                    match self.store.model().await {
+                        Ok(model) => {
+                            if let Some(dialog) =
+                                crate::domain::Dialog::visible(&model, obs.pane, blocker)
+                            {
+                                slot.insert(dialog);
+                            }
+                        }
+                        Err(e) => tracing::warn!(error = %e, "cannot identify the open dialog"),
+                    }
+                }
                 self.store
-                    .record_with(move |model, now| crate::domain::observe(model, &obs, now))
+                    .record_with(move |model, now| crate::domain::observe(model, &obs, shown, now))
                     .await
             }
             Fact::Shells { pane, shells } => {

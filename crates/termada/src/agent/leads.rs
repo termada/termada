@@ -2,7 +2,7 @@
 //! on this machine or the lead's own.
 
 use termada_api::schema::{AgentStatus, EventData, EventEnvelope};
-use termada_proto::{FarSender, Lead, PendingKind, RequestId};
+use termada_proto::{AnswerBy, FarSender, Lead, PendingKind, RequestId, RequestKind};
 
 use super::*;
 
@@ -257,14 +257,18 @@ enum News<'e> {
 
 /// What the worker asks in request `id`, after its name.
 fn asking(model: &Model, id: &str, title: &str) -> String {
-    let kind = RequestId::from_str(id)
+    let request = RequestId::from_str(id)
         .ok()
         .and_then(|id| model.requests.get(&id))
-        .map(|r| r.kind);
-    let how = match kind {
-        Some(termada_proto::RequestKind::Question) => {
+        .map(|r| (r.kind, r.answer_by));
+    let how = match request {
+        Some((RequestKind::Question, AnswerBy::Keys)) => {
+            "read_agent shows its choices. Your user can answer in the pane."
+        }
+        Some((RequestKind::Question, AnswerBy::Reply)) => {
             "read_agent shows its choices; answer_request answers it, or leave it to your user."
         }
+        Some((_, AnswerBy::Keys)) => "Your user can review and answer it in the pane.",
         _ => "Only your user can allow it; answer_request can deny it with what to do instead.",
     };
     format!("asks: {}] {how}", title.trim())

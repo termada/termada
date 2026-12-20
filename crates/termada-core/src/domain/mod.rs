@@ -44,7 +44,7 @@ pub use panes::{
 };
 use panes::{agent_split, agent_start, pane_restart, session_save, start_like};
 pub use reports::{
-    Edits, close_outside, edits, heard, named, observe, owner, quiet, report, start_dirs,
+    Dialog, Edits, close_outside, edits, heard, named, observe, owner, quiet, report, start_dirs,
     steer_on_report,
 };
 pub use requests::{answer_failed, confirm, release, released_on_start};

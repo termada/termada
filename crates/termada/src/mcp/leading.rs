@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use termada_proto::{Answer, QuestionAnswer, Request, RequestKind};
+use termada_proto::{Answer, AnswerBy, QuestionAnswer, Request, RequestKind};
 
 use super::reading::one_line;
 use super::*;
@@ -325,13 +325,9 @@ pub(super) fn answer(
     Ok(format!("Answered {name}'s request: {status}."))
 }
 
-/// The open request of the agent in `pane`, the newest first.
+/// The oldest open request in the pane's current session, as in the sidebar.
 pub(super) fn open_request(model: &Model, pane: PaneId) -> Option<&Request> {
-    model
-        .requests
-        .values()
-        .filter(|r| r.pane == pane && r.status.is_open())
-        .max_by_key(|r| r.opened_ms)
+    model.open_requests(model.session_in(pane)?.id).next()
 }
 
 /// `given`, by question ID, as the request's answers: each a label of the
@@ -420,7 +416,9 @@ pub(super) fn asks(model: &Model, pane: PaneId) -> Vec<String> {
             options.join(" | ")
         ));
     }
-    if !r.questions.is_empty() {
+    if r.answer_by == AnswerBy::Keys {
+        out.push("  Your user can answer in the pane.".to_owned());
+    } else if !r.questions.is_empty() {
         out.push("  answer_request takes answers by these question IDs.".to_owned());
     }
     out

@@ -184,16 +184,7 @@ pub fn plan(
 ) -> Option<HookPlan> {
     match agent {
         "claude" => claude_reports(payload, env).ok(),
-        "codex" => {
-            let env = crate::codex::CodexEnv::from_env();
-            let reports = crate::codex::reports(payload, &env).ok()?;
-            Some(HookPlan {
-                reports,
-                held: None,
-                parent: env.thread_id,
-                from_subagent: false,
-            })
-        }
+        "codex" => crate::codex::hook_plan(payload, &crate::codex::CodexEnv::from_env()).ok(),
         other => {
             let action = action.map(str::parse).transpose().ok()?;
             Some(HookPlan {
@@ -680,6 +671,12 @@ fn matcher(hook: &ClaudeHook) -> RequestMatch {
         tool: hook.tool_name.clone(),
         input_digest: hook.tool_input.as_ref().map(asked),
     }
+}
+
+/// A separately delivered question is matched by the item's ID. Two
+/// different calls can ask the same question with the same options.
+pub fn question_key(id: &str) -> String {
+    digest(&Value::String(id.to_owned()))
 }
 
 /// SHA-256 of the input as compact JSON with object keys sorted, in hex, so

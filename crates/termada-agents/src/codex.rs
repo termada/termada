@@ -6,6 +6,8 @@
 //! (`src/integration/assets/codex/herdr-agent-state.sh`, Copyright Herdr
 //! contributors, Apache-2.0; see NOTICE).
 
+mod async_questions;
+
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -15,11 +17,11 @@ use termada_proto::{
     ResolvedHow, TurnPhase, Usage,
 };
 
-use crate::hooks::{AskedOption, Conversation, HookError, digest};
+use crate::hooks::{AskedOption, Conversation, HookError, HookPlan, digest};
 
 const AGENT: &str = "codex";
 
-/// The tool Codex asks the user questions with.
+/// The tool Codex waits on for a reply.
 const QUESTION_TOOL: &str = "request_user_input";
 
 /// What a Codex hook reads from its environment.
@@ -54,12 +56,14 @@ impl CodexEnv {
 struct CodexHook {
     hook_event_name: String,
     session_id: Option<String>,
+    agent_id: Option<String>,
     turn_id: Option<String>,
     transcript_path: Option<PathBuf>,
     source: Option<String>,
     permission_mode: Option<String>,
     prompt: Option<String>,
     tool_name: Option<String>,
+    tool_use_id: Option<String>,
     tool_input: Option<Value>,
     tool_response: Option<Value>,
     cwd: Option<PathBuf>,
@@ -78,7 +82,47 @@ struct AskedQuestion {
 
 /// The reports one Codex hook event makes, in order.
 pub fn reports(payload: &str, env: &CodexEnv) -> Result<Vec<ReportBody>, HookError> {
+    Ok(hook_plan(payload, env)?.reports)
+}
+
+pub(crate) fn hook_plan(payload: &str, env: &CodexEnv) -> Result<HookPlan, HookError> {
     let hook: CodexHook = serde_json::from_str(payload)?;
+    // A child can report work before its start reaches the pane, or after
+    // the parent has moved on to another turn.
+    let child = hook
+        .agent_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .or_else(|| {
+            let parent = env.thread_id.as_deref()?;
+            hook.session_id
+                .as_deref()
+                .filter(|id| !id.is_empty() && *id != parent)
+        });
+    Ok(HookPlan {
+        reports: hook_reports(&hook, child),
+        held: None,
+        parent: env.thread_id.clone(),
+        from_subagent: child.is_some(),
+    })
+}
+
+fn hook_reports(hook: &CodexHook, child: Option<&str>) -> Vec<ReportBody> {
+    if let Some(id) = child {
+        match hook.hook_event_name.as_str() {
+            "SessionStart" | "SessionEnd" => {
+                return vec![ReportBody::Subagent {
+                    id: id.to_owned(),
+                    kind: None,
+                    worktree: hook.cwd.as_deref().and_then(crate::hooks::linked_worktree),
+                    ended: hook.hook_event_name == "SessionEnd",
+                }];
+            }
+            "Stop" | "Interrupt" => return Vec::new(),
+            "UserPromptSubmit" => return async_questions::answers(hook).unwrap_or_default(),
+            _ => {}
+        }
+    }
     let conversation = Conversation {
         agent: AGENT,
         id: hook.session_id.as_ref(),
@@ -89,35 +133,18 @@ pub fn reports(payload: &str, env: &CodexEnv) -> Result<Vec<ReportBody>, HookErr
     let agent = |state, message| conversation.state(state, message);
     let turn = |phase, prompt, summary| conversation.turn(phase, prompt, summary);
     let tool = hook.tool_name.as_deref().unwrap_or_default();
-    // A thread another thread started is that one's subagent: its start
-    // and end change only the parent's list.
-    let foreign = env.thread_id.is_some() && env.thread_id != hook.session_id;
-    if foreign && matches!(hook.hook_event_name.as_str(), "SessionStart" | "SessionEnd") {
-        return Ok(hook
-            .session_id
-            .clone()
-            .map(|id| ReportBody::Subagent {
-                id,
-                kind: None,
-                worktree: hook.cwd.as_deref().and_then(crate::hooks::linked_worktree),
-                ended: hook.hook_event_name == "SessionEnd",
-            })
-            .into_iter()
-            .collect());
-    }
-    let reports = match hook.hook_event_name.as_str() {
+    let mut reports = match hook.hook_event_name.as_str() {
         "SessionStart" => conversation
             .started(hook.source.clone())
             .into_iter()
             .collect(),
-        "UserPromptSubmit" => [
-            Some(turn(TurnPhase::Start, hook.prompt.clone(), None)),
-            Some(agent(AgentState::Working, None)),
-        ]
-        .into_iter()
-        .flatten()
-        .collect(),
-        "PreToolUse" if tool == QUESTION_TOOL => vec![question(&hook)],
+        "UserPromptSubmit" => async_questions::answers(hook).unwrap_or_else(|| {
+            vec![
+                turn(TurnPhase::Start, hook.prompt.clone(), None),
+                agent(AgentState::Working, None),
+            ]
+        }),
+        "PreToolUse" if tool == QUESTION_TOOL => vec![question(hook)],
         // The checkpoint report waits for capture, so it goes last.
         "PreToolUse" => std::iter::once(agent(AgentState::Working, None))
             .chain(crate::hooks::before_tool(
@@ -129,19 +156,26 @@ pub fn reports(payload: &str, env: &CodexEnv) -> Result<Vec<ReportBody>, HookErr
             .collect(),
         "PermissionRequest" => vec![
             agent(AgentState::Blocked, hook.tool_name.clone()),
-            permission(&hook),
+            permission(hook),
         ],
-        "PostToolUse" => crate::hooks::files_edited(hook.cwd.as_deref(), patched(&hook))
+        "PostToolUse" if tool == async_questions::TOOL => {
+            async_questions::delivered(hook).unwrap_or_default()
+        }
+        "PostToolUse" => crate::hooks::files_edited(hook.cwd.as_deref(), patched(hook))
             .into_iter()
-            .chain(plan_steps(&hook))
-            .chain([
-                ReportBody::RequestResolved {
-                    matcher: matcher(&hook),
-                    how: ResolvedHow::InAgent,
-                },
-                agent(AgentState::Working, None),
-            ])
-            .chain(pr_candidates(&hook))
+            .chain(plan_steps(hook))
+            // A missing matcher field is a wildcard. An incomplete hook cannot
+            // tell us which pending command or question finished.
+            .chain(
+                (!tool.trim().is_empty() && hook.tool_input.is_some()).then(|| {
+                    ReportBody::RequestResolved {
+                        matcher: matcher(hook),
+                        how: ResolvedHow::InAgent,
+                    }
+                }),
+            )
+            .chain([agent(AgentState::Working, None)])
+            .chain(pr_candidates(hook))
             .collect(),
         "Stop" => {
             let summary = hook
@@ -153,14 +187,14 @@ pub fn reports(payload: &str, env: &CodexEnv) -> Result<Vec<ReportBody>, HookErr
                 .as_deref()
                 .map(read_tail)
                 .unwrap_or_default();
-            let plan = summary.is_none().then(|| plan(&hook, &tail)).flatten();
+            let plan = summary.is_none().then(|| plan(hook, &tail)).flatten();
             let session_plan = plan.clone().map(|text| ReportBody::Plan {
                 text: Some(text),
                 steps: None,
             });
             let approve = plan.map(|text| {
                 keys_request(
-                    &hook,
+                    hook,
                     RequestKind::Plan,
                     "Approve the plan".to_owned(),
                     Some(text),
@@ -182,7 +216,12 @@ pub fn reports(payload: &str, env: &CodexEnv) -> Result<Vec<ReportBody>, HookErr
         "SessionEnd" => vec![agent(AgentState::Idle, None)],
         _ => Vec::new(),
     };
-    Ok(reports)
+    // Keep edits, approvals and PRs on the shared pane. The parent owns
+    // its conversation, activity and plan.
+    if child.is_some() {
+        reports.retain(|body| !matches!(body, ReportBody::Agent { .. } | ReportBody::Plan { .. }));
+    }
+    reports
 }
 
 /// This hook supplies text without an exit code. GitHub verifies the result.
@@ -525,6 +564,35 @@ mod tests {
             panic!()
         };
         assert!(matcher.matches(by));
+    }
+
+    #[test]
+    fn a_tool_completion_needs_a_name_and_input_to_settle_a_request() {
+        let completed = |fields| reports(&payload("PostToolUse", fields), &env(None)).unwrap();
+        for fields in [
+            json!({}),
+            json!({"tool_name":"Bash"}),
+            json!({"tool_input":{}}),
+            json!({"tool_name":" ", "tool_input":{}}),
+        ] {
+            let out = completed(fields);
+            assert!(
+                matches!(
+                    out.as_slice(),
+                    [ReportBody::Agent {
+                        state: AgentState::Working,
+                        ..
+                    }]
+                ),
+                "{out:?}"
+            );
+        }
+        // A tool with no arguments still supplies its input.
+        let out = completed(json!({"tool_name":"list", "tool_input":{}}));
+        assert!(matches!(out.as_slice(), [
+            ReportBody::RequestResolved { matcher, .. },
+            ReportBody::Agent { state: AgentState::Working, .. }
+        ] if matcher.input_digest.is_some()));
     }
 
     #[test]
