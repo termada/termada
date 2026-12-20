@@ -49,10 +49,7 @@ fn a_merged_pull_request_archives_its_session() {
     let mut c = Client::ready(&d.sock());
     let agent = Agent::start(&d, &mut c);
     let repo = agent.dir.path().join("project");
-    merged_gh(
-        bin.path(),
-        common::git(&repo, &["rev-parse", "HEAD"]).trim(),
-    );
+    merged_gh(bin.path(), &repo);
     save_key(&mut c);
 
     let mut c = restart(&mut d, c);
@@ -61,14 +58,22 @@ fn a_merged_pull_request_archives_its_session() {
     c.wait_model(WAIT, |m| m.archived.contains_key(&session));
 }
 
-/// Writes a fake `gh` into `bin` whose `pr view` says the pull request
-/// merged at `head`.
-fn merged_gh(bin: &std::path::Path, head: &str) {
+/// Reports a merge of the current commit in the project's origin.
+fn merged_gh(bin: &std::path::Path, repo: &std::path::Path) {
+    common::git(
+        repo,
+        &["remote", "add", "origin", "https://github.com/acme/app.git"],
+    );
+    let head = common::git(repo, &["rev-parse", "HEAD"]);
+    let head = head.trim();
     let gh = bin.join("gh");
     std::fs::write(
         &gh,
         format!(
-            "#!/bin/sh\ncase \"$1 $2\" in \"pr view\") echo '{{\"state\":\"MERGED\",\"headRefOid\":\"{head}\"}}' ;; *) exit 1 ;; esac\n"
+            r#"#!/bin/sh
+test "$1 $2" = "pr view" || exit 1
+echo '{{"number":1,"state":"MERGED","headRefOid":"{head}","headRefName":"main","headRepository":{{"nameWithOwner":"acme/app"}}}}'
+"#
         ),
     )
     .unwrap();
@@ -85,12 +90,11 @@ fn work_after_the_merge_keeps_the_session() {
     let mut c = Client::ready(&d.sock());
     let agent = Agent::start(&d, &mut c);
     let repo = agent.dir.path().join("project");
-    let merged_at = common::git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+    merged_gh(bin.path(), &repo);
     common::git(
         &repo,
         &["commit", "-q", "--allow-empty", "-m", "after the merge"],
     );
-    merged_gh(bin.path(), &merged_at);
     save_key(&mut c);
 
     let mut c = restart(&mut d, c);

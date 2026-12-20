@@ -8,12 +8,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use termada_proto::{Command, CommandId, PaneId, PaneStatus};
+use termada_proto::{Command, CommandId, Model, PaneId, PaneStatus};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
-use super::discover::{PrVerify, active_branch_candidates, startup_backfill, turn_pr_matches};
+use super::discover::{BranchDirs, PrVerify, branch_targets, startup_backfill, turn_pr_matches};
 use super::{
-    discover_branch_pr, discover_commit_range_prs, gh_login, inspect_by_url, refresh_by_url,
+    PushedBranch, current_branch, discover_branch_pr, discover_commit_range_prs, gh_login,
+    inspect_by_url, refresh_by_url,
 };
 
 /// How often open tracked PRs are refreshed and active non-main branches are
@@ -23,10 +24,21 @@ const REFRESH_EVERY: Duration = Duration::from_secs(45);
 /// How long one background `gh` call may take.
 pub(crate) const BG_LIMIT: Duration = Duration::from_secs(12);
 
+/// One verified link per current checkout owner. The persisted PR has
+/// the base repository and branch name, but no source repository.
+type BranchLinks = HashMap<(PaneId, PathBuf), BranchLink>;
+
+#[derive(Clone)]
+struct BranchLink {
+    source: PushedBranch,
+    url: String,
+}
+
 /// Shared state for background PR refresher tasks.
 #[derive(Clone)]
 struct BgState {
     core: crate::core::CoreHandle,
+    branches: Arc<Mutex<BranchLinks>>,
     in_flight: Arc<Mutex<HashSet<String>>>,
     recipients: Arc<Mutex<HashMap<String, HashSet<PaneId>>>>,
     // Only suppress periodic retries of unresolved records. Fresh evidence gets a new lookup.
@@ -39,6 +51,7 @@ impl BgState {
     fn new(core: crate::core::CoreHandle) -> Self {
         Self {
             core,
+            branches: Arc::new(Mutex::new(BranchLinks::new())),
             in_flight: Arc::new(Mutex::new(HashSet::new())),
             recipients: Arc::new(Mutex::new(HashMap::new())),
             failed: Arc::new(Mutex::new(HashSet::new())),
@@ -142,11 +155,7 @@ pub(crate) fn spawn_refresher(
                     for (url, (panes, record_failure)) in by_url {
                         refresh_url_bg(url, panes, record_failure, bg.clone());
                     }
-                    for (pane, dirs) in active_branch_candidates(&model) {
-                        for dir in dirs {
-                            discover_branch_bg(pane, dir, bg.clone());
-                        }
-                    }
+                    discover_branches_bg(model, None, bg.clone());
                 }
             }
         }
@@ -266,9 +275,9 @@ async fn dispatch_verify(store: &crate::store::Store, bg: &BgState, work: PrVeri
                 .any(|pr| pr.url == url && pr.state.is_some());
             refresh_url_bg(url, vec![pane], !already_verified, bg.clone());
         }
-        PrVerify::Branch { pane, dirs } => {
-            for dir in dirs {
-                discover_branch_bg(pane, dir, bg.clone());
+        PrVerify::Branches(dirs) => {
+            if let Ok(model) = store.model().await {
+                discover_branches_bg(model, Some(dirs), bg.clone());
             }
         }
         PrVerify::Commit {
@@ -292,8 +301,55 @@ async fn dispatch_verify(store: &crate::store::Store, bg: &BgState, work: PrVeri
     }
 }
 
-fn discover_branch_bg(pane: PaneId, dir: PathBuf, bg: BgState) {
-    let key = format!("branch:{pane}:{}", dir.display());
+fn discover_branches_bg(model: Arc<Model>, changed: Option<BranchDirs>, bg: BgState) {
+    tokio::task::spawn_blocking(move || {
+        // Resolve links before walking up: a link can name a subfolder.
+        // The checkout root keeps linked worktrees distinct.
+        let targets = branch_targets(&model, changed.as_ref(), |dir| {
+            termada_review::git::top_of(&termada_support::fs::canonical(dir).ok()?)
+        });
+        let known = if changed.is_none() {
+            let mut links = bg
+                .branches
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            links.retain(|target, _| targets.contains(target));
+            links.clone()
+        } else {
+            BranchLinks::new()
+        };
+        for target in targets {
+            let (pane, dir) = &target;
+            let Some(session) = model.session_in(*pane) else {
+                continue;
+            };
+            // Pin the branch while choosing its owner, before queuing for GitHub.
+            let Some(head) = current_branch(dir) else {
+                continue;
+            };
+            let source = known
+                .get(&target)
+                .filter(|link| {
+                    session.prs.iter().any(|pr| {
+                        pr.url == link.url
+                            && pr.state.as_deref() == Some("OPEN")
+                            && pr.head.as_ref() == Some(&link.source.head)
+                    })
+                })
+                .map(|link| link.source.clone());
+            discover_branch_bg(target, head, source, bg.clone());
+        }
+    });
+}
+
+fn discover_branch_bg(
+    target: (PaneId, PathBuf),
+    head: String,
+    confirmed_source: Option<PushedBranch>,
+    bg: BgState,
+) {
+    let (pane, dir) = target.clone();
+    let key = format!("branch:{pane}:{}:{head}", dir.display());
     {
         let mut guard = bg
             .in_flight
@@ -305,9 +361,8 @@ fn discover_branch_bg(pane: PaneId, dir: PathBuf, bg: BgState) {
     }
     tokio::spawn(async move {
         let _permit = bg.limit.clone().acquire_owned().await.ok();
-        let query_dir = dir.clone();
         let found = tokio::task::spawn_blocking(move || {
-            discover_branch_pr(&query_dir, OsStr::new("gh"), BG_LIMIT)
+            discover_branch_pr(&dir, &head, confirmed_source.as_ref(), OsStr::new("gh"), BG_LIMIT)
                 .unwrap_or_else(|error| {
                     tracing::warn!(%pane, reason = super::lookup_error(&error), "branch PR lookup failed");
                     None
@@ -316,8 +371,9 @@ fn discover_branch_bg(pane: PaneId, dir: PathBuf, bg: BgState) {
         .await
         .ok()
         .flatten();
-        if let Some(pr) = found {
-            let _ = bg
+        if let Some((source, pr)) = found {
+            let url = pr.url.clone();
+            let saved = bg
                 .core
                 .submit(
                     CommandId::new(),
@@ -328,6 +384,12 @@ fn discover_branch_bg(pane: PaneId, dir: PathBuf, bg: BgState) {
                 )
                 .await
                 .await;
+            if saved.is_ok() {
+                bg.branches
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(target, BranchLink { source, url });
+            }
         }
         bg.in_flight
             .lock()

@@ -139,8 +139,9 @@ auto_archive_merged = true # archive an idle agent session once its pull request
   machine. Unarchive puts the files back.
 - **Archiving on its own.** Agent sessions, never plain shells, are archived
   without being asked once idle for `auto_archive_days`, or, with
-  `auto_archive_merged`, once `gh` says their branch's pull request merged
-  and the checkout has no commit or edit past what merged. A session in a
+  `auto_archive_merged`, once the pull request for the branch Git pushes to
+  has merged and the checkout has no later commits or edits. If Termada
+  can't verify the push destination, it skips that merge. A session in a
   turn or waiting on you is left alone, and nothing happens
   until the archive key is saved.
 

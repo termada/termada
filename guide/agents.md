@@ -513,16 +513,25 @@ matching result goes to the sender as a message, and `read_agent` and
 
 ### Pull requests
 
-Termada tracks verified GitHub pull requests per session from three sources:
-1. The current branch's PR via `gh pr view` (following the session's repository
-   even when the pane started outside git).
-2. Successful `gh pr` shell commands (`gh pr create`, `view`, `edit`, `merge`,
-   `ready`, etc.) observed via agent hooks.
-3. Explicit `report_pr` MCP calls, `termada pane report-pr <pane> <url>`, or
-   `pane.report_pr` API calls.
+Termada links a pull request to a chat when it sees a successful
+`gh pr create` or a branch or commit identifies the chat. Viewing a pull
+request or mentioning its URL alone doesn't add it.
 
-Every candidate URL is verified against GitHub (`gh pr view <url>`) before it
-is persisted or displayed; open PRs refresh in the background every 45 seconds.
+Subfolders and symlinks into a checkout count as the same checkout.
+Separate worktrees count separately. To link a PR by branch, Termada
+checks the repository and branch Git pushes to, even when the remote
+branch has a different name. The card can show the current branch’s PR
+without linking it to the chat.
+
+A branch can identify the only chat in a checkout or the only one working
+there. A checkpoint kept for review from an earlier turn doesn't count as
+work in another checkout. When two turns see the same commit arrive,
+Termada needs other evidence to choose between them.
+
+To add a link yourself, use the [pull requests list](review.md), the
+`report_pr` tool, `termada pane report-pr <pane> <url>` or the
+`pane.report_pr` API. Termada verifies the link with GitHub before adding
+it and refreshes open pull requests every 45 seconds.
 
 `watch_pr` watches the pull request of the agent's branch. About once a
 minute Termada reads it with `gh`, and tells the agent, as a message, when
