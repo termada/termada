@@ -89,14 +89,15 @@ working agent with no output and no reports for 10 minutes says
 
 ### Chat names
 
-Termada names each chat from its first prompt, the same way whichever
-agent runs it. It asks one agent once, with no tools, in an empty folder,
-saving nothing: the agent `[naming] model` names, else the first one here
-that can answer (Claude Code with Haiku, else Codex). The answer takes a
-second or two; until then, and when no agent can answer, the chat shows
-the first words of its prompt. Your own names are given as examples, so
-new names follow their style, and `[naming] instructions` adds rules in
-your words:
+Termada names a chat from your first prompt. Until the name is ready,
+you see the opening words of that prompt. You can choose the naming
+agent in `[naming] model`. With `auto`, Termada uses Claude Code with
+Haiku if available, otherwise Codex. Both run in an empty folder without
+saving a conversation. Claude Code runs with tools disabled and Codex
+runs in read-only mode.
+
+Termada uses your own names as examples. You can add rules in your words
+with `[naming] instructions`.
 
 ```toml
 [naming]
@@ -104,10 +105,13 @@ model = "claude:haiku"   # or auto, off, codex, codex:<model>
 instructions = "two or three words; client name first"
 ```
 
-A name you give a chat always stands, and Termada never renames one it
-named. When the namer cannot
-answer, such as an agent that is not signed in, the chat keeps its
-prompt's words, and the daemon's log says why.
+Termada accepts only a short, plain-text title. If the title contains
+markup or the agent gives no usable name, Termada tries twice more.
+If all attempts fail, the chat keeps the first words of your prompt
+and the daemon logs the reason.
+
+Termada leaves a named chat alone. A name you give a chat always
+stands, even if the agent is still working on a title.
 
 ## Connecting agents
 
