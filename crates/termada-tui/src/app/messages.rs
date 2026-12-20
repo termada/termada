@@ -8,6 +8,7 @@ impl App {
         // spell the time of the last batch is long past.
         self.view.now_ms = now_ms();
         match event {
+            AppEvent::TerminalClosed => self.terminal_closed = true,
             AppEvent::Server(id, msg) => {
                 if let Some(index) = self.machine_of_conn(id) {
                     self.server(index, *msg);
@@ -100,6 +101,9 @@ impl App {
                     );
                     return;
                 }
+                // A failed send can finish recording what it sent after
+                // dropping the old connection. This one has heard none of it.
+                self.forget_attachments(index);
                 let machine = &mut self.machines[index];
                 machine.current.store(conn.id, Ordering::Relaxed);
                 machine.heard = heard;
@@ -223,7 +227,13 @@ impl App {
             }
             ServerMsg::Frame(frame) => {
                 let pane = frame.pane;
-                self.view.screens.entry(pane).or_default().apply(frame);
+                let screen = self.view.screens.entry(pane).or_default();
+                if screen.size != frame.size
+                    && let Some(chat) = self.view.chats.get_mut(&pane)
+                {
+                    chat.hover = None;
+                }
+                screen.apply(frame);
             }
             ServerMsg::Reply { id, result } => {
                 let after = self.pending.remove(&id).unwrap_or(After::Nothing);

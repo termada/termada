@@ -214,9 +214,7 @@ pub fn mouse(
     }
     let Some((pane, keep_hover, target)) = hit else {
         // Off every strip: let go of any bar pointed at.
-        for chat in view.chats.values_mut() {
-            chat.hover = None;
-        }
+        view.clear_turn_preview();
         return None;
     };
     if moved {

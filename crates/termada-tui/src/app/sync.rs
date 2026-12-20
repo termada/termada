@@ -9,23 +9,19 @@ impl App {
     }
 
     pub(super) fn sync_attachments(&mut self) {
-        let shown: HashMap<PaneId, Size> = self
+        let shown: HashMap<_, _> = self
             .pane_rects()
             .into_iter()
             .filter(|(_, r)| r.width > 0 && r.height > 0)
             // A pane whose machine is not connected is watched once it is.
-            .filter(|(p, _)| {
-                machines::of_pane(&self.machines, *p)
-                    .is_some_and(|m| self.machines[m].conn.is_some())
-            })
-            .map(|(p, r)| {
-                (
-                    p,
-                    Size {
-                        cols: r.width,
-                        rows: r.height,
-                    },
-                )
+            .filter_map(|(p, r)| {
+                let at = machines::of_pane(&self.machines, p)?;
+                self.machines[at].conn.as_ref()?;
+                let size = Size {
+                    cols: r.width,
+                    rows: r.height,
+                };
+                Some((p, (at, size)))
             })
             .collect();
         let gone: Vec<PaneId> = self
@@ -35,16 +31,19 @@ impl App {
             .copied()
             .collect();
         for pane in gone {
-            self.attached.remove(&pane);
-            self.send(&ClientMsg::Detach { pane });
+            if let Some((at, _)) = self.attached.remove(&pane) {
+                self.send_to(at, &ClientMsg::Detach { pane });
+            }
         }
-        for (pane, view) in shown {
+        for (pane, (at, view)) in shown {
             match self.attached.get(&pane) {
-                None => self.send(&ClientMsg::Attach { pane, view }),
-                Some(old) if *old != view => self.send(&ClientMsg::ViewSize { pane, view }),
+                None => self.send_to(at, &ClientMsg::Attach { pane, view }),
+                Some((_, old)) if *old != view => {
+                    self.send_to(at, &ClientMsg::ViewSize { pane, view })
+                }
                 Some(_) => continue,
             }
-            self.attached.insert(pane, view);
+            self.attached.insert(pane, (at, view));
         }
     }
 
@@ -59,7 +58,10 @@ impl App {
             };
             (p, program)
         });
-        if now == self.focus_sent || now.is_some_and(|(p, _)| !self.attached.contains_key(&p)) {
+        let repeat = std::mem::take(&mut self.repeat_focus) && !self.quit;
+        if (now == self.focus_sent && !repeat)
+            || now.is_some_and(|(p, _)| !self.attached.contains_key(&p))
+        {
             return;
         }
         if let Some((old, _)) = self.focus_sent

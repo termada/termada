@@ -2,6 +2,10 @@
 
 use super::*;
 
+fn fits(view: Size, grid: Size) -> bool {
+    view.cols >= grid.cols && view.rows >= grid.rows
+}
+
 impl Actor {
     /// A phone can be the only viewer for a moment, either as the desktop
     /// leaves or as both reconnect. Cropping the alternate screen loses cells
@@ -52,8 +56,21 @@ impl Actor {
             .is_ok_and(|s| s == ghostty_vt::ActiveScreen::Alternate)
     }
 
-    /// Only interaction gives a client control. Losing it restores the
-    /// widest available size without promoting a passive observer.
+    /// Focus may arrive before or after the attachment. A returning window
+    /// can reclaim room, but a smaller viewer must interact before shrinking it.
+    pub(super) fn reclaim_size(&mut self, from: ConnId) {
+        if self.pinned.is_none()
+            && self.focus.get(&from) == Some(&true)
+            && let Some(&view) = self.views.get(&from)
+            && let Some(current) = self.desired_size()
+            && view != current
+            && fits(view, current)
+        {
+            self.set_active(Some(from));
+        }
+    }
+
+    /// Losing control restores the widest size without promoting a passive observer.
     pub(super) fn set_active(&mut self, client: Option<ConnId>) {
         self.active = client;
         if self.in_alt_screen()
@@ -69,15 +86,17 @@ impl Actor {
     /// on the normal screen so narrower clients reflow locally.
     pub(super) fn desired_size(&self) -> Option<Size> {
         self.pinned.or_else(|| {
-            if self.in_alt_screen()
+            let full_screen = self.in_alt_screen();
+            if full_screen
                 && let Some(view) = self.active.and_then(|id| self.views.get(&id).copied())
             {
                 return Some(view);
             }
+            // Before anyone types, prefer a window that can show the whole grid.
             self.views
                 .values()
                 .copied()
-                .max_by_key(|sz| (sz.cols, sz.rows))
+                .max_by_key(|&view| (full_screen && fits(view, self.size), view.cols, view.rows))
         })
     }
 

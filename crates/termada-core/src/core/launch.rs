@@ -264,8 +264,7 @@ impl Core {
                 Err(e) => e.to_string(),
             };
             tracing::error!(%pane, %error, "pane did not start");
-            // Drop input held for a program that never ran.
-            runtime.panes.remove(pane);
+            runtime.panes.start_failed(pane);
             let _ = facts.send(Fact::Events(vec![Event::PaneExited {
                 pane,
                 code: None,

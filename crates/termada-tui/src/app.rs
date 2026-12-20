@@ -189,6 +189,7 @@ pub fn run(
         sound_failed: false,
         host_focused: true,
         focus_sent: None,
+        repeat_focus: false,
         shown_sent: None,
         active_written_ms: 0,
         opened_first: false,
@@ -199,6 +200,7 @@ pub fn run(
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "/bin/sh".into()),
         quit: false,
+        terminal_closed: false,
         binary: crate::binary::Binary::current(),
         restart: None,
         updated: None,
@@ -263,6 +265,7 @@ pub fn run(
         app.reach(index);
     }
     let result = app.run(&mut term, &rx);
+    app.finish_links(&rx);
     app.keep_screens(true);
     drop(term);
     restore_terminal();
@@ -275,6 +278,9 @@ pub fn run(
         }
         id
     });
+    if app.terminal_closed {
+        return Ok(Ended::Closed(None));
+    }
     result.map(|()| match (app.quit, app.restart, kept) {
         (false, Some(binary), Some(view)) => Ended::Upgraded { binary, view },
         (_, _, kept) => Ended::Closed(kept),
@@ -352,8 +358,8 @@ struct App {
     /// Machine work asked for and not yet answered: the machine doing it,
     /// and what to do then.
     jobs: HashMap<CommandId, (usize, JobFor)>,
-    /// Panes this client watches, at the size it shows them.
-    attached: HashMap<PaneId, Size>,
+    /// The machine and size of each attachment, even after the pane leaves the model.
+    attached: HashMap<PaneId, (usize, Size)>,
     pending: HashMap<CommandId, After>,
     /// Queries sent and what their answers are for.
     queries: HashMap<CommandId, QueryFor>,
@@ -388,6 +394,8 @@ struct App {
     /// The pane last told it has focus, and the program it was running
     /// then: a program started again has not heard it.
     focus_sent: Option<(PaneId, Option<u32>)>,
+    /// A local action returned to the pane without passing it a key.
+    repeat_focus: bool,
     /// What the window shows, as last told to the machine at that index.
     shown_sent: Option<(usize, termada_proto::Shown)>,
     /// When this client last claimed the active-client file.
@@ -401,6 +409,8 @@ struct App {
     /// This device's `$SHELL`, for its own machine's panes.
     local_shell: String,
     quit: bool,
+    /// Unlike Quit, a hangup leaves the window available to restore.
+    terminal_closed: bool,
     /// The binary this window started from.
     binary: Option<crate::binary::Binary>,
     /// The binary to start again from, once it replaced the one this
@@ -501,15 +511,18 @@ impl App {
             match rx.recv_timeout(wait) {
                 Ok(first) => {
                     self.handle(first);
-                    while let Ok(more) = rx.try_recv() {
+                    while !self.quit
+                        && !self.terminal_closed
+                        && let Ok(more) = rx.try_recv()
+                    {
                         self.handle(more);
-                        if self.quit {
-                            break;
-                        }
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
+            }
+            if self.terminal_closed {
+                break;
             }
             self.sync_terminal_size();
             self.after_batch();
@@ -619,11 +632,18 @@ impl App {
             .collect();
     }
 
-    /// Stops watching machine `index`'s panes; its connection is gone.
+    /// What the window showed belongs to one connection.
     fn forget_attachments(&mut self, index: usize) {
         let model = &self.machines[index].model;
-        self.attached
-            .retain(|pane, _| !model.panes.contains_key(pane));
+        for (pane, chat) in &mut self.view.chats {
+            if model.panes.contains_key(pane) {
+                chat.hover = None;
+            }
+        }
+        self.attached.retain(|_, (at, _)| *at != index);
+        if self.shown_sent.is_some_and(|(at, _)| at == index) {
+            self.shown_sent = None;
+        }
         // The daemon that heard it is gone; the next one hears it again.
         if self
             .focus_sent
@@ -671,7 +691,17 @@ impl App {
         ) {
             self.last_input = Instant::now();
         }
-        let had_overlay = self.view.overlay.is_some();
+        let hovering = matches!(&ev, TermEvent::Mouse(m) if m.kind == event::MouseEventKind::Moved);
+        let returning = self.view.overlay.is_some()
+            || matches!(ev, TermEvent::Key(_) if self.view.keys == crate::keymap::PrefixState::Prefix)
+            || matches!(
+                ev,
+                TermEvent::FocusGained
+                    | TermEvent::Mouse(MouseEvent {
+                        kind: event::MouseEventKind::Down(_),
+                        ..
+                    })
+            );
         match ev {
             TermEvent::Key(k) => {
                 if let Some(key) = input::key(k) {
@@ -698,7 +728,6 @@ impl App {
                 // Re-check terminal size on focus gained (mobile terminals
                 // such as Moshi can change height while unfocused).
                 self.sync_terminal_size();
-                self.reclaim_pane_size();
                 // A theme may have changed while away, and the window
                 // looked at decides the colours programs in panes see.
                 self.colors_asked = None;
@@ -713,27 +742,13 @@ impl App {
                 self.apply_resize(cols, rows);
             }
         }
-        if had_overlay && self.view.overlay.is_none() {
-            self.reclaim_pane_size();
+        // A click on the preview needs the card until hit testing finishes.
+        if !hovering || !self.host_focused {
+            self.view.clear_turn_preview();
         }
-    }
-
-    // An overlay consumes the dismissal key locally. When returning to a
-    // smaller shared screen, reaffirm focus without typing into the program.
-    fn reclaim_pane_size(&mut self) {
-        if let Some(pane) = self.view.focused()
-            && self
-                .view
-                .model
-                .panes
-                .get(&pane)
-                .is_none_or(|p| p.pinned_size.is_none())
-            && let Some(screen) = self.view.screens.get(&pane)
-            && let Some(want) = self.attached.get(&pane)
-            && (screen.size.cols, screen.size.rows) < (want.cols, want.rows)
-        {
-            self.focus_sent = None;
-        }
+        // The phone can have resized the pane before its frame reaches us.
+        // Reaffirm focus after a local action and let the daemon size the pane.
+        self.repeat_focus |= returning && self.view.overlay.is_none();
     }
 
     /// Brings `self.area` and the layout class in step with the live terminal
@@ -748,6 +763,7 @@ impl App {
     }
 
     fn apply_resize(&mut self, cols: u16, rows: u16) {
+        self.view.clear_turn_preview();
         self.area = Rect::new(0, 0, cols, rows);
         self.view.cols = cols;
         self.redraw = true;
@@ -772,10 +788,10 @@ impl App {
 
     /// Sends input to `pane`.
     fn input(&mut self, pane: PaneId, input: InputEvent) {
-        let Some(view) = self.attached.get(&pane).copied() else {
+        let Some((at, view)) = self.attached.get(&pane).copied() else {
             return;
         };
-        self.send(&ClientMsg::Input { pane, view, input });
+        self.send_to(at, &ClientMsg::Input { pane, view, input });
     }
 
     /// Brings back what this window's view showed, then keeps its record

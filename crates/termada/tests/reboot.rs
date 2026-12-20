@@ -155,6 +155,12 @@ fn two_resumable(d: &Daemon) -> (PaneId, PaneId) {
     (first, second)
 }
 
+// The echoed command has no timestamp. A shell without line editing, such
+// as dash, can leave its prompt on the same line as the actual output.
+fn started_at(line: &str) -> Option<f64> {
+    line.split_once("started-at ")?.1.trim().parse().ok()
+}
+
 #[test]
 fn resume_argv_staggered() {
     let mut d = Daemon::start();
@@ -162,12 +168,7 @@ fn resume_argv_staggered() {
 
     reboot(&mut d);
     let started = |pane| {
-        // The command typed into the shell shows first; the time follows,
-        // after the prompt in a shell without line editing, such as dash.
-        let output = |t: &str| {
-            t.lines()
-                .find_map(|l| l.split_once("started-at ")?.1.trim().parse::<f64>().ok())
-        };
+        let output = |text: &str| text.lines().find_map(started_at);
         let text = read_until(d.path(), pane, |t| output(t).is_some());
         output(&text).unwrap()
     };
@@ -177,6 +178,31 @@ fn resume_argv_staggered() {
         "resumes started {:.2} s apart",
         (a - b).abs()
     );
+}
+
+#[test]
+fn a_window_opened_during_restore_shows_the_program_when_its_turn_comes() {
+    let mut d = Daemon::start();
+    let (a, b) = two_resumable(&d);
+    std::fs::write(
+        d.path().join("config.toml"),
+        "[session]\nstartup_per_agent_delay_ms = 12000\n",
+    )
+    .unwrap();
+    reboot(&mut d);
+    let mut c = Client::ready(&d.sock());
+    let model = c.wait_model(Duration::from_secs(5), |m| {
+        running(m, a).is_some() != running(m, b).is_some()
+    });
+    let waiting = if running(&model, a).is_some() { b } else { a };
+    c.attach(waiting, common::SMALL);
+    c.send(&termada_proto::ClientMsg::ViewSize {
+        pane: waiting,
+        view: common::BIG,
+    });
+    c.wait_screen(waiting, Duration::from_secs(20), |s| {
+        s.size == common::BIG && s.lines().iter().any(|line| started_at(line).is_some())
+    });
 }
 
 #[test]

@@ -3,6 +3,31 @@
 use super::*;
 
 impl App {
+    /// A disappearing terminal cannot rely on the Link thread running
+    /// after process exit. Give all reachable machines one shared deadline.
+    pub(super) fn finish_links(&mut self, rx: &Receiver<AppEvent>) {
+        let mut waiting: HashSet<_> = self
+            .machines
+            .iter()
+            .filter_map(|m| m.conn.as_ref())
+            .filter(|conn| conn.finish_link())
+            .map(|conn| conn.id)
+            .collect();
+        let deadline = Instant::now() + Duration::from_millis(300);
+        while !waiting.is_empty()
+            && let Some(left) = deadline.checked_duration_since(Instant::now())
+            && let Ok(event) = rx.recv_timeout(left)
+        {
+            match event {
+                AppEvent::Disconnected(id) => {
+                    waiting.remove(&id);
+                }
+                AppEvent::TerminalClosed => self.terminal_closed = true,
+                _ => {}
+            }
+        }
+    }
+
     /// Sends `msg` to the machine that owns what it names.
     pub(super) fn send(&mut self, msg: &ClientMsg) {
         if let Some(at) = self.route(msg) {
@@ -162,9 +187,6 @@ impl App {
         // The old connection's reader is ignored from here on.
         machine.current.store(0, Ordering::Relaxed);
         self.forget_attachments(index);
-        if self.shown_sent.is_some_and(|(at, _)| at == index) {
-            self.shown_sent = None;
-        }
         self.paste_lost(index);
         self.briefing_lost(index);
         self.search_lost(index);

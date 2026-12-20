@@ -106,6 +106,19 @@ pub(crate) fn restore_terminal() {
 /// Forwards the terminal's keys, mouse and resizes to the main loop. Fails
 /// only when the thread cannot start.
 pub(super) fn spawn_input(tx: Sender<AppEvent>) -> io::Result<()> {
+    // Closing a terminal sends SIGHUP before the input reader can report EOF.
+    #[cfg(unix)]
+    {
+        let mut hangups = signal_hook::iterator::Signals::new([signal_hook::consts::SIGHUP])?;
+        let events = tx.clone();
+        std::thread::Builder::new()
+            .name("terminal-hangup".into())
+            .spawn(move || {
+                if hangups.forever().next().is_some() {
+                    let _ = events.send(AppEvent::TerminalClosed);
+                }
+            })?;
+    }
     std::thread::Builder::new()
         .name("input".into())
         .spawn(move || {
@@ -125,6 +138,7 @@ pub(super) fn spawn_input(tx: Sender<AppEvent>) -> io::Result<()> {
                     return;
                 }
             }
+            let _ = tx.send(AppEvent::TerminalClosed);
         })
         .map(drop)
 }

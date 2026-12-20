@@ -511,6 +511,12 @@ fn margin_clicks_stay_out_of_the_program() {
     };
     assert_eq!(control::mouse(&mut view, AREA, click(20, 1)), vec![]);
     assert_eq!(control::mouse(&mut view, AREA, click(3, 7)), vec![]);
+    // A resize or a closing popup can put the release back inside the grid.
+    let release = MouseInput {
+        kind: MouseKind::Up(MouseButton::Left),
+        ..click(3, 1)
+    };
+    assert!(control::mouse(&mut view, AREA, release).is_empty());
     // In the grid the press waits: the mouse coming up on the same cell
     // makes it the program's click.
     assert_eq!(control::mouse(&mut view, AREA, click(3, 1)), vec![]);
@@ -524,14 +530,7 @@ fn margin_clicks_stay_out_of_the_program() {
         ..down
     };
     assert_eq!(
-        control::mouse(
-            &mut view,
-            AREA,
-            MouseInput {
-                kind: MouseKind::Up(MouseButton::Left),
-                ..click(3, 1)
-            }
-        ),
+        control::mouse(&mut view, AREA, release),
         vec![
             Effect::Input(pane, InputEvent::Mouse(down)),
             Effect::Input(pane, InputEvent::Mouse(up)),

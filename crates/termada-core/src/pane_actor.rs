@@ -96,11 +96,6 @@ impl PaneHandle {
         Some(self.agent_pid.load(Ordering::Relaxed)).filter(|pid| *pid > 0)
     }
 
-    /// True when both handles reach the same thread.
-    pub fn same(&self, other: &PaneHandle) -> bool {
-        Arc::ptr_eq(&self.wake, &other.wake)
-    }
-
     /// Queues a command for the pane's thread. False if the thread has ended.
     pub fn send(&self, cmd: PaneCmd) -> bool {
         if self.tx.send(cmd).is_err() {
@@ -604,6 +599,7 @@ impl Actor {
             }
             PaneCmd::Attach { from, view } => {
                 self.views.insert(from, view);
+                self.reclaim_size(from);
                 self.resize_for_views();
             }
             PaneCmd::Detach { from } => {
@@ -641,20 +637,11 @@ impl Actor {
                 // because full-screen TUIs cannot reflow locally.
                 if let InputEvent::Focus(focused) = input {
                     let had_focus = self.has_focus();
-                    let previous = self.focus.insert(from, focused);
-                    match (previous, focused) {
-                        (Some(false), true) => self.set_active(Some(from)),
-                        (_, false) if self.active == Some(from) => self.set_active(None),
-                        // Recovery can repeat the initial focus. A reaffirmation
-                        // may expand a pane after a popup, never shrink it.
-                        (Some(true), true)
-                            if self.views.get(&from).is_some_and(|view| {
-                                (view.cols, view.rows) > (self.size.cols, self.size.rows)
-                            }) =>
-                        {
-                            self.set_active(Some(from))
-                        }
-                        _ => {}
+                    self.focus.insert(from, focused);
+                    if focused {
+                        self.reclaim_size(from);
+                    } else if self.active == Some(from) {
+                        self.set_active(None);
                     }
                     if had_focus != self.has_focus() {
                         self.write_focus(!had_focus);

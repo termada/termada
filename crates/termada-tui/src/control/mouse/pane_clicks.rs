@@ -311,6 +311,9 @@ pub(super) fn pane(view: &mut ClientView, area: Rect, m: MouseInput, at: Positio
             }
             effects
         }
+        // selection_drag already sent both halves of a program click. A
+        // release left over from a popup or the margin belongs to the window.
+        MouseKind::Drag(MouseButton::Left) | MouseKind::Up(MouseButton::Left) => Vec::new(),
         _ if tracking => vec![Effect::Input(pane, local)],
         MouseKind::ScrollUp | MouseKind::ScrollDown => {
             let lines = i32::from(view.config.config.ui.mouse_scroll_lines);
