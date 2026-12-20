@@ -969,8 +969,10 @@ fn mcp_orchestration_queues_reads_inbox_and_wakes_wait_without_deadlock() {
         beta_res_reply.display()
     );
 
-    let alpha = open(&mut c, home, &["sh", "-c", &alpha_script]);
-    let beta = open(&mut c, home, &["sh", "-c", &beta_script]);
+    // Start Bash directly. On macOS, sh can hand off to Bash after the
+    // first observation, clearing the agent that just reported in the pane.
+    let alpha = open(&mut c, home, &["bash", "-c", &alpha_script]);
+    let beta = open(&mut c, home, &["bash", "-c", &beta_script]);
     c.command(Command::PaneRename {
         pane: alpha,
         label: Some("alpha".into()),
