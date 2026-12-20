@@ -597,6 +597,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_departed_window_keeps_its_typing_and_loses_focus() -> Result<(), &'static str> {
+        let panes = Panes::default();
+        let pane = PaneId::new();
+        let _window = panes.watch(pane).ok_or("pane registry unavailable")?;
+        for from in [1, 2] {
+            panes.set_view(pane, from, Some(DEFAULT_SIZE));
+        }
+        let send = |from, input| panes.send_or_hold(pane, PaneCmd::Input { from, input });
+        send(1, InputEvent::Focus(true));
+        send(1, InputEvent::Paste("hello".into()));
+        send(2, InputEvent::Focus(true));
+        panes.set_view(pane, 1, None);
+
+        let registry = panes.0.read().map_err(|_| "pane registry unavailable")?;
+        let held = &registry.panes[&pane].held;
+        assert!(
+            matches!(
+                held.as_slice(),
+                [
+                    PaneCmd::Input { from: 1, input: InputEvent::Paste(text) },
+                    PaneCmd::Input { from: 2, input: InputEvent::Focus(true) }
+                ] if text == "hello"
+            ),
+            "{held:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn shell_mode_decides_the_login_flag() {
         let zsh = |shell_mode| TerminalConfig {
             default_shell: "/bin/zsh".into(),

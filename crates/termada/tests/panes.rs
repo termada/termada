@@ -727,54 +727,6 @@ fn growing_height_at_the_same_width_updates_pty_size_and_triggers_sigwinch() {
 }
 
 #[test]
-fn a_starting_program_does_not_inherit_focus_from_a_departed_window() {
-    let d = Daemon::start();
-    let mut leaving = Client::ready(&d.sock());
-    let mut watching = Client::ready(&d.sock());
-    // Hold the program at its settings read until the window has left.
-    let config = d.path().join("config.toml");
-    assert!(
-        Process::new("mkfifo")
-            .arg(&config)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let gate = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&config)
-        .unwrap();
-    let pane = open(
-        &mut leaving,
-        d.path(),
-        &[
-            "sh",
-            "-c",
-            "stty raw -echo; printf '\\033[?1004hready\\r\\n'; dd bs=1 count=1 2>/dev/null | od -An -c; sleep 60",
-        ],
-    );
-    leaving.attach(pane, SMALL);
-    leaving.send(&ClientMsg::Input {
-        pane,
-        view: SMALL,
-        input: termada_proto::InputEvent::Focus(true),
-    });
-    leaving.send(&ClientMsg::Detach { pane });
-    leaving.wait_model(SECOND, |m| {
-        m.panes[&pane].status == termada_proto::PaneStatus::Starting
-    });
-    std::fs::remove_file(config).unwrap();
-    drop(gate);
-
-    watching.attach(pane, BIG);
-    watching.wait_screen(pane, 5 * SECOND, |s| s.line(0).contains("ready"));
-    watching.type_text(pane, BIG, "x");
-    let s = watching.wait_screen(pane, 5 * SECOND, |s| !s.line(1).trim().is_empty());
-    assert_eq!(s.line(1).trim(), "x");
-}
-
-#[test]
 fn a_program_that_listens_late_hears_it_has_focus() {
     let d = Daemon::start();
     let mut c = Client::ready(&d.sock());
