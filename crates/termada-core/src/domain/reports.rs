@@ -10,8 +10,8 @@ use std::path::PathBuf;
 
 use termada_proto::{
     AgentState, Check, Command, Event, Model, PaneId, PaneReport, PaneStatus, Pending, PendingKind,
-    Plan, ReportBody, Request, RequestId, RequestStatus, ResolvedHow, Session, StateSource,
-    Subagent, Turn, TurnId, TurnPhase, Unplaced,
+    Plan, Question, ReportBody, Request, RequestId, RequestMatch, RequestStatus, ResolvedHow,
+    Session, StateSource, Subagent, Turn, TurnId, TurnPhase, Unplaced,
 };
 
 use super::decide;
@@ -20,16 +20,87 @@ use super::requests::{cancel_moot_requests, moved_past};
 use super::turns::{
     HOLD_MARGIN_S, TurnReport, activity_turns, ends_another_turn, identify, resume_for, turn_edges,
 };
-use crate::detection::Observation;
+use crate::detection::{Blocker, Observation};
+
+/// An individually addressed question stays open independently of any
+/// foreground dialog. Its reply names the item, even when titles repeat.
+fn background_question(questions: &[Question], matcher: &RequestMatch) -> bool {
+    matches!((questions, &matcher.input_digest), ([item], Some(key))
+        if *key == termada_agents::hooks::question_key(&item.id))
+}
+
+fn dialog_requests(
+    model: &Model,
+    session: termada_proto::SessionId,
+) -> impl Iterator<Item = &Request> {
+    model
+        .open_requests(session)
+        .filter(|r| !background_question(&r.questions, &r.matcher))
+}
+
+/// A live dialog can appear before its hook. Once identified it cannot
+/// transfer its dismissal to the next request during a redraw.
+pub enum Dialog {
+    Unreported,
+    Bound(RequestId),
+    Ambiguous,
+}
+
+impl Dialog {
+    fn key_permission(request: &Request) -> bool {
+        request.kind == termada_proto::RequestKind::Permission
+            && request.answer_by == termada_proto::AnswerBy::Keys
+    }
+
+    pub fn visible(model: &Model, pane: PaneId, blocker: Blocker) -> Option<Self> {
+        let session = model.session_in(pane)?;
+        let mut open = dialog_requests(model, session.id);
+        match (open.next(), open.next()) {
+            (Some(r), None)
+                if session.activity == AgentState::Blocked
+                    || (blocker == Blocker::Prompt && Self::key_permission(r)) =>
+            {
+                Some(Self::Bound(r.id))
+            }
+            _ if blocker == Blocker::Title => None,
+            (None, _) => Some(Self::Unreported),
+            _ => Some(Self::Ambiguous),
+        }
+    }
+
+    pub fn opened(&mut self, request: &Request) {
+        if matches!(self, Self::Unreported)
+            && !background_question(&request.questions, &request.matcher)
+        {
+            *self = if Self::key_permission(request) {
+                Self::Bound(request.id)
+            } else {
+                Self::Ambiguous
+            };
+        }
+    }
+
+    pub fn request(&self) -> Option<RequestId> {
+        match self {
+            Self::Bound(id) => Some(*id),
+            _ => None,
+        }
+    }
+}
 
 /// The events a pane's observation produces. A different agent, or none,
 /// in the foreground clears the session's identity and everything reported
 /// for it. The same agent taking the foreground keeps what its integration
 /// reported, since detection can notice the change after the first report.
-/// A screen guess is recorded only while no integration reports for the
-/// session, and only when it changes the state.
-pub fn observe(model: &Model, obs: &Observation, now_ms: i64) -> Vec<Event> {
-    let events = cancel_moot_requests(model, observe_screen(model, obs, now_ms), now_ms);
+/// Hooks own activity. A live dialog can still ask for attention and its
+/// dismissal can settle a request that has no answering hook.
+pub fn observe(
+    model: &Model,
+    obs: &Observation,
+    shown: Option<RequestId>,
+    now_ms: i64,
+) -> Vec<Event> {
+    let events = cancel_moot_requests(model, observe_screen(model, obs, shown, now_ms), now_ms);
     let events = confirm_deliveries(model, events, now_ms);
     let mut events = activity_turns(model, events, now_ms);
     events.extend(agent_folder(model, obs));
@@ -46,7 +117,12 @@ fn agent_folder(model: &Model, obs: &Observation) -> Option<Event> {
     })
 }
 
-fn observe_screen(model: &Model, obs: &Observation, now_ms: i64) -> Vec<Event> {
+fn observe_screen(
+    model: &Model,
+    obs: &Observation,
+    shown: Option<RequestId>,
+    now_ms: i64,
+) -> Vec<Event> {
     let Some(session) = model.session_in(obs.pane) else {
         return Vec::new();
     };
@@ -93,66 +169,73 @@ fn observe_screen(model: &Model, obs: &Observation, now_ms: i64) -> Vec<Event> {
             at_ms: now_ms,
         });
     }
-    // Esc, then an idle screen: the agent was interrupted, which its
-    // integration may never report. Its next report wins again.
-    if obs.after_escape
-        && reported
-        && obs.state == Some(AgentState::Idle)
-        && matches!(activity, AgentState::Working | AgentState::Blocked)
+    if !reported || agent != obs.agent.as_ref() {
+        return events;
+    }
+    // A visible prompt is enough to draw attention, never to offer an
+    // answer. Only an integration can supply an answerable request.
+    if obs.blocker.is_some() {
+        events.extend(screen_prompt(session, now_ms));
+        return events;
+    }
+    if session
+        .pending
+        .as_ref()
+        .is_some_and(|p| p.kind == PendingKind::Other)
     {
+        events.push(Event::SessionPending {
+            session: session.id,
+            pending: None,
+            at_ms: now_ms,
+        });
+    }
+    let Some(state @ (AgentState::Idle | AgentState::Working)) = obs.state else {
+        return events;
+    };
+    let interrupted = obs.after_escape
+        && state == AgentState::Idle
+        && matches!(activity, AgentState::Working | AgentState::Blocked);
+    if interrupted {
         events.extend(
             model
                 .open_requests(session.id)
                 .map(|r| moved_past(r, RequestStatus::Cancelled, now_ms)),
         );
-        events.push(Event::SessionActivity {
-            session: session.id,
-            state: AgentState::Idle,
-            source: StateSource::ScreenGuess,
-            report_source: session.report_source.clone(),
-            at_ms: now_ms,
-        });
-    }
-    // The dialog closed on the prompt: a denial that ends the turn reports
-    // nothing. Its next report wins again.
-    if obs.dialog_closed && !obs.after_escape && reported && activity == AgentState::Blocked {
-        events.extend(
-            model
-                .open_requests(session.id)
-                .map(|r| moved_past(r, RequestStatus::AnsweredInAgent, now_ms)),
-        );
-        events.push(Event::SessionActivity {
-            session: session.id,
-            state: AgentState::Idle,
-            source: StateSource::ScreenGuess,
-            report_source: session.report_source.clone(),
-            at_ms: now_ms,
-        });
-    }
-    // Working again while it needed you: the agent took an answer given in
-    // its own dialog. A denial or time-out there reports nothing, and an
-    // allowed tool reports only when it finishes. Its next report wins
-    // again.
-    let open: Vec<&Request> = model.open_requests(session.id).collect();
-    if reported
-        && obs.state == Some(AgentState::Working)
-        && (activity == AgentState::Blocked || !open.is_empty())
-    {
-        events.extend(
-            open.into_iter()
-                .map(|r| moved_past(r, RequestStatus::AnsweredInAgent, now_ms)),
-        );
-        if activity != AgentState::Working {
-            events.push(Event::SessionActivity {
-                session: session.id,
-                state: AgentState::Working,
-                source: StateSource::ScreenGuess,
-                report_source: session.report_source.clone(),
-                at_ms: now_ms,
-            });
+    } else if obs.dialog_closed {
+        // A tool may have finished while its dialog was being redrawn.
+        // Its successor must never inherit the dismissal.
+        let mut open = dialog_requests(model, session.id);
+        if let Some(request) = open.next() {
+            if Some(request.id) != shown || open.next().is_some() {
+                return events;
+            }
+            events.push(moved_past(request, RequestStatus::AnsweredInAgent, now_ms));
         }
     }
+    if interrupted || (obs.dialog_closed && activity == AgentState::Blocked) {
+        events.push(Event::SessionActivity {
+            session: session.id,
+            state,
+            source: StateSource::ScreenGuess,
+            report_source: session.report_source.clone(),
+            at_ms: now_ms,
+        });
+    }
     events
+}
+
+fn screen_prompt(session: &Session, now_ms: i64) -> Option<Event> {
+    (session.pending.is_none()
+        && !matches!(session.activity, AgentState::Blocked | AgentState::Failed))
+    .then_some(Event::SessionPending {
+        session: session.id,
+        pending: Some(Pending {
+            kind: PendingKind::Other,
+            message: None,
+            since_ms: now_ms,
+        }),
+        at_ms: now_ms,
+    })
 }
 
 /// Marks working agents that have been silent for `after_ms`: no output
@@ -230,8 +313,12 @@ pub fn named(model: &Model, session: termada_proto::SessionId, title: String) ->
 /// The events a pane report produces. Staleness is judged before this runs.
 /// Each event is applied to a scratch copy as it is made, so later checks see
 /// the session as the earlier events left it.
-pub fn report(model: &Model, report: &PaneReport, now_ms: i64) -> Vec<Event> {
-    let mut events = cancel_moot_requests(model, report_events(model, report, now_ms), now_ms);
+pub fn report(model: &Model, report: &PaneReport, dialog_visible: bool, now_ms: i64) -> Vec<Event> {
+    let mut events = cancel_moot_requests(
+        model,
+        report_events(model, report, dialog_visible, now_ms),
+        now_ms,
+    );
     events.extend(deliver_notice(model, report, &events));
     let events = confirm_deliveries(model, events, now_ms);
     activity_turns(model, events, now_ms)

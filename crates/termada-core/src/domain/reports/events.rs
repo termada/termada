@@ -27,7 +27,12 @@ impl Reporting<'_> {
     }
 }
 
-pub(super) fn report_events(model: &Model, report: &PaneReport, now_ms: i64) -> Vec<Event> {
+pub(super) fn report_events(
+    model: &Model,
+    report: &PaneReport,
+    dialog_visible: bool,
+    now_ms: i64,
+) -> Vec<Event> {
     let Some(session) = model.session_in(report.pane).map(|s| s.id) else {
         return Vec::new();
     };
@@ -96,6 +101,21 @@ pub(super) fn report_events(model: &Model, report: &PaneReport, now_ms: i64) -> 
         ReportBody::Pr { .. } | ReportBody::PrCandidate(_) => {}
         ReportBody::Released { .. } => released(&mut r, report, &current),
         ReportBody::Subagent { .. } => subagent(&mut r, report, &current),
+    }
+    // Answering a question need not dismiss a separate on-screen prompt.
+    if dialog_visible
+        && !r.out.is_empty()
+        && matches!(
+            report.body,
+            ReportBody::RequestResolved { .. }
+                | ReportBody::Agent {
+                    state: AgentState::Working,
+                    ..
+                }
+        )
+        && let Some(cur) = r.scratch.sessions.get(&session)
+    {
+        r.out.extend(screen_prompt(cur, now_ms));
     }
     r.out
 }
@@ -240,16 +260,30 @@ fn turn(r: &mut Reporting<'_>, report: &PaneReport) {
     let session = r.session;
     let now_ms = r.now_ms;
     let ReportBody::Turn {
+        agent_session_id,
         phase,
         summary,
         error,
         turn_id,
         prompt,
-        ..
     } = &report.body
     else {
         return;
     };
+    // A steer or an answer can arrive as another prompt on the same turn.
+    // Its checkpoint and the other outstanding questions still apply.
+    if *phase == TurnPhase::Start
+        && let (Some(conversation), Some(id)) = (agent_session_id, turn_id)
+        && !conversation.is_empty()
+        && !id.is_empty()
+        && r.scratch.sessions[&session].agent_session_id.as_ref() == Some(conversation)
+        && r.scratch
+            .open_turn(session)
+            .and_then(|t| t.agent_turn_id.as_ref())
+            == Some(id)
+    {
+        return;
+    }
     let report = TurnReport {
         phase: *phase,
         agent_turn_id: turn_id.clone(),
@@ -331,6 +365,25 @@ fn request(r: &mut Reporting<'_>, report: &PaneReport) {
     else {
         return;
     };
+    // A redelivered item is the same question even after its answer.
+    // Ordinary requests can repeat the same tool input in a single turn.
+    if background_question(questions, matcher) {
+        let model = &r.scratch;
+        if model
+            .requests
+            .values()
+            .any(|q| q.session == session && q.matcher == *matcher)
+            || model.sessions[&session]
+                .agent_session_id
+                .as_ref()
+                .is_some_and(|id| Some(id) != matcher.agent_session_id.as_ref())
+            || model.turns.values().any(|t| {
+                t.session == session && t.ended_ms.is_some() && t.agent_turn_id == matcher.turn_id
+            })
+        {
+            return;
+        }
+    }
     let request = Request {
         id: RequestId::new(),
         pane: report.pane,

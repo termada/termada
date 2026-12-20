@@ -179,6 +179,7 @@ pub fn spawn(
         checked_tx,
         last_report: HashMap::new(),
         last_boundary: HashMap::new(),
+        dialogs: HashMap::new(),
         recent_hooks: VecDeque::new(),
         waiters: HashMap::new(),
         delivering: HashSet::new(),
@@ -209,6 +210,8 @@ struct Core {
     last_report: HashMap<(PaneId, String), u64>,
     /// Sender sequence of the last durable turn boundary in each conversation.
     last_boundary: HashMap<(PaneId, String), u64>,
+    /// Visible dialogs, with the request the pane was blocked on, if known.
+    dialogs: HashMap<PaneId, crate::domain::Dialog>,
     /// Recent command hooks that an earlier hook still in flight must respect.
     recent_hooks: VecDeque<hooks::CommandHook>,
     /// Integrations waiting on a request's connection for its answer.
@@ -526,6 +529,10 @@ impl Core {
                 }),
             _ => None,
         };
+        let screen_prompt = self
+            .dialogs
+            .get(&report.pane)
+            .is_some_and(|d| d.request().is_none());
         let (known_tx, known) = std::sync::mpsc::channel();
         let (edits_tx, edits) = std::sync::mpsc::channel();
         let (steer_tx, steer_rx) = std::sync::mpsc::channel();
@@ -539,7 +546,7 @@ impl Core {
                 }
                 // Any report is a sign of life: it ends a quiet mark.
                 let mut events = crate::domain::heard(model, report.pane);
-                events.extend(crate::domain::report(model, &report, now));
+                events.extend(crate::domain::report(model, &report, screen_prompt, now));
                 if let Some((text, delivered)) = crate::domain::steer_on_report(model, &report, now)
                 {
                     let _ = steer_tx.send(text);
@@ -655,6 +662,7 @@ impl Core {
                     self.start_pane(*pane, typed.clone()).await;
                 }
                 Event::PaneExited { pane, .. } => {
+                    self.dialogs.remove(pane);
                     self.last_boundary.retain(|(p, _), _| p != pane);
                     self.recent_hooks.retain(|entry| entry.pane != *pane);
                     let _ = self.facts_tx.send(Fact::OpenShell {
@@ -668,6 +676,11 @@ impl Core {
                 }
                 Event::SessionArchived { archived } => self.drop_attachments(archived.session.id),
                 Event::ArchivedDeleted { session } => self.drop_attachments(*session),
+                Event::RequestOpened { request } => {
+                    if let Some(dialog) = self.dialogs.get_mut(&request.pane) {
+                        dialog.opened(request);
+                    }
+                }
                 Event::RequestResolved { id, resolution } => {
                     if let Some(waiter) = self.waiters.remove(id) {
                         let answer = (resolution.status == RequestStatus::Answered)
@@ -684,6 +697,7 @@ impl Core {
                 }
                 Event::PaneClosed { pane } => {
                     self.runtime.ending.clear(*pane);
+                    self.dialogs.remove(pane);
                     self.last_report.retain(|(p, _), _| p != pane);
                     self.last_boundary.retain(|(p, _), _| p != pane);
                     self.recent_hooks.retain(|entry| entry.pane != *pane);

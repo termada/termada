@@ -859,6 +859,100 @@ fn a_command_only_clears_an_unambiguous_approval_in_its_own_turn() {
 }
 
 #[test]
+fn read_agent_shows_the_oldest_open_question_until_it_is_answered() {
+    use serde_json::json;
+
+    let d = Daemon::start();
+    let mut c = Client::ready(&d.sock());
+    let pane = open(&mut c, d.path(), common::STAND_IN);
+    let hook = |event| codex_hook(&pane_sock(&d), pane, "t1", event);
+    hook(json!({"hook_event_name":"UserPromptSubmit", "prompt":"Plan a trip"}));
+    for (id, title, option) in [("q1", "When?", "Friday"), ("q2", "Where?", "Paris")] {
+        hook(json!({
+            "hook_event_name":"PostToolUse", "tool_name":"request_user_input_async",
+            "tool_use_id":id, "tool_input":{"questions":[{"title":title,"options":[option]}]},
+            "tool_response":{"accepted":true}
+        }));
+    }
+    let check = |title: &str, choice: &str, other: &str| {
+        let (text, error) = common::mcp_tool(
+            d.path(),
+            "read_agent",
+            json!({"agent":pane.to_string(), "screen_lines":0}),
+        );
+        assert!(
+            !error && text.contains(title) && text.contains(choice),
+            "{text}"
+        );
+        assert!(!text.contains(other), "{text}");
+    };
+    check("When?", "Friday", "Where?");
+    let reply = json!([{
+        "questionItemId":json!(["request_user_input_async","q1",0]).to_string(),
+        "question":"When?", "answer":"Friday"
+    }]);
+    hook(json!({
+        "hook_event_name":"UserPromptSubmit",
+        "prompt":format!("<send_user_message_question_reply>{reply}</send_user_message_question_reply>")
+    }));
+    check("Where?", "Paris", "When?");
+}
+
+#[test]
+fn an_earlier_turn_cannot_interrupt_the_current_turn_or_its_question() {
+    use serde_json::json;
+    let d = Daemon::start();
+    let mut c = Client::ready(&d.sock());
+    for delayed in [
+        json!({"hook_event_name":"UserPromptSubmit","prompt":"Check the time too"}),
+        json!({"hook_event_name":"Stop","last_assistant_message":"Done"}),
+        json!({"hook_event_name":"SessionStart","session_id":"previous","source":"resume"}),
+    ] {
+        let pane = open(&mut c, d.path(), common::STAND_IN);
+        delayed_hook(
+            &d,
+            pane,
+            delayed,
+            vec![
+                (
+                    "t2",
+                    json!({"hook_event_name":"UserPromptSubmit","prompt":"Plan a trip"}),
+                ),
+                (
+                    "t2",
+                    json!({"hook_event_name":"PostToolUse","tool_name":"request_user_input_async",
+                "tool_use_id":"q1","tool_input":{"questions":[{"title":"Where?"}]},
+                "tool_response":{"accepted":true}}),
+                ),
+                // A child can report work before it appears on the parent's list.
+                (
+                    "child-turn",
+                    json!({"hook_event_name":"PreToolUse","agent_id":"child","agent_type":"worker",
+                    "session_id":"child","tool_name":"shell"}),
+                ),
+                // Some agents report cancellation only after the new prompt.
+                (
+                    "t1",
+                    json!({"hook_event_name":"Stop","last_assistant_message":"Cancelled"}),
+                ),
+            ],
+        );
+        let (_, model) = c.snapshot();
+        let s = session(&model, pane);
+        assert_eq!(
+            s.agent_session_id.as_deref(),
+            Some(pane.to_string().as_str())
+        );
+        assert_eq!(
+            model.open_turn(s.id).unwrap().agent_turn_id.as_deref(),
+            Some("t2")
+        );
+        assert_eq!(s.activity, AgentState::Working);
+        assert_eq!(model.open_requests(s.id).count(), 1);
+    }
+}
+
+#[test]
 fn hook_reports_a_letta_session() {
     let d = Daemon::start();
     let mut c = Client::ready(&d.sock());

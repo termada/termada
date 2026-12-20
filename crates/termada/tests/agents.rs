@@ -218,6 +218,57 @@ fn status(c: &mut Client) -> RequestStatus {
 }
 
 #[test]
+fn a_command_dialog_needs_attention_even_with_a_working_title() {
+    let d = Daemon::start();
+    let mut c = Client::ready(&d.sock());
+    let fake = fake_codex(
+        d.path(),
+        "date",
+        r#"printf '\033[2J\033[H\033]2;⠸ project\007'
+           "$TERMADA_BIN_PATH" pane report-agent --agent codex --state working --source test
+           read -r _
+           printf 'Would you like to run the following command?\n$ date\n› 1. Yes, proceed (y)\nPress enter to confirm or esc to cancel\n'
+           read -r _
+           printf '%s\n' '{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"date"}}' |
+             "$TERMADA_BIN_PATH" pane hook codex
+           read -r _
+           printf '\033[2J\033[H• Working (3s • esc to interrupt)\n› Ask anything\n'"#,
+    );
+    let pane = open(&mut c, d.path(), &[&fake]);
+    let size = termada_proto::Size { cols: 46, rows: 30 };
+    c.attach(pane, size);
+    let wait = Duration::from_secs(5);
+    c.wait_model(wait, |m| {
+        m.session_in(pane)
+            .is_some_and(|s| s.report_source.as_deref() == Some("test"))
+    });
+    let enter = termada_proto::KeyInput::press(termada_proto::KeyCode::Enter);
+    c.key(pane, size, enter.clone());
+    c.wait_screen(pane, wait, |s| s.shows("Press enter to confirm"));
+    let model = c.wait_model(wait, |m| {
+        m.session_in(pane).is_some_and(|s| s.pending.is_some())
+    });
+    assert!(
+        model.requests.is_empty(),
+        "a screen hint cannot accept answers"
+    );
+    // The request can arrive after the dialog. A denial can close it
+    // without a tool ever running.
+    c.key(pane, size, enter.clone());
+    c.wait_model(wait, |m| {
+        m.session_in(pane)
+            .is_some_and(|s| m.open_requests(s.id).count() == 1)
+    });
+    c.key(pane, size, enter);
+    c.wait_screen(pane, wait, |s| s.shows("Ask anything"));
+    c.wait_model(wait, |m| {
+        m.session_in(pane)
+            .is_some_and(|s| s.pending.is_none() && s.activity == AgentState::Working)
+    });
+    assert_eq!(status(&mut c), RequestStatus::AnsweredInAgent);
+}
+
+#[test]
 fn typed_answer_reaches_the_program() {
     let (d, mut c, pane) = asked("date", READ_KEY);
     let (_, out) = answer_allow(&d, &mut c);

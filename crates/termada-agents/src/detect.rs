@@ -851,11 +851,8 @@ const IDLE_HOLD_CAP: Duration = Duration::from_millis(700);
 /// Further idle readings that confirm the change before the cap.
 const IDLE_HOLD_CONFIRMATIONS: u8 = 3;
 
-/// Holds back a Working-to-plain-idle change until it is confirmed, so an
-/// agent redrawing between steps does not flicker to idle. Visible idle or
-/// blocker chrome, a new agent, or an exit pass at once. Blocked-to-idle is
-/// always held: it settles a waiting request, which one misread frame must
-/// not do.
+/// Waits out a repaint before publishing plain idle or dismissing a dialog.
+/// A single frame with just a spinning title cannot settle a request.
 #[derive(Debug, Default)]
 pub struct IdleHold {
     started: Option<Instant>,
@@ -877,12 +874,10 @@ impl IdleHold {
         now: Instant,
     ) -> bool {
         let plain_idle_after_work =
-            previous == AgentState::Working && !next.visible_idle && !next.visible_blocker;
-        let idle_after_dialog = previous == AgentState::Blocked;
-        if next.state != AgentState::Idle
-            || agent_changed
-            || !(plain_idle_after_work || idle_after_dialog)
-        {
+            previous == AgentState::Working && next.state == AgentState::Idle && !next.visible_idle;
+        let dialog_gone = previous == AgentState::Blocked
+            && matches!(next.state, AgentState::Idle | AgentState::Working);
+        if agent_changed || next.visible_blocker || !(plain_idle_after_work || dialog_gone) {
             *self = Self::default();
             return false;
         }

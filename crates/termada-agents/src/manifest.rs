@@ -85,6 +85,8 @@ pub struct Detection {
     pub visible_idle: bool,
     /// Live chrome asking the user is visible.
     pub visible_blocker: bool,
+    /// The terminal itself shows a prompt, independent of its title.
+    pub screen_blocker: bool,
     /// Live working chrome is visible.
     pub visible_working: bool,
 }
@@ -98,6 +100,7 @@ impl Detection {
             skip_state_update: false,
             visible_idle: false,
             visible_blocker: false,
+            screen_blocker: false,
             visible_working: false,
         }
     }
@@ -395,6 +398,7 @@ impl Manifest {
     /// priority wins (the first listed on a tie); no match falls back to idle.
     pub fn evaluate(&self, input: Input<'_>) -> Detection {
         let mut matched: Option<&ManifestRule> = None;
+        let mut screen: Option<&ManifestRule> = None;
         for (rule, gate) in self.rules.iter().zip(&self.compiled) {
             let text = region(input, &rule.region);
             if !gate_matches(gate, text, &text.to_lowercase()) {
@@ -403,17 +407,29 @@ impl Manifest {
             if matched.is_none_or(|m| m.priority < rule.priority) {
                 matched = Some(rule);
             }
+            // The title can still be spinning while the live screen asks
+            // a question. Respect the screen's own rule order, including viewers.
+            if !matches!(rule.region.trim(), "osc_title" | "osc_progress")
+                && screen.is_none_or(|m| m.priority < rule.priority)
+            {
+                screen = Some(rule);
+            }
         }
         let Some(rule) = matched else {
             return Detection::idle_fallback();
         };
         let state = rule.state.map_or(AgentState::Unknown, AgentState::from);
+        let screen_blocker =
+            screen.is_some_and(|r| r.visible_blocker && r.state == Some(ManifestState::Blocked));
         Detection {
             state,
             rule_id: Some(rule.id.clone()),
-            skip_state_update: rule.skip_state_update,
+            skip_state_update: rule.skip_state_update
+                || (state == AgentState::Working && screen.is_some_and(|r| r.skip_state_update)),
             visible_idle: rule.visible_idle && state == AgentState::Idle,
-            visible_blocker: rule.visible_blocker && state == AgentState::Blocked,
+            visible_blocker: (rule.visible_blocker && state == AgentState::Blocked)
+                || (state == AgentState::Working && screen_blocker),
+            screen_blocker,
             visible_working: rule.visible_working && state == AgentState::Working,
         }
     }

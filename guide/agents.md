@@ -379,6 +379,9 @@ when you ask it to.
   has changes, or while other panes are open in it.
 - `answer_request` answers a worker's questions, by the IDs and options
   `read_agent` shows, or denies what it asks, with what to do instead.
+  When several requests are open, `read_agent` shows the oldest one first,
+  just like the sidebar. If it asks you to answer in the pane, use the
+  agent's own prompt.
 - `submit_result` gives the result a message asked for.
 - `list_sessions` lists agents' sessions, one conversation each, newest
   first, on this machine and then on each paired one: those running in a
@@ -584,11 +587,12 @@ termada request answer <id> --choose <question>=<label>
 
 An ID can be cut to its first few characters, and `show` gives each
 question's ID. The first answer wins, wherever it comes from. `answer`
-exits with status 1 when the agent did not take the answer. An answer
-given in the agent's pane clears the row as soon as the agent is working
-again, even when its hooks say nothing until the tool finishes. If several
-approvals ask for the same command and Termada cannot tell which one
-finished, they may stay listed until the turn ends.
+exits with status 1 when the agent did not take the answer. A request
+clears when the agent reports the answer or Termada sees its dialog close.
+Another tool starting work leaves the request open. If several approvals
+ask for the same command and Termada cannot tell which one finished, they
+may stay listed until the turn ends. If Termada sees only the prompt on
+screen, the row still shows **Needs you**. Answer in the pane.
 
 How an answer reaches the agent depends on the agent:
 
@@ -600,7 +604,10 @@ How an answer reaches the agent depends on the agent:
   for the same command; otherwise it types nothing and asks you to answer
   in the terminal. Typing needs the prompt described in the agent's
   manifest (`[[prompts]]`). The built-in Codex manifest has none yet, so
-  Codex requests are answered in the pane for now.
+  Codex requests are answered in the pane for now. Questions still show
+  as **Needs you** when Codex keeps working. Press **Shift+Left** in the
+  pane to open them. Each reply clears its own question. If you skip a
+  question and Codex sends no reply, it may stay listed until the turn ends.
 
 ## Turns
 

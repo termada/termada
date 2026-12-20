@@ -1,7 +1,7 @@
 //! What comes from the program: reading its terminal and what it shows.
 
 use super::*;
-use termada_proto::ReportBody;
+use termada_proto::{AgentState, ReportBody};
 
 impl Actor {
     pub(super) fn scroll_offset(&self) -> u32 {
@@ -177,14 +177,26 @@ impl Actor {
         let (Some(detector), Some(_)) = (self.detector.as_mut(), self.master.as_ref()) else {
             return;
         };
-        let due = Instant::now() >= detector.due();
+        let now = Instant::now();
+        let status = (now >= detector.due())
+            .then(|| self.osc.take_status())
+            .flatten();
         let (term, osc) = (&self.term, &self.osc);
         let read = || ScreenText {
             screen: screen_text(term, 0),
             osc_title: osc.title().unwrap_or_default().to_owned(),
             osc_progress: osc.progress().unwrap_or_default().to_owned(),
+            program_blocked: status.as_ref().map(|s| {
+                matches!(
+                    s,
+                    osc::ProgramStatus::Reported {
+                        state: AgentState::Blocked,
+                        ..
+                    }
+                )
+            }),
         };
-        if let Some(obs) = detector.tick(Instant::now(), self.master_fd, read) {
+        if let Some(obs) = detector.tick(now, self.master_fd, read) {
             // The agent's folder is the pane's now, so the shell reporting
             // its own again later is news.
             if obs.cwd.is_some() {
@@ -197,15 +209,14 @@ impl Actor {
         // After the look, so a program that just took the terminal is not
         // cleared by the look that notices it. Once a look, so a program
         // flipping its status cannot flood the event log.
-        if due {
-            self.report_status();
+        if let Some(status) = status {
+            self.report_status(status);
         }
     }
 
     /// Passes on the program's newest OSC 7501 status as a report.
-    fn report_status(&mut self) {
-        let (Some(status), Some(detector)) = (self.osc.take_status(), self.detector.as_mut())
-        else {
+    fn report_status(&mut self, status: osc::ProgramStatus) {
+        let Some(detector) = self.detector.as_mut() else {
             return;
         };
         let body = match status {

@@ -19,6 +19,14 @@ const ESCAPE_WINDOW: Duration = Duration::from_secs(3);
 /// shell's start-up files run their programs.
 pub(crate) const RESUME_WAIT: Duration = Duration::from_secs(30);
 
+/// An attention title can refer to a background question. A live prompt
+/// can still need input after that question is answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Blocker {
+    Title,
+    Prompt,
+}
+
 /// What a pane saw, for the core to turn into events.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Observation {
@@ -39,7 +47,8 @@ pub struct Observation {
     /// The user pressed Esc in the pane in the last few seconds, so an idle
     /// screen means the agent was interrupted.
     pub after_escape: bool,
-    /// The screen showed the agent's dialog and now shows its prompt.
+    pub blocker: Option<Blocker>,
+    /// The agent's dialog gave way to its prompt or to work.
     pub dialog_closed: bool,
 }
 
@@ -55,6 +64,8 @@ pub struct ScreenText {
     pub osc_title: String,
     /// The last progress report.
     pub osc_progress: String,
+    /// A new OSC 7501 status, if one arrived since the last look.
+    pub program_blocked: Option<bool>,
 }
 
 /// One pane's detection state.
@@ -65,6 +76,8 @@ pub struct Detector {
     occupant: Option<Occupant>,
     agent: Option<AgentId>,
     state: Option<AgentState>,
+    blocker: Option<Blocker>,
+    program_blocked: bool,
     hold: IdleHold,
     next_tick: Instant,
     last_job: Instant,
@@ -88,6 +101,8 @@ impl Detector {
             occupant: None,
             agent: None,
             state: None,
+            blocker: None,
+            program_blocked: false,
             hold: IdleHold::default(),
             next_tick: now,
             last_job: now,
@@ -231,9 +246,12 @@ impl Detector {
         let cwd = (first_look || new_occupant)
             .then(|| agent_pid.and_then(termada_agents::cwd))
             .flatten();
-        let state = agent.and_then(|a| {
+        let (state, blocker) = if let Some(a) = agent {
             let text = read();
-            let detection = termada_agents::detect(
+            self.program_blocked = text
+                .program_blocked
+                .unwrap_or(!new_occupant && self.program_blocked);
+            let mut detection = termada_agents::detect(
                 a,
                 Input {
                     screen: &text.screen,
@@ -241,23 +259,39 @@ impl Detector {
                     osc_progress: &text.osc_progress,
                 },
             );
-            if detection.skip_state_update {
-                return self.state;
-            }
+            detection.visible_blocker |= self.program_blocked;
             let previous = self.state.unwrap_or_default();
-            if self.hold.hold(previous, &detection, agent_changed, now) {
-                return self.state;
+            if detection.skip_state_update
+                || self.hold.hold(previous, &detection, agent_changed, now)
+            {
+                (self.state, self.blocker)
+            } else if detection.visible_blocker {
+                let source = if self.program_blocked || detection.screen_blocker {
+                    Blocker::Prompt
+                } else {
+                    Blocker::Title
+                };
+                (Some(AgentState::Blocked), Some(source))
+            } else {
+                (Some(detection.state), None)
             }
-            Some(detection.state)
-        });
-        let dialog_closed =
-            self.state == Some(AgentState::Blocked) && state == Some(AgentState::Idle);
+        } else {
+            (None, None)
+        };
+        let dialog_closed = !new_occupant
+            && self.blocker.is_some()
+            && blocker.is_none()
+            && matches!(state, Some(AgentState::Idle | AgentState::Working));
         let interrupted = after_escape && state == Some(AgentState::Idle);
         if interrupted {
             self.escaped_at = None;
         }
-        let changed =
-            first_look || new_occupant || agent_changed || state != self.state || interrupted;
+        let changed = first_look
+            || new_occupant
+            || agent_changed
+            || state != self.state
+            || blocker != self.blocker
+            || interrupted;
         if new_occupant || self.in_background || agent_pid != self.agent_process.map(|p| p.pid) {
             self.agent_process = agent_pid.and_then(termada_agents::process_start);
         }
@@ -265,6 +299,7 @@ impl Detector {
         self.occupant = Some(occupant);
         self.agent = agent;
         self.state = state;
+        self.blocker = blocker;
         changed.then(|| Observation {
             pane: self.pane,
             new_occupant,
@@ -273,6 +308,7 @@ impl Detector {
             cwd,
             state,
             after_escape: interrupted,
+            blocker,
             dialog_closed,
         })
     }

@@ -49,12 +49,17 @@ fn observation(pane: PaneId, new_occupant: bool, agent: Option<&str>) -> Observa
         cwd: None,
         state: agent.map(|_| AgentState::Working),
         after_escape: false,
+        blocker: None,
         dialog_closed: false,
     }
 }
 
 fn observe_into(m: &mut Model, obs: &Observation) -> Vec<Event> {
-    let events = observe(m, obs, 5);
+    observe_dialog(m, obs, None)
+}
+
+fn observe_dialog(m: &mut Model, obs: &Observation, shown: Option<RequestId>) -> Vec<Event> {
+    let events = observe(m, obs, shown, 5);
     for e in &events {
         Model::apply(m, e);
     }
@@ -1053,6 +1058,7 @@ fn send(m: &mut Model, pane: PaneId, body: ReportBody, now_ms: i64) -> Vec<Event
             body,
             unplaced: None,
         },
+        false,
         now_ms,
     );
     for e in &events {
@@ -1182,12 +1188,111 @@ fn other_tool_finishing_keeps_the_request() {
         resolved("Read", "d9", ResolvedHow::InAgent),
         3,
     );
+    observe_into(&mut m, &observation(pane, false, Some("agent")));
     assert_eq!(status_of(&m, "d1"), RequestStatus::Pending);
     let s = m.session_in(pane).unwrap();
     assert_eq!(
         termada_proto::attention::rank(s, 4),
         termada_proto::attention::Attention::NeedsYou
     );
+}
+
+#[test]
+fn answering_one_question_keeps_the_other_requests_and_the_turn_open() {
+    use serde_json::{Value, json};
+    use termada_agents::codex::{CodexEnv, reports};
+    use termada_proto::attention::{Attention, rank};
+
+    let mut m = Model::default();
+    let (_, _, pane) = new_workspace(&mut m);
+    let session = m.session_in(pane).unwrap().id;
+    let hook = |m: &mut Model, event: &str, mut data: Value| {
+        data["session_id"] = json!("s1");
+        data["turn_id"] = json!("t1");
+        data["hook_event_name"] = json!(event);
+        for report in reports(&data.to_string(), &CodexEnv::default()).unwrap() {
+            send(m, pane, report, 1);
+        }
+    };
+    hook(&mut m, "UserPromptSubmit", json!({"prompt":"Plan a trip"}));
+    let turn = m.open_turn(session).unwrap().id;
+    let mut ask = json!({
+        "tool_name":"request_user_input_async", "tool_use_id":"call_1",
+        "tool_input":{"questions":[
+            {"title":"Where?", "options":["Hill", "Lake"]}, {"title":"When?"}
+        ]}
+    });
+    hook(&mut m, "PreToolUse", ask.clone());
+    ask["tool_response"] = json!(r#"{"accepted":false}"#);
+    hook(&mut m, "PostToolUse", ask.clone());
+    assert_eq!(m.open_requests(session).count(), 0);
+
+    ask["tool_response"] = json!(r#"{"accepted":true}"#);
+    hook(&mut m, "PostToolUse", ask.clone());
+    hook(&mut m, "PostToolUse", ask.clone());
+    assert_eq!(m.open_requests(session).count(), 2);
+    let s = m.session_in(pane).unwrap();
+    assert_eq!(rank(s, 1), Attention::NeedsYou);
+    assert_eq!(s.activity, AgentState::Working);
+    let first = m
+        .open_requests(session)
+        .find(|q| q.title == "Where?")
+        .unwrap();
+    assert_eq!(first.questions[0].options[1].label, "Lake");
+    // A child's command can need a decision while the parent keeps working.
+    // Dismissing the command leaves both background questions in place.
+    hook(
+        &mut m,
+        "PermissionRequest",
+        json!({"agent_id":"worker", "tool_name":"Bash", "tool_input":{"command":"pwd"}}),
+    );
+    assert_eq!(m.open_requests(session).count(), 3);
+    let dialog = Dialog::visible(&m, pane, crate::detection::Blocker::Prompt).unwrap();
+    let closed = Observation {
+        dialog_closed: true,
+        ..observation(pane, false, Some("codex"))
+    };
+    observe_dialog(&mut m, &closed, dialog.request());
+    assert_eq!(m.open_requests(session).count(), 2);
+    assert!(
+        m.open_requests(session)
+            .all(|r| r.kind == RequestKind::Question)
+    );
+
+    send(&mut m, pane, bash("date", None), 1);
+    hook(
+        &mut m,
+        "UserPromptSubmit",
+        json!({"prompt":"Check the weather"}),
+    );
+    assert_eq!(m.open_requests(session).count(), 3);
+
+    let reply = json!([{
+        "answer":"Lake", "question":"Where?",
+        "questionItemId":r#"["request_user_input_async","call_1",0]"#
+    }]);
+    let prompt =
+        format!("<send_user_message_question_reply>\n{reply}\n</send_user_message_question_reply>");
+    hook(&mut m, "UserPromptSubmit", json!({"prompt":prompt}));
+    hook(&mut m, "PostToolUse", ask.clone());
+    assert_eq!(m.open_turn(session).unwrap().id, turn);
+    assert_eq!(m.open_requests(session).count(), 2);
+    assert!(m.open_requests(session).any(|r| r.title == "When?"));
+    assert_eq!(status_of(&m, "date"), RequestStatus::Pending);
+    let one = json!({
+        "answer":"Friday", "question":"When?",
+        "questionItemId":r#"["request_user_input_async","call_1",1]"#
+    });
+    let prompt = format!(
+        "# Context from my IDE setup:\n\n## My request for Codex:\n\n<send_user_message_question_reply>\n{one}\n</send_user_message_question_reply>"
+    );
+    hook(&mut m, "UserPromptSubmit", json!({"prompt":prompt}));
+    assert_eq!(m.open_requests(session).count(), 1);
+    assert_eq!(status_of(&m, "date"), RequestStatus::Pending);
+    hook(&mut m, "Interrupt", json!({}));
+    ask["tool_use_id"] = json!("late");
+    hook(&mut m, "PostToolUse", ask);
+    assert_eq!(m.open_requests(session).count(), 0);
 }
 
 #[test]
@@ -1789,9 +1894,18 @@ fn idle_screen(after_escape: bool) -> (Model, PaneId, Vec<Event>) {
 }
 
 #[test]
-fn working_screen_settles_a_request_answered_in_the_agent() {
-    // Denied or timed out in the agent's own dialog: no hook says so.
+fn work_resuming_settles_only_a_dismissed_dialog() {
     let (mut m, pane, _) = screen_reads(AgentState::Blocked, AgentState::Working, false);
+    assert_eq!(status_of(&m, "d1"), RequestStatus::Pending);
+    // A denial or timeout in the agent's own dialog can have no hook.
+    let closed = Observation {
+        dialog_closed: true,
+        ..observation(pane, false, Some("claude"))
+    };
+    let shown = Dialog::visible(&m, pane, crate::detection::Blocker::Prompt)
+        .unwrap()
+        .request();
+    observe_dialog(&mut m, &closed, shown);
     let s = m.session_in(pane).unwrap();
     assert_eq!(s.activity, AgentState::Working);
     assert_eq!(s.state_source, StateSource::ScreenGuess);
@@ -1800,6 +1914,9 @@ fn working_screen_settles_a_request_answered_in_the_agent() {
     assert_eq!(status_of(&m, "d1"), RequestStatus::AnsweredInAgent);
     // The integration's next report wins again.
     send(&mut m, pane, claude_state(AgentState::Blocked), 5);
+    send(&mut m, pane, bash("d2", None), 6);
+    observe_dialog(&mut m, &closed, shown);
+    assert_eq!(status_of(&m, "d2"), RequestStatus::Pending);
     let s = m.session_in(pane).unwrap();
     assert_eq!(s.activity, AgentState::Blocked);
     assert_eq!(s.state_source, StateSource::Report);
@@ -1814,7 +1931,10 @@ fn closed_dialog_settles_a_request_no_hook_reported() {
         dialog_closed: true,
         ..observation(pane, false, Some("claude"))
     };
-    observe_into(&mut m, &closed);
+    let shown = Dialog::visible(&m, pane, crate::detection::Blocker::Prompt)
+        .unwrap()
+        .request();
+    observe_dialog(&mut m, &closed, shown);
     let s = m.session_in(pane).unwrap();
     assert_eq!(s.activity, AgentState::Idle);
     assert!(s.pending.is_none());
@@ -2512,14 +2632,14 @@ fn prompt_start_delivers_the_notice() {
         body: turn_report(TurnPhase::Start, Some("next")),
         unplaced: None,
     };
-    let other = report(&m, &start("termada:agent"), 10);
+    let other = report(&m, &start("termada:agent"), false, 10);
     assert!(
         !other
             .iter()
             .any(|e| matches!(e, Event::SessionNoticeDelivered { .. })),
         "{other:?}"
     );
-    let events = report(&m, &start("termada:claude"), 10);
+    let events = report(&m, &start("termada:claude"), false, 10);
     assert!(
         events.iter().any(|e| matches!(
             e,
