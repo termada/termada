@@ -20,7 +20,8 @@ use crate::store::Store;
 const RULES: &str = "\
 Give a short name for the user's task inside <user_request>...</user_request> \
 so the user will recognize this chat later.
-Answer with the name alone, on one line. Never name these naming instructions.
+Return a JSON object with one field, \"title\", containing only the name on
+one line of plain text. Never name these naming instructions.
 
 The name says what the work is about and what should come of it, not
 the steps asked for.
@@ -125,7 +126,7 @@ async fn name(
             )
         })
         .await
-        .and_then(|said| checked(&said).ok_or_else(|| format!("it answered {said:?}")));
+        .and_then(|said| read_title(&said));
         match (answer, waits.next()) {
             (Ok(title), _) => return Some(title),
             (Err(why), Some(wait)) => {
@@ -184,10 +185,43 @@ fn prompt(model: &Model, session: SessionId, request: &str, instructions: Option
     prompt
 }
 
-/// The name in a namer's answer: its first line, without quotes, a label
-/// or end punctuation; `None` when that is empty, too long, or no name.
+/// Only the requested field can name a chat. Keep the answer out of logs.
+fn read_title(answer: &str) -> Result<String, String> {
+    #[derive(serde::Deserialize)]
+    struct Reply {
+        title: String,
+    }
+    // A helper may print metadata before the final object. Require one
+    // complete object from there on. Serde also accepts arrays for structs.
+    let object = answer.trim_start_matches(|c| !matches!(c, '{' | '['));
+    if !object.starts_with('{') {
+        return Err("expected a JSON object containing a title".to_owned());
+    }
+    let decode = |json: &str| {
+        serde_json::from_str::<Reply>(json).map_err(|err| {
+            format!(
+                "expected a string title in JSON at line {}, column {}",
+                err.line(),
+                err.column()
+            )
+        })
+    };
+    let Reply { title } = decode(object)?;
+    // Some helpers encode the title object a second time inside the field.
+    let title = if title.trim_start().starts_with('{') {
+        decode(&title)?.title
+    } else {
+        title
+    };
+    checked(&title).ok_or_else(|| "expected a short, plain-text chat name".to_owned())
+}
+
+/// Check the whole title before removing quotes, a label or end punctuation.
 fn checked(answer: &str) -> Option<String> {
-    let line = answer.lines().map(str::trim).find(|l| !l.is_empty())?;
+    if answer.contains(char::is_control) || answer.contains(['\u{2028}', '\u{2029}']) {
+        return None;
+    }
+    let line = answer.trim();
     let line = ["name:", "title:"]
         .iter()
         .find_map(|label| {
@@ -203,6 +237,13 @@ fn checked(answer: &str) -> Option<String> {
         .trim_end_matches(['.', '!', '?', ':', ';', ','])
         .trim_matches(quotes)
         .trim();
+    if line.starts_with(['{', '['])
+        || line
+            .split_once('<')
+            .is_some_and(|(_, tail)| tail.contains('>'))
+    {
+        return None;
+    }
     let words: Vec<&str> = line.split_whitespace().collect();
     let name = words.join(" ");
     let no_name = [
@@ -230,6 +271,37 @@ fn checked(answer: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chat_name_is_one_line_of_plain_text() {
+        for title in [
+            "<thinking_mode>none</thinking_mode>",
+            "Title: \"<status>ready</status>\".",
+            "Usage Report\nMore details",
+            "Usage \u{1b}[31mReport",
+            r#"{"title":"<mode>none</mode>"}"#,
+        ] {
+            let answer = serde_json::json!({ "title": title });
+            assert!(read_title(&answer.to_string()).is_err(), "{title:?}");
+        }
+        assert!(read_title("<status>ready</status>\nUsage Report").is_err());
+        assert!(read_title(r#"{"result":"Usage Report"}"#).is_err());
+        assert!(read_title(r#"["Usage Report"]"#).is_err());
+        assert!(read_title(r#"[{"title":"Usage Report"}]"#).is_err());
+        assert!(read_title(r#"{"title":"First"} {"title":"Second"}"#).is_err());
+        assert!(read_title(r#"<status>{"title":"Ignored"}</status>"#).is_err());
+        for answer in [
+            r#"{"title":"Usage Report"}"#,
+            "<thinking_mode>none</thinking_mode>\n{\"title\":\"Usage Report\"}",
+            r#"{"title":"{\"title\":\"Usage Report\"}"}"#,
+        ] {
+            assert_eq!(
+                read_title(answer).as_deref(),
+                Ok("Usage Report"),
+                "{answer}"
+            );
+        }
+    }
 
     #[test]
     fn prompt_delimits_user_request_and_checked_rejects_meta_titles() {
