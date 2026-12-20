@@ -1,5 +1,5 @@
 //! Pane reports: what an agent's integration tells Termada about the agent
-//! in its pane. One report per connection to `pane.sock`.
+//! in its pane. One report or one complete hook per connection to `pane.sock`.
 
 use std::path::PathBuf;
 
@@ -31,6 +31,19 @@ pub struct PaneReport {
     /// runs the conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unplaced: Option<Unplaced>,
+}
+
+/// A hook sends its reports together so the daemon can order them on arrival.
+/// Older daemons read only the first report and acknowledge that one alone.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ReportFrame {
+    /// A plain report, including the sender's sequence for older daemons.
+    #[serde(flatten)]
+    pub first: PaneReport,
+    /// Remaining reports from this hook, even when empty. Absent for a plain
+    /// report, whose sender owns the sequence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook_tail: Option<Vec<ReportBody>>,
 }
 
 /// The conversation an unplaced report is about.

@@ -23,7 +23,7 @@ pub(super) struct TurnReport {
 /// Whether an end report names a turn other than the open one, so it
 /// changes nothing: Grok reports a cancelled turn off its command loop, and
 /// that report can come after the next turn's prompt.
-pub(super) fn ends_another_turn(
+pub(crate) fn ends_another_turn(
     model: &Model,
     session: SessionId,
     phase: TurnPhase,

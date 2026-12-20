@@ -105,7 +105,8 @@ pub use pull_request::{
     PullRequestReply, TrackedPr, parse_github_pr_urls,
 };
 pub use report::{
-    PaneReport, PrCandidate, ReportAck, ReportBody, ResolvedHow, STATUS_SOURCE, TurnPhase, Unplaced,
+    PaneReport, PrCandidate, ReportAck, ReportBody, ReportFrame, ResolvedHow, STATUS_SOURCE,
+    TurnPhase, Unplaced,
 };
 pub use request::{
     Answer, AnswerBy, Question, QuestionAnswer, Request, RequestKind, RequestMatch, RequestOption,

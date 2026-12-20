@@ -592,6 +592,45 @@ fn no_daemon_no_wait() {
 }
 
 #[test]
+fn a_held_permission_reaches_the_user_without_a_status_acknowledgement() {
+    let d = Daemon::start();
+    let settings = install_claude(&d);
+    let mut c = Client::ready(&d.sock());
+    let pane = open(&mut c, d.path(), common::STAND_IN);
+    let delayed = d.path().join("delayed.sock");
+    let listener = UnixListener::bind(&delayed).unwrap();
+    let mut hook = start_hook(&settings, &delayed, pane, "PermissionRequest");
+
+    // Leave the hook's status unanswered, then pass its request to the daemon.
+    let (mut status, _) = listener.accept().unwrap();
+    let _: PaneReport = read_frame(&mut status).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut request = loop {
+        if let Ok((stream, _)) = listener.accept() {
+            break stream;
+        }
+        assert!(
+            hook.try_wait().unwrap().is_none(),
+            "hook exited before asking"
+        );
+        assert!(Instant::now() < deadline, "no permission request");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    request.set_nonblocking(false).unwrap();
+    let frame: termada_proto::ReportFrame = read_frame(&mut request).unwrap();
+    let mut daemon = std::os::unix::net::UnixStream::connect(pane_sock(&d)).unwrap();
+    write_frame(&mut daemon, &frame).unwrap();
+    let id = open_request(&mut c);
+    answer_allow(&mut c, id).unwrap();
+    let answer: ReportAck = read_frame(&mut daemon).unwrap();
+    write_frame(&mut request, &answer).unwrap();
+    let (_, out) = finished(hook, Duration::from_secs(3));
+    let reply: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(reply["hookSpecificOutput"]["decision"]["behavior"], "allow");
+}
+
+#[test]
 fn claude_hook_waits_and_replies() {
     let d = Daemon::start();
     let settings = install_claude(&d);
@@ -683,6 +722,140 @@ fn pane_hook(sock: &Path, pane: PaneId, args: &[&str], payload: &str) -> Output 
         .write_all(payload.as_bytes())
         .unwrap();
     child.wait_with_output().unwrap()
+}
+
+fn codex_hook(socket: &Path, pane: PaneId, turn: &str, mut payload: serde_json::Value) {
+    if payload.get("session_id").is_none() {
+        payload["session_id"] = pane.to_string().into();
+    }
+    payload["turn_id"] = turn.into();
+    let out = pane_hook(socket, pane, &["codex"], &payload.to_string());
+    assert!(out.status.success(), "{out:?}");
+}
+
+/// Let later reports reach the daemon while a hook from the first turn is in transit.
+fn delayed_hook(
+    d: &Daemon,
+    pane: PaneId,
+    delayed: serde_json::Value,
+    later: Vec<(&str, serde_json::Value)>,
+) {
+    let socket = pane_sock(d);
+    codex_hook(
+        &socket,
+        pane,
+        "t1",
+        serde_json::json!({"hook_event_name":"UserPromptSubmit","prompt":"Check date"}),
+    );
+    let gate = d.path().join(format!("{pane}.sock"));
+    let listener = UnixListener::bind(&gate).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    codex_hook(&gate, pane, "t1", delayed);
+    for (turn, event) in later {
+        codex_hook(&socket, pane, turn, event);
+    }
+    let (mut pending, _) = listener.accept().unwrap();
+    let mut daemon = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    assert!(std::io::copy(&mut pending, &mut daemon).unwrap() > 0);
+    assert!(std::io::copy(&mut daemon, &mut std::io::sink()).unwrap() > 0);
+}
+
+#[test]
+fn a_delayed_approval_survives_unrelated_work_but_not_the_end_of_its_command_or_turn() {
+    let d = Daemon::start();
+    let mut c = Client::ready(&d.sock());
+    for (update, expected) in [
+        (
+            serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Read",
+            "tool_input":{"path":"notes.txt"}}),
+            AgentState::Blocked,
+        ),
+        (
+            serde_json::json!({"hook_event_name":"PostToolUse","tool_name":"Bash",
+            "tool_input":{"command":"date"}}),
+            AgentState::Working,
+        ),
+        (
+            serde_json::json!({"hook_event_name":"Stop","last_assistant_message":"Done"}),
+            AgentState::Idle,
+        ),
+    ] {
+        let pane = open(&mut c, d.path(), common::STAND_IN);
+        delayed_hook(
+            &d,
+            pane,
+            serde_json::json!({"hook_event_name":"PermissionRequest",
+            "tool_name":"Bash","tool_input":{"command":"date"}}),
+            vec![("t1", update)],
+        );
+        let (_, model) = c.snapshot();
+        let s = session(&model, pane);
+        assert_eq!(s.activity, expected);
+        let approval = model.open_requests(s.id).next().map(|r| r.title.as_str());
+        assert_eq!(
+            approval,
+            (expected == AgentState::Blocked).then_some("Bash: date")
+        );
+    }
+}
+
+#[test]
+fn a_command_only_clears_an_unambiguous_approval_in_its_own_turn() {
+    use serde_json::json;
+    let d = Daemon::start();
+    let mut c = Client::ready(&d.sock());
+    let pane = open(&mut c, d.path(), common::STAND_IN);
+    let hook = |turn, event| codex_hook(&pane_sock(&d), pane, turn, event);
+    let ask = json!({"hook_event_name":"PermissionRequest", "tool_name":"Bash",
+        "tool_input":{"command":"date","description":"Check the date"}});
+    let done = |id: &str| {
+        json!({"hook_event_name":"PostToolUse", "tool_name":"Bash",
+        "tool_use_id":id, "tool_input":{"command":"date"}})
+    };
+    let mut pending = || {
+        let (_, model) = c.snapshot();
+        let s = session(&model, pane);
+        (s.activity, model.open_requests(s.id).count())
+    };
+
+    delayed_hook(&d, pane, done("first"), vec![("t1", ask.clone())]);
+    assert_eq!(pending(), (AgentState::Blocked, 1));
+    hook("t1", done("second"));
+    assert_eq!(pending(), (AgentState::Working, 0));
+
+    hook("t1", ask.clone());
+    hook("t1", ask.clone());
+    hook("t1", done("third"));
+    assert_eq!(pending().1, 2);
+    let by_tool = pane_cmd(
+        &pane_sock(&d),
+        &pane.to_string(),
+        &[
+            "pane",
+            "request-resolved",
+            "--tool",
+            "Bash",
+            "--how",
+            "in-agent",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert!(by_tool.status.success(), "{by_tool:?}");
+    assert_eq!(pending().1, 2);
+    hook(
+        "t1",
+        json!({"hook_event_name":"Stop","last_assistant_message":"Done"}),
+    );
+    hook("t1", done("fourth"));
+    assert_eq!(pending(), (AgentState::Idle, 0));
+
+    hook(
+        "t2",
+        json!({"hook_event_name":"UserPromptSubmit","prompt":"Plan a trip"}),
+    );
+    hook("t1", ask);
+    assert_eq!(pending(), (AgentState::Working, 0));
 }
 
 #[test]

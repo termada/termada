@@ -43,6 +43,15 @@ pub enum Fact {
         /// Answered once the report is written or dropped.
         ack: tokio::sync::oneshot::Sender<termada_proto::ReportAck>,
     },
+    /// A hook's reports enter the core together. The socket waits for
+    /// checkpoint receipts after the core has queued the work.
+    Hook {
+        first: Box<termada_proto::PaneReport>,
+        tail: Vec<termada_proto::ReportBody>,
+        ack: tokio::sync::oneshot::Sender<
+            Vec<tokio::sync::oneshot::Receiver<termada_proto::ReportAck>>,
+        >,
+    },
     /// An integration waits on this request's connection for the answer.
     Hold {
         request: termada_proto::RequestId,

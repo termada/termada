@@ -2,7 +2,7 @@
 //! a time, so events reach subscribers in `seq` order, and effects (starting
 //! and closing panes, typing) run only after their events are durable.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,6 +27,7 @@ use termada_agents::prompts::PromptSpec;
 mod archiving;
 mod delivery;
 mod facts;
+mod hooks;
 mod launch;
 mod turns;
 
@@ -177,6 +178,8 @@ pub fn spawn(
         facts_tx: facts.0,
         checked_tx,
         last_report: HashMap::new(),
+        last_boundary: HashMap::new(),
+        recent_hooks: VecDeque::new(),
         waiters: HashMap::new(),
         delivering: HashSet::new(),
         interrupted: HashSet::new(),
@@ -204,6 +207,10 @@ struct Core {
     /// or older one is stale. Kept in memory: after a restart any report is
     /// newer.
     last_report: HashMap<(PaneId, String), u64>,
+    /// Sender sequence of the last durable turn boundary in each conversation.
+    last_boundary: HashMap<(PaneId, String), u64>,
+    /// Recent command hooks that an earlier hook still in flight must respect.
+    recent_hooks: VecDeque<hooks::CommandHook>,
     /// Integrations waiting on a request's connection for its answer.
     waiters: HashMap<RequestId, oneshot::Sender<Option<Answer>>>,
     /// Sessions whose comments are being pasted now.
@@ -486,32 +493,21 @@ impl Core {
     /// Records an agent's report, unless it is older than one already
     /// recorded, and acknowledges it. An unplaced report goes to the pane
     /// that runs its conversation, and is not recorded when none clearly
-    /// does.
+    /// does. Returns whether this report started, claimed or ended a turn.
     async fn on_reported(
         &mut self,
         report: Box<termada_proto::PaneReport>,
         ack: oneshot::Sender<ReportAck>,
-    ) -> Option<Recorded> {
-        let report = match &report.unplaced {
-            None => report,
-            Some(unplaced) => {
-                let owner = self.store.model().await.ok();
-                let Some(pane) = owner.and_then(|m| crate::domain::owner(&m, unplaced)) else {
-                    let _ = ack.send(ReportAck::UnknownPane);
-                    return None;
-                };
-                Box::new(termada_proto::PaneReport {
-                    pane,
-                    unplaced: None,
-                    ..*report
-                })
-            }
+    ) -> bool {
+        let Some(report) = self.place_report(report).await else {
+            let _ = ack.send(ReportAck::UnknownPane);
+            return false;
         };
         let key = (report.pane, report.source.clone());
         let previous = self.last_report.get(&key).copied();
         if previous.is_some_and(|last| report.seq <= last) {
             let _ = ack.send(ReportAck::Stale);
-            return None;
+            return false;
         }
         self.last_report.insert(key.clone(), report.seq);
         self.heard.insert(report.pane, crate::now_ms());
@@ -603,7 +599,18 @@ impl Core {
         if let Some((ack, answer)) = ready {
             let _ = ack.send(answer);
         }
-        Some(written)
+        let boundary = written.as_ref().is_ok_and(|events| {
+            events.iter().any(|e| {
+                matches!(
+                    e.event,
+                    Event::TurnStarted { .. }
+                        | Event::TurnReported { .. }
+                        | Event::TurnEnded { .. }
+                )
+            })
+        });
+        self.finish_fact(written).await;
+        boundary
     }
 
     fn publish(&self, written: Vec<EventEnvelope>) {
@@ -648,6 +655,8 @@ impl Core {
                     self.start_pane(*pane, typed.clone()).await;
                 }
                 Event::PaneExited { pane, .. } => {
+                    self.last_boundary.retain(|(p, _), _| p != pane);
+                    self.recent_hooks.retain(|entry| entry.pane != *pane);
                     let _ = self.facts_tx.send(Fact::OpenShell {
                         pane: *pane,
                         why: crate::domain::ShellWhy::Quit,
@@ -676,6 +685,8 @@ impl Core {
                 Event::PaneClosed { pane } => {
                     self.runtime.ending.clear(*pane);
                     self.last_report.retain(|(p, _), _| p != pane);
+                    self.last_boundary.retain(|(p, _), _| p != pane);
+                    self.recent_hooks.retain(|entry| entry.pane != *pane);
                     self.heard.remove(pane);
                     match self.runtime.panes.remove(*pane) {
                         Some(handle) => {
