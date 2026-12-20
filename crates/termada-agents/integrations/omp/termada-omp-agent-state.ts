@@ -115,14 +115,11 @@ function updateSessionRef(ctx: any): void {
   }
 }
 
-function withSessionRef(params: Record<string, unknown>): Record<string, unknown> {
-  if (currentAgentSessionPath) {
-    return { ...params, agent_session_path: currentAgentSessionPath };
-  }
-  if (currentAgentSessionId) {
-    return { ...params, agent_session_id: currentAgentSessionId };
-  }
-  return params;
+function sessionRef() {
+  return {
+    agent_session_id: currentAgentSessionId,
+    agent_session_path: currentAgentSessionPath,
+  };
 }
 
 function parseDurationEnv(name: string, fallback: number): number {
@@ -137,37 +134,20 @@ function parseDurationEnv(name: string, fallback: number): number {
   return parsed;
 }
 
-function currentSessionRef(): Record<string, unknown> | undefined {
-  if (currentAgentSessionPath) {
-    return { agent_session_path: currentAgentSessionPath };
-  }
-  if (currentAgentSessionId) {
-    return { agent_session_id: currentAgentSessionId };
-  }
-  return undefined;
-}
-
 function reportSession(sessionStartSource = "startup"): Promise<void> {
-  const sessionRef = currentSessionRef();
-  if (!sessionRef) {
+  // Only a state report can carry a file without a conversation ID.
+  if (!currentAgentSessionId) {
     return Promise.resolve();
   }
 
-  return sendRequest({
-    id: `${source}:session:${Date.now()}:${Math.random().toString(36).slice(2)}`,
-    method: "pane.report_agent_session",
-    params: {
-      pane_id: paneId,
-      source,
-      agent: "omp",
-      session_start_source: sessionStartSource,
-      ...sessionRef,
-    },
+  return report("pane.report_agent_session", {
+    session_start_source: sessionStartSource,
+    ...sessionRef(),
   });
 }
 
 function sendState(state: AgentState, message?: string): Promise<void> {
-  return report("pane.report_agent", withSessionRef({ state, message }));
+  return report("pane.report_agent", { state, message, ...sessionRef() });
 }
 
 function report(method: string, params: Record<string, unknown>): Promise<void> {
@@ -179,7 +159,7 @@ function report(method: string, params: Record<string, unknown>): Promise<void> 
 }
 
 function reportTurn(phase: string, fields: Record<string, unknown>): Promise<void> {
-  return report("pane.report_turn", withSessionRef({ phase, ...fields }));
+  return report("pane.report_turn", { phase, ...fields, agent_session_id: currentAgentSessionId });
 }
 
 // The file an edit tool's arguments name, made absolute against `cwd`.
@@ -341,11 +321,20 @@ export default function (pi) {
     lastState = next.state;
     lastMessage = next.message;
     queueState(next.state, next.message);
-    if (next.state === "idle" && turnOpen) {
-      turnOpen = false;
-      const [phase, fields] = turnEnding(ending);
-      void reportTurn(phase, fields);
+    if (next.state === "idle") {
+      finishTurn();
     }
+  }
+
+  function finishTurn() {
+    if (!turnOpen) return;
+    turnOpen = false;
+    if (agentActive) {
+      void reportTurn("interrupted", {});
+      return;
+    }
+    const [phase, fields] = turnEnding(ending);
+    void reportTurn(phase, fields);
   }
 
   function scheduleIdle() {
@@ -385,8 +374,12 @@ export default function (pi) {
   }
 
   function resetSessionState() {
+    // A switch can arrive before the previous session's idle timer fires.
+    finishTurn();
     clearPendingTimers();
     clearFailureState();
+    editCalls.clear();
+    prompt = undefined;
     agentActive = false;
     blockedCount = 0;
     blockedMessage = undefined;
@@ -429,10 +422,11 @@ export default function (pi) {
   });
 
   pi.on("session_switch", (event, ctx) => {
-    if (!activateRootSession(ctx, event?.reason || "resume")) {
+    if (ctx?.hasUI !== true) {
       return;
     }
     resetSessionState();
+    activateRootSession(ctx, event?.reason || "resume");
     publishState(true);
   });
 
@@ -443,7 +437,8 @@ export default function (pi) {
   });
 
   pi.on("before_agent_start", (event) => {
-    if (rootSession && event?.messageType === "user" && typeof event?.prompt === "string") {
+    const isUserPrompt = event?.reason === "prompt" || event?.messageType === "user";
+    if (rootSession && isUserPrompt && typeof event?.prompt === "string") {
       prompt ??= event.prompt;
     }
   });
@@ -451,6 +446,10 @@ export default function (pi) {
   pi.on("agent_start", (_event, ctx) => {
     if (!rootSession && !activateRootSession(ctx)) {
       return;
+    }
+    // A fresh prompt can arrive during the idle delay or a retry hold.
+    if (!agentActive && prompt !== undefined) {
+      finishTurn();
     }
     updateSessionRef(ctx);
     void reportSession();

@@ -31,7 +31,8 @@ doctor prints your folders.
    that fails before the fix. Not one per function, and no comments telling
    the bug's story; that belongs in the pull request. Prefer direct behavioral
    assertions over full-screen golden `.txt` snapshots.
-4. Run the checks CI runs:
+4. Run the checks CI runs. The Oh My Pi test runs its TypeScript extension
+   with Node.js (`mise install`, or Node.js 22.18 or later on your `PATH`).
 
    ```sh
    cargo lint
