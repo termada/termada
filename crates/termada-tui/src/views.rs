@@ -479,21 +479,30 @@ fn folders(views: &Path) -> Vec<(ViewId, PathBuf)> {
         .collect()
 }
 
+/// Reading saved settings must never take a window's lock.
+fn records(views: &Path) -> Vec<(ViewId, Record)> {
+    let mut found: Vec<_> = folders(views)
+        .into_iter()
+        .filter_map(|(id, dir)| Some((id, read_record(&dir)?)))
+        .collect();
+    found.sort_by_key(|(_, r)| std::cmp::Reverse(r.shown_ms));
+    found
+}
+
 /// Every view in `views` with a record, most recently shown first.
 pub fn list(views: &Path) -> Vec<Listed> {
-    let mut found: Vec<Listed> = folders(views)
+    records(views)
         .into_iter()
-        .filter_map(|(id, dir)| {
-            Some(Listed {
-                record: read_record(&dir)?,
+        .map(|(id, record)| {
+            let dir = views.join(id.as_str());
+            Listed {
+                id,
+                record,
                 held: held(&dir),
                 showing: dir.join(SHOWING).exists(),
-                id,
-            })
+            }
         })
-        .collect();
-    found.sort_by_key(|l| std::cmp::Reverse(l.record.shown_ms));
-    found
+        .collect()
 }
 
 /// Removes views in `views` that no client shows and none showed in
@@ -502,12 +511,20 @@ pub fn prune(views: &Path, now_ms: i64) -> usize {
     folders(views)
         .into_iter()
         .filter(|(id, dir)| {
-            // Claimed first, so no client can take it while it goes.
+            // Windows reopen together after an upgrade. Taking a fresh view's
+            // lock would tell its own window that someone else is showing it.
+            let expired = || {
+                let shown = read_record(dir).map_or(0, |r| r.shown_ms);
+                now_ms.saturating_sub(shown) > KEEP_FOR_MS
+            };
+            if !expired() {
+                return false;
+            }
             let Ok(claim) = claim(views, id) else {
                 return false;
             };
-            let shown = read_record(dir).map_or(0, |r| r.shown_ms);
-            now_ms - shown > KEEP_FOR_MS && claim.forget().is_ok()
+            // A window may have saved the view between the check and the lock.
+            expired() && claim.forget().is_ok()
         })
         .count()
 }
@@ -630,15 +647,27 @@ impl Shown {
     /// this view left them, or, for a view new on this device, as the
     /// window shown last left them.
     pub(crate) fn restore_settings(&self, view: &mut ClientView) {
-        let sidebar = self.saved.sidebar.clone();
-        if let Some(sidebar) = sidebar.or_else(|| self.newest_other(|r| r.sidebar)) {
+        // Only missing preferences need the other windows. Read them once.
+        let saved =
+            std::cell::LazyCell::new(|| self.claim.dir().parent().map(records).unwrap_or_default());
+        let others = || {
+            saved
+                .iter()
+                .filter_map(|(id, r)| (id != self.claim.id()).then_some(r))
+        };
+        if let Some(sidebar) = self
+            .saved
+            .sidebar
+            .as_ref()
+            .or_else(|| others().find_map(|r| r.sidebar.as_ref()))
+        {
             sidebar.apply(view);
         }
         let review = self
             .saved
             .review
-            .clone()
-            .or_else(|| self.newest_other(|r| r.review));
+            .as_ref()
+            .or_else(|| others().find_map(|r| r.review.as_ref()));
         if let Some(review) = review {
             view.review_split = review.split;
             view.review_full = review.full;
@@ -650,36 +679,26 @@ impl Shown {
         }
         view.panel_share = match &self.saved.review {
             Some(review) => review.share,
-            None => self.newest_other(|r| r.review.and_then(|r| r.share)),
+            None => others().find_map(|r| r.review.as_ref()?.share),
         };
         let agent = self
             .saved
             .agent
-            .clone()
-            .or_else(|| self.newest_other(|r| r.agent));
-        if let Some(agent) = agent.as_deref().and_then(crate::action::AgentKind::named) {
+            .as_deref()
+            .or_else(|| others().find_map(|r| r.agent.as_deref()));
+        if let Some(agent) = agent.and_then(crate::action::AgentKind::named) {
             view.agent = Some(agent);
         }
         let new_worktree = self
             .saved
             .new_worktree
-            .or_else(|| self.newest_other(|r| r.new_worktree));
+            .or_else(|| others().find_map(|r| r.new_worktree));
         view.new_worktree = new_worktree.unwrap_or(false);
         let tab_bar = self
             .saved
             .tab_bar
-            .or_else(|| self.newest_other(|r| r.tab_bar));
+            .or_else(|| others().find_map(|r| r.tab_bar));
         view.tab_bar = tab_bar.unwrap_or(false);
-    }
-
-    /// What `pick` takes from the newest other view on this device that
-    /// has it.
-    fn newest_other<T>(&self, pick: impl Fn(Record) -> Option<T>) -> Option<T> {
-        let views = self.claim.dir().parent()?;
-        list(views)
-            .into_iter()
-            .filter(|l| &l.id != self.claim.id())
-            .find_map(|l| pick(l.record))
     }
 
     /// Puts the kept review panels back, unfocused, once the record's
@@ -1006,6 +1025,36 @@ mod tests {
     fn the_old_idle_fold_leaves_settled_folded() {
         let sidebar: Sidebar = toml::from_str("sections = [\"Idle\"]\n").unwrap();
         assert!(sidebar.sections.is_empty(), "{sidebar:?}");
+    }
+
+    #[test]
+    fn a_recent_window_can_reopen_while_another_restores_its_settings() {
+        use crate::layout::WidthClass;
+
+        let views = tempfile::tempdir().unwrap();
+        let id = ViewId::new();
+        let now = 2 * KEEP_FOR_MS;
+        claim(views.path(), &id)
+            .unwrap()
+            .save(&record(now))
+            .unwrap();
+
+        let other = claim(views.path(), &ViewId::new()).unwrap();
+        let (shown, marked) = Shown::start(other);
+        marked.unwrap();
+        std::thread::scope(|scope| {
+            let restoring = scope.spawn(|| {
+                let mut view =
+                    ClientView::new(Default::default(), WidthClass::Docked, "local".into());
+                for _ in 0..128 {
+                    assert_eq!(prune(views.path(), now), 0);
+                    shown.restore_settings(&mut view);
+                }
+            });
+            while !restoring.is_finished() {
+                drop(claim(views.path(), &id).unwrap());
+            }
+        });
     }
 
     #[test]
