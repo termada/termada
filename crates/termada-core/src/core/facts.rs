@@ -257,12 +257,18 @@ impl Core {
                 return;
             }
             Fact::Reported { report, ack } => {
-                let Some(written) = self.on_reported(report, ack).await else {
-                    return;
-                };
-                written
+                self.on_reported(report, ack).await;
+                return;
+            }
+            Fact::Hook { first, tail, ack } => {
+                let _ = ack.send(self.on_hook(first, tail).await);
+                return;
             }
         };
+        self.finish_fact(written).await;
+    }
+
+    pub(super) async fn finish_fact(&mut self, written: Recorded) {
         match written {
             Ok(written) => {
                 self.after_commit(&written).await;

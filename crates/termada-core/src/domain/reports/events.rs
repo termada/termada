@@ -365,14 +365,16 @@ fn request_resolved(r: &mut Reporting<'_>, report: &PaneReport) {
         ResolvedHow::InAgent => RequestStatus::AnsweredInAgent,
         ResolvedHow::Cancelled => RequestStatus::Cancelled,
     };
-    let hits: Vec<Event> = r
+    // A completion can name more than one open approval. Leave those
+    // for an explicit answer or the turn boundary.
+    let hits: Vec<_> = r
         .scratch
         .open_requests(session)
         .filter(|r| r.matcher.matches(matcher))
-        .map(|r| moved_past(r, status, now_ms))
+        .take(2)
         .collect();
-    for event in hits {
-        r.emit(event);
+    if let [only] = hits.as_slice() {
+        r.emit(moved_past(only, status, now_ms));
     }
 }
 

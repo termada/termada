@@ -22,6 +22,8 @@ mod schedules;
 pub mod scope;
 mod turns;
 
+pub(crate) use turns::ends_another_turn;
+
 use archive::unarchivable;
 pub use archive::{archivable, archived, bundles_removed, freed, unarchived, upload_done};
 use checkpoints::not_working;

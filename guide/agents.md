@@ -586,7 +586,9 @@ An ID can be cut to its first few characters, and `show` gives each
 question's ID. The first answer wins, wherever it comes from. `answer`
 exits with status 1 when the agent did not take the answer. An answer
 given in the agent's pane clears the row as soon as the agent is working
-again, even when its hooks say nothing until the tool finishes.
+again, even when its hooks say nothing until the tool finishes. If several
+approvals ask for the same command and Termada cannot tell which one
+finished, they may stay listed until the turn ends.
 
 How an answer reaches the agent depends on the agent:
 

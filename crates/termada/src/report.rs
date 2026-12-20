@@ -17,8 +17,8 @@ use termada_support::local::{self, Stream};
 use clap::builder::PossibleValuesParser;
 use clap::{Args, Subcommand, ValueEnum};
 use termada_proto::{
-    Ability, AgentState, Answer, AnswerBy, PaneId, PaneReport, ReportAck, ReportBody, RequestKind,
-    RequestMatch, ResolvedHow, TurnPhase, Unplaced, read_frame, write_frame,
+    Ability, AgentState, Answer, AnswerBy, PaneId, PaneReport, ReportAck, ReportBody, ReportFrame,
+    RequestKind, RequestMatch, ResolvedHow, TurnPhase, Unplaced, read_frame, write_frame,
 };
 
 /// The whole budget for reaching the daemon, below the 50 ms a report may
@@ -257,6 +257,7 @@ pub enum Phase {
 
 /// Runs a pane command. Never fails: reporting is best effort.
 pub fn run(cmd: ReportCmd) {
+    let hook = matches!(cmd, ReportCmd::Hook { .. });
     let mut unplaced = None;
     let (source, seq, bodies, held, notice_payload) = match cmd {
         ReportCmd::Hook { agent, action } => {
@@ -333,18 +334,24 @@ pub fn run(cmd: ReportCmd) {
     let deadline = Instant::now() + BUDGET;
     let sent = bodies.len();
     let mut context = Vec::new();
-    for (i, body) in bodies.into_iter().enumerate() {
-        let report = PaneReport {
+    let mut bodies = bodies.into_iter();
+    if let Some(body) = bodies.next() {
+        let first = PaneReport {
             pane,
             source: source.clone(),
-            seq: seq.saturating_add(i as u64),
+            seq,
             body,
             unplaced: unplaced.clone(),
         };
-        match send(&sock, &report, deadline) {
-            None => return,
-            Some(ReportAck::Context(text)) => context.push(text),
-            Some(_) => {}
+        let frame = ReportFrame {
+            first,
+            hook_tail: hook.then(|| bodies.collect()),
+        };
+        // A held request has its own connection, even if the status timed out.
+        for reply in send(&sock, frame, deadline).into_iter().flatten() {
+            if let ReportAck::Context(text) = reply {
+                context.push(text);
+            }
         }
     }
     // Context is emitted only when no held request reply will be printed on stdout.
@@ -363,7 +370,13 @@ pub fn run(cmd: ReportCmd) {
         body,
         unplaced,
     };
-    let answer = wait_for_answer(&sock, &report);
+    let answer = wait_for_answer(
+        &sock,
+        &ReportFrame {
+            first: report,
+            hook_tail: Some(Vec::new()),
+        },
+    );
     if let Some(reply) = termada_agents::hooks::answer_reply(&payload, answer.as_ref()) {
         println!("{reply}");
     }
@@ -548,7 +561,7 @@ fn decision_json(answer: &Answer) -> String {
 /// Sends a request whose integration waits, and waits for its answer with
 /// no limit of its own: the agent ends this process when its hook time is
 /// up. Only reaching the daemon is held to the budget.
-pub fn wait_for_answer(sock: &Path, report: &PaneReport) -> Option<Answer> {
+fn wait_for_answer(sock: &Path, report: &impl serde::Serialize) -> Option<Answer> {
     let deadline = Instant::now() + BUDGET;
     let mut stream = connect(sock, deadline)?;
     let left = deadline.checked_duration_since(Instant::now())?;
@@ -580,7 +593,14 @@ pub(crate) fn report_pr(url: String) {
         body: ReportBody::Pr { url },
         unplaced: None,
     };
-    let _ = send(&sock, &report, Instant::now() + BUDGET);
+    let _ = send(
+        &sock,
+        ReportFrame {
+            first: report,
+            hook_tail: None,
+        },
+        Instant::now() + BUDGET,
+    );
 }
 
 /// The pane this runs in, from the environment the daemon gave it.
@@ -627,19 +647,55 @@ fn clock() -> u64 {
         .unwrap_or(0)
 }
 
-/// Sends one report and waits for its answer, within `deadline`; a
-/// [`ReportBody::FilesEditing`] answer within [`EDIT_BUDGET`].
-fn send(sock: &Path, report: &PaneReport, deadline: Instant) -> Option<ReportAck> {
+fn waits_for_capture(body: &ReportBody) -> bool {
+    matches!(body, ReportBody::FilesEditing { .. })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Replies {
+    Hook(Vec<ReportAck>),
+    One(ReportAck),
+}
+
+/// Only a single acknowledgement means an older daemon read just the first
+/// report. Never resend after a timeout: the whole hook may have landed.
+fn send(sock: &Path, mut frame: ReportFrame, mut deadline: Instant) -> Option<Vec<ReportAck>> {
+    let mut replies = match exchange(sock, &frame, deadline)? {
+        Replies::Hook(all) => return Some(all),
+        Replies::One(ack) => vec![ack],
+    };
+    for body in frame.hook_tail.take().into_iter().flatten() {
+        // A checkpoint can wait longer than a normal report. Give the
+        // connection on each side of it its own short budget.
+        if waits_for_capture(&frame.first.body) || waits_for_capture(&body) {
+            deadline = Instant::now() + BUDGET;
+        }
+        frame.first.body = body;
+        frame.first.seq = frame.first.seq.saturating_add(1);
+        let Replies::One(ack) = exchange(sock, &frame, deadline)? else {
+            return None;
+        };
+        replies.push(ack);
+    }
+    Some(replies)
+}
+
+fn exchange(sock: &Path, frame: &ReportFrame, deadline: Instant) -> Option<Replies> {
     // Reaching the daemon keeps to the budget; an edit's answer waits for
     // the capture before it.
-    let answer_by = match report.body {
-        ReportBody::FilesEditing { .. } => deadline.max(Instant::now() + EDIT_BUDGET),
-        _ => deadline,
+    let capturing = std::iter::once(&frame.first.body)
+        .chain(frame.hook_tail.iter().flatten())
+        .any(waits_for_capture);
+    let answer_by = if capturing {
+        deadline.max(Instant::now() + EDIT_BUDGET)
+    } else {
+        deadline
     };
     let mut stream = connect(sock, deadline)?;
     let left = deadline.checked_duration_since(Instant::now())?;
     stream.set_write_timeout(Some(left)).ok()?;
-    write_frame(&mut stream, report).ok()?;
+    write_frame(&mut stream, frame).ok()?;
     let left = answer_by.checked_duration_since(Instant::now())?;
     stream.set_read_timeout(Some(left)).ok()?;
     read_frame(&mut stream).ok()
