@@ -744,6 +744,100 @@ fn herdr_json_unknown_method_is_an_error() {
     assert_eq!(session(&model, pane).report_source, None);
 }
 
+#[test]
+fn omp_reports_the_current_sessions_prompt_at_turn_start() {
+    use termada_proto::{Event, ServerMsg, TurnOutcome};
+
+    let d = Daemon::start();
+    let mut c = Client::ready(&d.sock());
+    let pane = open(&mut c, d.path(), common::STAND_IN);
+    let mut timeline = Client::ready(&d.sock());
+    timeline.snapshot();
+    let driver = r#"
+import { EventEmitter } from "node:events";
+import connect from "./termada-omp-agent-state.ts";
+
+const agent = new EventEmitter();
+agent.events = new EventEmitter();
+connect(agent);
+const session = id => ({
+  hasUI: true,
+  sessionManager: {
+    getSessionId: () => id,
+    getSessionFile: () => `/home/me/${id}.jsonl`,
+  },
+});
+const previous = session("previous");
+agent.emit("session_start", {}, previous);
+agent.emit("before_agent_start", { reason: "prompt", prompt: "Review delivery" }, previous);
+agent.emit("agent_start", {}, previous);
+agent.emit("agent_end", { messages: [{ role: "assistant", content: "Delivered" }] }, previous);
+agent.emit("before_agent_start", { reason: "prompt", prompt: "Check delivery" }, previous);
+agent.emit("agent_start", {}, previous);
+agent.emit("agent_end", { messages: [{ role: "assistant", content: "Confirmed" }] }, previous);
+agent.emit("before_agent_start", { reason: "prompt", prompt: "Check storage limits" }, previous);
+const ctx = session("current");
+agent.emit("session_switch", { reason: "resume" }, ctx);
+const limited = { messages: [{ role: "assistant", stopReason: "error", errorMessage: "429" }] };
+agent.emit("before_agent_start", { reason: "prompt", prompt: "Check invoice history" }, ctx);
+agent.emit("agent_start", {}, ctx);
+agent.emit("agent_end", limited, ctx);
+agent.emit("agent_start", {}, ctx);
+agent.emit("agent_end", { willContinue: true }, ctx);
+agent.emit("agent_start", {}, ctx);
+agent.emit("agent_end", limited, ctx);
+agent.emit("before_agent_start", { reason: "prompt", prompt: "Review invoice settings" }, ctx);
+agent.emit("agent_start", {}, ctx);
+"#;
+    let out = Process::new("node")
+        .current_dir(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../termada-agents/integrations/omp"),
+        )
+        .args(["--input-type=module", "-e", driver])
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", d.path())
+        .env("TERMADA_ENV", "1")
+        .env("TERMADA_OMP_IDLE_DEBOUNCE_MS", "5000")
+        .env("TERMADA_SOCKET_PATH", pane_sock(&d))
+        .env("TERMADA_PANE_ID", pane.to_string())
+        .output()
+        .expect("running the OMP extension requires Node.js 22.18 or newer");
+    assert!(out.status.success(), "{out:?}");
+    // Even a switch during the idle delay belongs after the old reply.
+    let mut replies = Vec::new();
+    while let ServerMsg::Event(event) = timeline.recv() {
+        match event.event {
+            Event::TurnEnded { summary, .. } => replies.extend(summary),
+            Event::SessionIdentified {
+                agent_session_id, ..
+            } if agent_session_id.as_deref() == Some("current") => break,
+            _ => {}
+        }
+    }
+    assert_eq!(replies, ["Delivered", "Confirmed"]);
+    let model = c.wait_model(Duration::from_secs(3), |m| {
+        m.open_turn(session(m, pane).id).is_some()
+    });
+    let current = session(&model, pane);
+    assert_eq!(current.agent_session_id.as_deref(), Some("current"));
+    assert_eq!(
+        current.agent_session_path.as_deref(),
+        Some(Path::new("/home/me/current.jsonl"))
+    );
+    assert_eq!(
+        model.open_turn(current.id).unwrap().prompt.as_deref(),
+        Some("Review invoice settings")
+    );
+    let failed: Vec<_> = model
+        .turns
+        .values()
+        .filter(|t| t.outcome == Some(TurnOutcome::Failed))
+        .map(|t| t.prompt.as_deref())
+        .collect();
+    assert_eq!(failed, [Some("Check invoice history")]);
+}
+
 /// Regression: the Hermes plugin passed a prompt as the word after
 /// `--prompt`, so one starting with `-` read as an option and the turn
 /// was never reported.

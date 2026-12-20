@@ -1,3 +1,4 @@
 [tools]
 zig = "0.16.0"
+node = "24.24.0"
 "github:nextest-rs/nextest" = { version = "0.9.151", version_prefix = "cargo-nextest-" }
