@@ -506,15 +506,18 @@ fn shim_env(
                 .collect()
         })
         .unwrap_or_default();
-    if !settings.terminal.track_cli_prs {
-        let _ = std::fs::remove_file(shims.join("gh"));
+    let without_shim = || {
         if base_path.is_some_and(|p| std::env::split_paths(p).any(|d| d == shims))
             && let Ok(joined) = std::env::join_paths(&cleaned_entries)
             && let Ok(text) = joined.into_string()
         {
             return vec![("PATH".into(), text)];
         }
-        return Vec::new();
+        Vec::new()
+    };
+    if !settings.terminal.track_cli_prs {
+        let _ = std::fs::remove_file(shims.join("gh"));
+        return without_shim();
     }
     let self_real = std::fs::canonicalize(bin).ok();
     let has_real_gh = cleaned_entries.iter().any(|dir| {
@@ -525,8 +528,8 @@ fn shim_env(
                 .is_none_or(|me| std::fs::canonicalize(&candidate).ok().as_ref() != Some(me))
     });
     if !has_real_gh {
-        let _ = std::fs::remove_file(shims.join("gh"));
-        return Vec::new();
+        // This pane's PATH says nothing about the other panes using the link.
+        return without_shim();
     }
     if let Err(e) = ensure_gh_symlink(&shims, bin) {
         tracing::warn!(error = %e, dir = %shims.display(), "gh shim not prepared");
@@ -571,8 +574,8 @@ fn ensure_gh_symlink(shims: &Path, bin: &Path) -> io::Result<()> {
     if std::fs::read_link(&link).ok().as_deref() == Some(bin) {
         return Ok(());
     }
-    let tmp = shims.join(format!(".gh.{}.tmp", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
+    // Panes starting together share a daemon, but each must rename its own link.
+    let tmp = shims.join(format!(".gh.{}.tmp", ulid::Ulid::new()));
     symlink(bin, &tmp)?;
     if let Err(e) = std::fs::rename(&tmp, &link) {
         let _ = std::fs::remove_file(&tmp);
@@ -595,6 +598,25 @@ fn usable_cwd(cwd: &Path) -> PathBuf {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pane_without_gh_keeps_pr_tracking_in_other_panes() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let paths = Paths::under(dir.path());
+        let bin = std::env::current_exe()?;
+        let settings = Config::default();
+        let tools = dir.path().join("tools");
+        std::fs::create_dir(&tools)?;
+        std::os::unix::fs::symlink("/bin/sh", tools.join("gh"))?;
+        let first = vec![("PATH".into(), tools.into_os_string())];
+        let env = shim_env(&paths, &bin, &first, &settings);
+        assert!(env.iter().any(|(key, _)| key == SHIM_DIR_VAR));
+
+        let second = vec![("PATH".into(), dir.path().as_os_str().to_owned())];
+        assert!(shim_env(&paths, &bin, &second, &settings).is_empty());
+        assert_eq!(std::fs::read_link(paths.shims().join("gh"))?, bin);
+        Ok(())
+    }
 
     #[test]
     fn a_departed_window_keeps_its_typing_and_loses_focus() -> Result<(), &'static str> {
