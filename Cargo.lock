@@ -4673,6 +4673,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "signal-hook",
  "tempfile",
  "termada-agents",
  "termada-archive",

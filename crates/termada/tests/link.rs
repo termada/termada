@@ -782,6 +782,38 @@ fn a_revoked_device_on_the_ssh_path_is_cut_off() {
 }
 
 #[test]
+fn closing_a_linked_terminal_gives_the_remaining_window_its_size() {
+    let port = free_port();
+    let machine = machine(port);
+    let device = common::InnerHome(paired_device(&machine, port, false));
+    let mut phone = common::Client::ready(&machine.sock());
+    let program = "printf '\\033[?1049hREADY\\n'; exec sleep 60";
+    let pane = common::open(&mut phone, machine.path(), &["sh", "-c", program]);
+    phone.attach(pane, common::SMALL);
+    phone.wait_screen(pane, Duration::from_secs(5), |s| {
+        s.size == common::SMALL && s.alt_screen && s.has_line("READY")
+    });
+
+    let outer = Daemon::start();
+    let mut desktop = common::Client::ready(&outer.sock());
+    let home = format!("TERMADA_HOME={}", device.path().display());
+    let terminal = common::open(&mut desktop, outer.path(), &["env", &home, common::BIN]);
+    desktop.attach(terminal, common::BIG);
+    desktop.wait_screen(terminal, Duration::from_secs(15), |s| s.shows("READY"));
+    phone.wait_screen(pane, Duration::from_secs(5), |s| {
+        s.size.cols > common::SMALL.cols
+    });
+
+    // The host terminal hangs up without a quit key. The phone sends no input.
+    desktop
+        .command(Command::PaneClose { pane: terminal })
+        .unwrap();
+    phone.wait_screen(pane, Duration::from_secs(5), |s| {
+        s.size == common::SMALL && s.alt_screen && s.has_line("READY")
+    });
+}
+
+#[test]
 fn a_paired_machine_joins_the_sidebar_and_takes_typing() {
     // Declared first so it drops last: the client must be gone before its
     // daemon is killed, or it starts another.

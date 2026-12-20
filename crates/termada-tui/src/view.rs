@@ -349,6 +349,13 @@ pub struct Jump {
 }
 
 impl ClientView {
+    /// A turn preview belongs to the pointer at its current position.
+    pub(crate) fn clear_turn_preview(&mut self) {
+        for chat in self.chats.values_mut() {
+            chat.hover = None;
+        }
+    }
+
     /// Notes whether the window is wide enough for the sidebar.
     pub fn set_docks(&mut self, docks: bool) {
         self.docks = docks;

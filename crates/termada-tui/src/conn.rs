@@ -94,6 +94,8 @@ impl std::fmt::Debug for Reader {
 /// What the main loop hears about.
 #[derive(Debug)]
 pub enum AppEvent {
+    /// The host terminal went away without a deliberate quit.
+    TerminalClosed,
     /// The terminal's answer about one of its colours, such as
     /// `11;rgb:1212/1212/1212`.
     HostColor(String),
@@ -211,10 +213,15 @@ const SEND_QUEUE: usize = 1024;
 
 static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
 
+enum Outgoing {
+    Frame(Vec<u8>),
+    FinishLink(termada_support::local::Stream),
+}
+
 /// The writing side of a daemon connection.
 pub struct Conn {
     /// Frames for the writer thread, which sends them in order.
-    outbox: mpsc::SyncSender<Vec<u8>>,
+    outbox: mpsc::SyncSender<Outgoing>,
     /// The daemon's hello, naming its machine.
     pub server: Hello,
     /// How it reaches the daemon.
@@ -324,20 +331,28 @@ impl Conn {
         via: Via,
         carrier: Option<Carrier>,
     ) -> Self {
-        let (outbox, frames) = mpsc::sync_channel::<Vec<u8>>(SEND_QUEUE);
+        let (outbox, frames) = mpsc::sync_channel(SEND_QUEUE);
         // A stalled link holds this thread, never the window. It ends when
         // a write fails or the connection is dropped; if it cannot start,
         // the first send fails and the connection counts as lost.
         let _ = std::thread::Builder::new()
             .name("termada-send".into())
             .spawn(move || {
-                for frame in frames {
-                    if writer
-                        .write_all(&frame)
-                        .and_then(|()| writer.flush())
-                        .is_err()
-                    {
-                        return;
+                for outgoing in frames {
+                    match outgoing {
+                        Outgoing::Frame(frame) => {
+                            if writer
+                                .write_all(&frame)
+                                .and_then(|()| writer.flush())
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        Outgoing::FinishLink(socket) => {
+                            let _ = socket.shutdown(std::net::Shutdown::Write);
+                            return;
+                        }
                     }
                 }
             });
@@ -484,21 +499,34 @@ impl Conn {
         }
     }
 
-    /// Sends one message.
+    /// Finish the Link stream after queued input. The reader stays open
+    /// until the machine releases this window's attachments.
+    pub(crate) fn finish_link(&self) -> bool {
+        let Some(Carrier::Socket(socket)) = &self.carrier else {
+            return false;
+        };
+        self.via == Via::Link
+            && socket
+                .try_clone()
+                .is_ok_and(|stream| self.outbox.try_send(Outgoing::FinishLink(stream)).is_ok())
+    }
+
     /// Queues `msg` for the writer thread. Fails once the connection has
     /// closed, or when it has stopped taking messages for so long that
     /// `SEND_QUEUE` are waiting.
     pub fn send(&self, msg: &ClientMsg) -> io::Result<()> {
         let frame = encode_frame(msg).map_err(|e| io::Error::other(e.to_string()))?;
-        self.outbox.try_send(frame).map_err(|e| match e {
-            mpsc::TrySendError::Full(_) => io::Error::new(
-                io::ErrorKind::TimedOut,
-                "the connection stopped taking messages",
-            ),
-            mpsc::TrySendError::Disconnected(_) => {
-                io::Error::new(io::ErrorKind::BrokenPipe, "the connection closed")
-            }
-        })
+        self.outbox
+            .try_send(Outgoing::Frame(frame))
+            .map_err(|e| match e {
+                mpsc::TrySendError::Full(_) => io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the connection stopped taking messages",
+                ),
+                mpsc::TrySendError::Disconnected(_) => {
+                    io::Error::new(io::ErrorKind::BrokenPipe, "the connection closed")
+                }
+            })
     }
 }
 

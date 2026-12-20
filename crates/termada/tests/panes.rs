@@ -164,6 +164,44 @@ fn a_restarted_agent_starts_in_the_folder_it_ran_in() {
     assert_eq!(Path::new(&lines[1]), project, "started in {lines:?}");
 }
 
+#[test]
+fn a_restarted_pane_uses_the_windows_current_size() {
+    let d = Daemon::start();
+    let mut c = Client::ready(&d.sock());
+    let pane = open(
+        &mut c,
+        d.path(),
+        &[
+            "sh",
+            "-c",
+            "echo instance-$$; read -r line; stty size; exec sleep 60",
+        ],
+    );
+    c.attach(pane, SMALL);
+    let first = c
+        .wait_screen(pane, 5 * SECOND, |s| s.line(0).starts_with("instance-"))
+        .line(0);
+    c.send(&ClientMsg::ViewSize { pane, view: BIG });
+    c.wait_screen(pane, SECOND, |s| s.size == BIG);
+    c.command(termada_proto::Command::PaneRestart { pane })
+        .unwrap();
+    c.wait_screen(pane, 5 * SECOND, |s| {
+        s.lines()
+            .iter()
+            .any(|line| line.starts_with("instance-") && line != &first)
+    });
+    // Ask the new program what size it sees without offering a new window size.
+    c.command(termada_proto::Command::PaneSendText {
+        pane,
+        text: "\r".into(),
+        expect_session: None,
+        now: true,
+    })
+    .unwrap();
+    let expected = format!("{} {}", BIG.rows, BIG.cols);
+    c.wait_screen(pane, 5 * SECOND, |s| s.size == BIG && s.has_line(&expected));
+}
+
 /// Regression: a restarted agent took the daemon's environment instead of
 /// its own, so one started with its own `CLAUDE_CONFIG_DIR` came back under
 /// another account's folder, where its conversation is not.
@@ -491,16 +529,33 @@ fn widest_attached_window_sets_pty_size_while_narrower_windows_type_and_resize()
 }
 
 #[test]
+fn the_first_key_after_attaching_uses_the_new_windows_size() {
+    let d = Daemon::start();
+    let mut desktop = Client::ready(&d.sock());
+    let program = "printf '\\033[?1049hREADY\\n'; read -r line; stty size; exec sleep 60";
+    let pane = open(&mut desktop, d.path(), &["sh", "-c", program]);
+    desktop.attach(pane, BIG);
+    desktop.wait_screen(pane, 5 * SECOND, |s| {
+        s.alt_screen && s.size == BIG && s.has_line("READY")
+    });
+    let mut phone = Client::ready(&d.sock());
+    phone.attach(pane, SMALL);
+    phone.key(pane, SMALL, KeyInput::press(KeyCode::Enter));
+    let expected = format!("{} {}", SMALL.rows, SMALL.cols);
+    phone.wait_screen(pane, 2 * SECOND, |s| {
+        s.size == SMALL && s.has_line(&expected)
+    });
+}
+
+#[test]
 fn alt_screen_pane_sizes_to_the_active_attached_window() {
     let d = Daemon::start();
     let mut desktop = Client::ready(&d.sock());
-    let pane = quiet_shell(&mut desktop);
+    // The program owns the alternate screen before anyone has typed.
+    let program = "printf '\\033[?1049hALT\\n'; exec env 'PS1=$ ' ENV=/dev/null sh";
+    let pane = open(&mut desktop, d.path(), &["sh", "-c", program]);
     desktop.attach(pane, BIG);
-    desktop.wait_screen(pane, 5 * SECOND, |s| s.line(0).starts_with('$'));
-
-    // Enter alternate screen (as full-screen TUIs and agents do).
-    desktop.type_text(pane, BIG, "printf '\\033[?1049hALT\\n'\n");
-    desktop.wait_screen(pane, 2 * SECOND, |s| {
+    desktop.wait_screen(pane, 5 * SECOND, |s| {
         s.alt_screen && s.size == BIG && s.has_line("ALT")
     });
 
@@ -509,6 +564,22 @@ fn alt_screen_pane_sizes_to_the_active_attached_window() {
         view: BIG,
         input: termada_proto::InputEvent::Focus(true),
     });
+    // A landscape viewer can be wider than a split while losing half its rows.
+    let short = termada_proto::Size {
+        cols: BIG.cols + 1,
+        rows: SMALL.rows,
+    };
+    let mut viewer = Client::ready(&d.sock());
+    viewer.attach(pane, short);
+    viewer.send(&ClientMsg::Input {
+        pane,
+        view: short,
+        input: termada_proto::InputEvent::Focus(true),
+    });
+    viewer.drain(Duration::from_millis(250));
+    assert_eq!(viewer.screens[&pane].size, BIG);
+    drop(viewer);
+
     // Attaching a second focused window must leave the active program alone.
     let mut phone = Client::ready(&d.sock());
     phone.attach(pane, SMALL);
@@ -542,6 +613,23 @@ fn alt_screen_pane_sizes_to_the_active_attached_window() {
         s.alt_screen && s.size == SMALL && s.has_line("PHONE")
     });
 
+    // The phone stays connected after typing. The returning desktop sends
+    // just its initial focus, with no key or preceding blur on this connection.
+    drop(desktop);
+    let mut desktop = Client::ready(&d.sock());
+    desktop.attach(pane, BIG);
+    desktop.wait_screen(pane, 2 * SECOND, |s| s.alt_screen && s.has_line("PHONE"));
+    desktop.send(&ClientMsg::Input {
+        pane,
+        view: BIG,
+        input: termada_proto::InputEvent::Focus(true),
+    });
+    desktop.wait_screen(pane, 2 * SECOND, |s| s.alt_screen && s.size == BIG);
+    phone.type_text(pane, SMALL, "printf 'ACTIVE\\n'\n");
+    phone.wait_screen(pane, 2 * SECOND, |s| {
+        s.size == SMALL && s.has_line("ACTIVE")
+    });
+
     // Returning to the desktop restores its size without typing into the pane.
     for focused in [false, true] {
         desktop.send(&ClientMsg::Input {
@@ -573,7 +661,7 @@ fn alt_screen_pane_sizes_to_the_active_attached_window() {
     assert!(desktop.screens[&pane].line(9).contains("EDGE"));
 
     // The passive phone keeps watching while just the desktop reconnects.
-    desktop.type_text(pane, BIG, "printf 'DESKTOP\\n'\n");
+    desktop.type_text(pane, BIG, "printf '\\033[KDESKTOP\\n'\n");
     desktop.wait_screen(pane, 2 * SECOND, |s| s.has_line("DESKTOP"));
     drop(desktop);
     phone.wait_screen(pane, 2 * SECOND, |s| {
@@ -636,6 +724,54 @@ fn growing_height_at_the_same_width_updates_pty_size_and_triggers_sigwinch() {
     c.wait_screen(pane, 3 * SECOND, |s| {
         s.size == keyboard_down && s.lines().iter().any(|l| l.contains("36 46"))
     });
+}
+
+#[test]
+fn a_starting_program_does_not_inherit_focus_from_a_departed_window() {
+    let d = Daemon::start();
+    let mut leaving = Client::ready(&d.sock());
+    let mut watching = Client::ready(&d.sock());
+    // Hold the program at its settings read until the window has left.
+    let config = d.path().join("config.toml");
+    assert!(
+        Process::new("mkfifo")
+            .arg(&config)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let gate = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&config)
+        .unwrap();
+    let pane = open(
+        &mut leaving,
+        d.path(),
+        &[
+            "sh",
+            "-c",
+            "stty raw -echo; printf '\\033[?1004hready\\r\\n'; dd bs=1 count=1 2>/dev/null | od -An -c; sleep 60",
+        ],
+    );
+    leaving.attach(pane, SMALL);
+    leaving.send(&ClientMsg::Input {
+        pane,
+        view: SMALL,
+        input: termada_proto::InputEvent::Focus(true),
+    });
+    leaving.send(&ClientMsg::Detach { pane });
+    leaving.wait_model(SECOND, |m| {
+        m.panes[&pane].status == termada_proto::PaneStatus::Starting
+    });
+    std::fs::remove_file(config).unwrap();
+    drop(gate);
+
+    watching.attach(pane, BIG);
+    watching.wait_screen(pane, 5 * SECOND, |s| s.line(0).contains("ready"));
+    watching.type_text(pane, BIG, "x");
+    let s = watching.wait_screen(pane, 5 * SECOND, |s| !s.line(1).trim().is_empty());
+    assert_eq!(s.line(1).trim(), "x");
 }
 
 #[test]

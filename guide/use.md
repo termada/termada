@@ -6,12 +6,13 @@ termada doctor               # check the daemon, sockets, and agents
 termada connect              # connect every agent here to Termada
 ```
 
-When you open a full-screen program on a second device, you can watch
-without resizing it. Typing there gives that window control of the size.
-Returning focus to the desktop or dismissing a popup there restores its
-size. When the controlling window leaves, the widest remaining window sets
-the size until you interact again.
-A pinned size takes precedence.
+A full-screen program has one size across all devices. You can watch from
+your phone without shrinking the desktop. Type on the phone and the program
+fits its screen. Return to the larger window, reconnect there or dismiss a
+popup there and the program fits the desktop again. If a window is wider
+but shorter, type there to take control. When the controlling window leaves,
+Termada prefers the widest window that can show the whole screen. If none
+can, it uses the widest one left. A pinned size takes precedence.
 
 | Keys | Action |
 | --- | --- |

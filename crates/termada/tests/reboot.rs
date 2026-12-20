@@ -180,6 +180,31 @@ fn resume_argv_staggered() {
 }
 
 #[test]
+fn a_window_opened_during_restore_shows_the_program_when_its_turn_comes() {
+    let mut d = Daemon::start();
+    let (a, b) = two_resumable(&d);
+    std::fs::write(
+        d.path().join("config.toml"),
+        "[session]\nstartup_per_agent_delay_ms = 12000\n",
+    )
+    .unwrap();
+    reboot(&mut d);
+    let mut c = Client::ready(&d.sock());
+    let model = c.wait_model(Duration::from_secs(5), |m| {
+        running(m, a).is_some() != running(m, b).is_some()
+    });
+    let waiting = if running(&model, a).is_some() { b } else { a };
+    c.attach(waiting, common::SMALL);
+    c.send(&termada_proto::ClientMsg::ViewSize {
+        pane: waiting,
+        view: common::BIG,
+    });
+    c.wait_screen(waiting, Duration::from_secs(20), |s| {
+        s.size == common::BIG && s.lines().iter().any(|line| line.starts_with("started-at "))
+    });
+}
+
+#[test]
 fn resumes_finish_after_a_crash_during_restore() {
     let mut d = Daemon::start();
     let (first, second) = two_resumable(&d);

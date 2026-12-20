@@ -29,6 +29,9 @@ toml.workspace = true
 ulid.workspace = true
 unicode-width.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+signal-hook.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 termada-review.workspace = true

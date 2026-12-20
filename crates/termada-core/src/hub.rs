@@ -16,7 +16,7 @@ use crate::store::{Store, StoreError};
 use termada_proto::{
     ClientKind, ClientMsg, CommandError, Event, EventEnvelope, FLOAT_MINOR, FrameError, Hello,
     NOTIFY_MINOR, PROMPT_MINOR, PROTOCOL_MAJOR, PROTOCOL_MINOR, PaneId, PaneStatus, Query,
-    QueryReply, RELOAD_MINOR, ServerMsg, Size, Steer, UNZOOM_MINOR, UiPromptAnswer, VIEW_MINOR,
+    QueryReply, RELOAD_MINOR, ServerMsg, Steer, UNZOOM_MINOR, UiPromptAnswer, VIEW_MINOR,
     read_frame_async, write_frame_async,
 };
 use termada_proto::{InputEvent, Peer, Scope, WorkspaceId};
@@ -44,8 +44,6 @@ pub(crate) const GH_LIMIT: Duration = Duration::from_secs(15);
 
 /// How many colour questions of one connection run at once.
 const COLOUR_QUERIES: usize = 4;
-/// How long an attach waits for a just-created pane's keeper to start.
-const PANE_START_WAIT: Duration = Duration::from_secs(10);
 /// Script requests kept for a terminal client that is slow to read them.
 pub const STEER_BACKLOG: usize = 16;
 
@@ -497,28 +495,35 @@ async fn read_loop<R: AsyncRead + Unpin>(
                 if let Some(old) = watching.remove(&pane) {
                     old.abort();
                 }
-                let view = view_only.is_none().then_some(view);
-                let task = tokio::spawn(watch_pane(
-                    hub.panes.clone(),
-                    conn,
-                    pane,
-                    view,
-                    out.clone(),
-                    datagrams.cloned(),
-                ));
+                // A stale window can ask for a pane that has already closed.
+                if hub.panes.get(pane).is_none()
+                    && !hub
+                        .store
+                        .model()
+                        .await
+                        .is_ok_and(|m| m.panes.contains_key(&pane))
+                {
+                    continue;
+                }
+                let Some(program) = hub.panes.watch(pane) else {
+                    continue;
+                };
+                if view_only.is_none() {
+                    hub.panes.set_view(pane, conn, Some(view));
+                }
+                watching.retain(|_, task| !task.is_finished());
+                let task = tokio::spawn(watch_pane(program, pane, out.clone(), datagrams.cloned()));
                 watching.insert(pane, task);
             }
             ClientMsg::Detach { pane } => {
                 if let Some(task) = watching.remove(&pane) {
                     task.abort();
-                }
-                if let Some(h) = hub.panes.get(pane) {
-                    h.send(PaneCmd::Detach { from: conn });
+                    hub.panes.set_view(pane, conn, None);
                 }
             }
             ClientMsg::ViewSize { pane, view } => {
-                if let Some(h) = hub.panes.get(pane) {
-                    h.send(PaneCmd::ViewSize { from: conn, view });
+                if watching.contains_key(&pane) {
+                    hub.panes.set_view(pane, conn, Some(view));
                 }
             }
             ClientMsg::Scroll { pane, lines } => {
@@ -658,9 +663,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
     }
     for (pane, task) in watching {
         task.abort();
-        if let Some(h) = hub.panes.get(pane) {
-            h.send(PaneCmd::Detach { from: conn });
-        }
+        hub.panes.set_view(pane, conn, None);
     }
 }
 
@@ -697,69 +700,37 @@ async fn starting(hub: &Hub, pane: PaneId) -> bool {
     })
 }
 
-/// Waits for a pane's thread, which starts shortly after the pane is created.
-async fn pane_handle(panes: &Panes, pane: PaneId) -> Option<PaneHandle> {
-    let deadline = tokio::time::Instant::now() + PANE_START_WAIT;
-    loop {
-        if let Some(h) = panes.get(pane) {
-            return Some(h);
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return None;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
 /// Sends one pane's frames to one client: on its stream, or as datagrams
-/// to a linked device. `view` is the size the client offers the pane; a
-/// view-only device offers none. A pane started again in place, as when
-/// an agent goes live, gets a new thread; the client follows it there.
+/// to a linked device. A pane started again in place gets a new thread.
+/// The client follows it there.
 async fn watch_pane(
-    panes: Panes,
-    conn: ConnId,
+    mut program: watch::Receiver<Option<PaneHandle>>,
     pane: PaneId,
-    view: Option<Size>,
     out: mpsc::Sender<ServerMsg>,
     datagrams: Option<Datagrams>,
 ) {
-    let Some(mut handle) = pane_handle(&panes, pane).await else {
-        return;
-    };
     loop {
-        if let Some(view) = view {
-            handle.send(PaneCmd::Attach { from: conn, view });
-        }
+        let current = program.borrow_and_update().clone();
         let frames = async {
+            // A pane can spend minutes in the restore queue.
+            let Some(handle) = current else {
+                return;
+            };
             match datagrams.clone() {
-                Some(link) => screen_sync::datagrams(handle.clone(), pane, link, out.clone()).await,
-                None => screen_sync::stream(handle.clone(), pane, out.clone()).await,
+                Some(link) => screen_sync::datagrams(handle, pane, link, out.clone()).await,
+                None => screen_sync::stream(handle, pane, out.clone()).await,
             }
         };
-        tokio::select! {
-            () = frames => return,
-            () = replaced(&panes, pane, &handle) => {}
-        }
-        let Some(next) = pane_handle(&panes, pane).await else {
-            return;
+        let changed = tokio::select! {
+            // The old screen can close before its replacement is registered.
+            () = frames => program.changed().await,
+            changed = program.changed() => changed,
         };
-        handle = next;
-    }
-}
-
-/// Returns once `handle` is no longer the pane's thread: the pane started
-/// again with a new one, or closed.
-async fn replaced(panes: &Panes, pane: PaneId, handle: &PaneHandle) {
-    loop {
-        tokio::time::sleep(REPLACED_CHECK).await;
-        if !panes.get(pane).is_some_and(|h| h.same(handle)) {
+        if changed.is_err() {
             return;
         }
     }
 }
-
-/// How often a watched pane is checked for a new thread.
-const REPLACED_CHECK: Duration = Duration::from_millis(200);
 
 /// The folder under `home` that holds most of the projects at `folders`,
 /// when two or more share one; else the first of the usual ones that is

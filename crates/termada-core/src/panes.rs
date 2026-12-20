@@ -10,9 +10,10 @@ use std::sync::{Arc, Mutex, RwLock};
 use termada_agents::Environment;
 use termada_config::{Config, ShellMode, TerminalConfig};
 use termada_keeper::KeeperSpec;
-use termada_proto::{Pane, PaneId, Size, TabId, WorkspaceId};
+use termada_proto::{InputEvent, Pane, PaneId, Size, TabId, WorkspaceId};
+use tokio::sync::watch;
 
-use crate::pane_actor::{self, Facts, PaneCmd, PaneFiles, PaneHandle, Saved, Start};
+use crate::pane_actor::{self, ConnId, Facts, PaneCmd, PaneFiles, PaneHandle, Saved, Start};
 use crate::paths::Paths;
 use crate::program_resume;
 
@@ -25,11 +26,18 @@ pub struct Panes(Arc<RwLock<Registry>>);
 
 #[derive(Debug, Default)]
 struct Registry {
-    running: HashMap<PaneId, PaneHandle>,
-    /// Input for panes whose keeper is still starting, sent once it runs.
-    held: HashMap<PaneId, Vec<PaneCmd>>,
+    panes: HashMap<PaneId, Slot>,
     /// The user's terminal colours, last reported by a window.
     host_colors: Option<HostColors>,
+}
+
+/// A pane keeps its windows when its program changes. Closing the pane
+/// drops the sender and ends every subscription to it.
+#[derive(Debug, Default)]
+struct Slot {
+    program: watch::Sender<Option<PaneHandle>>,
+    views: HashMap<ConnId, Size>,
+    held: Vec<PaneCmd>,
 }
 
 /// A terminal's default text and background colours, `[r, g, b]`.
@@ -45,7 +53,10 @@ impl Panes {
     pub(crate) async fn handoff(&self, paths: &Paths) {
         let mut pending = Vec::new();
         if let Ok(map) = self.0.read() {
-            for (&pane, handle) in &map.running {
+            for (&pane, slot) in &map.panes {
+                let Some(handle) = slot.program.borrow().clone() else {
+                    continue;
+                };
                 let (done, wait) = tokio::sync::oneshot::channel();
                 if handle.send(PaneCmd::Handoff {
                     path: frame_path(paths, pane),
@@ -70,7 +81,51 @@ impl Panes {
 
     /// The pane's handle, if its thread is running.
     pub fn get(&self, pane: PaneId) -> Option<PaneHandle> {
-        self.0.read().ok()?.running.get(&pane).cloned()
+        self.0
+            .read()
+            .ok()?
+            .panes
+            .get(&pane)?
+            .program
+            .borrow()
+            .clone()
+    }
+
+    /// Follow this pane through startup, restore and changes of program.
+    pub(crate) fn watch(&self, pane: PaneId) -> Option<watch::Receiver<Option<PaneHandle>>> {
+        let mut map = self.0.write().ok()?;
+        Some(map.panes.entry(pane).or_default().program.subscribe())
+    }
+
+    /// Record a window's size before processing its next key. A window that
+    /// leaves gives up its size even while the pane has no running program.
+    pub(crate) fn set_view(&self, pane: PaneId, from: ConnId, size: Option<Size>) {
+        let Ok(mut map) = self.0.write() else {
+            return;
+        };
+        let Some(slot) = map.panes.get_mut(&pane) else {
+            return;
+        };
+        let cmd = if let Some(view) = size {
+            if slot.views.insert(from, view).is_some() {
+                PaneCmd::ViewSize { from, view }
+            } else {
+                PaneCmd::Attach { from, view }
+            }
+        } else {
+            if slot.views.remove(&from).is_none() {
+                return;
+            }
+            // Keep what the window typed while the program was starting,
+            // but a window that has left cannot give the program focus.
+            slot.held.retain(|cmd| {
+                !matches!(cmd, PaneCmd::Input { from: id, input: InputEvent::Focus(_) } if *id == from)
+            });
+            PaneCmd::Detach { from }
+        };
+        if let Some(handle) = slot.program.borrow().as_ref() {
+            handle.send(cmd);
+        }
     }
 
     /// Sends `cmd` to the pane's thread, or holds it until the thread starts,
@@ -79,11 +134,12 @@ impl Panes {
         let Ok(mut map) = self.0.write() else {
             return;
         };
-        match map.running.get(&pane) {
+        let slot = map.panes.entry(pane).or_default();
+        match slot.program.borrow().as_ref() {
             Some(handle) => {
                 handle.send(cmd);
             }
-            None => map.held.entry(pane).or_default().push(cmd),
+            None => slot.held.push(cmd),
         }
     }
 
@@ -97,8 +153,10 @@ impl Panes {
             return;
         }
         map.host_colors = Some((text, background));
-        for handle in map.running.values() {
-            handle.send(PaneCmd::HostColors { text, background });
+        for slot in map.panes.values() {
+            if let Some(handle) = slot.program.borrow().as_ref() {
+                handle.send(PaneCmd::HostColors { text, background });
+            }
         }
     }
 
@@ -107,17 +165,30 @@ impl Panes {
             if let Some((text, background)) = map.host_colors {
                 handle.send(PaneCmd::HostColors { text, background });
             }
-            for cmd in map.held.remove(&pane).unwrap_or_default() {
+            let slot = map.panes.entry(pane).or_default();
+            for (&from, &view) in &slot.views {
+                handle.send(PaneCmd::Attach { from, view });
+            }
+            for cmd in slot.held.drain(..) {
                 handle.send(cmd);
             }
-            map.running.insert(pane, handle);
+            slot.program.send_replace(Some(handle));
+        }
+    }
+
+    /// Leave the windows attached for a retry, without replaying failed input.
+    pub(crate) fn start_failed(&self, pane: PaneId) {
+        if let Ok(mut map) = self.0.write()
+            && let Some(slot) = map.panes.get_mut(&pane)
+        {
+            slot.held.clear();
+            slot.program.send_replace(None);
         }
     }
 
     pub(crate) fn remove(&self, pane: PaneId) -> Option<PaneHandle> {
-        let mut map = self.0.write().ok()?;
-        map.held.remove(&pane);
-        map.running.remove(&pane)
+        let slot = self.0.write().ok()?.panes.remove(&pane)?;
+        slot.program.borrow().clone()
     }
 }
 
