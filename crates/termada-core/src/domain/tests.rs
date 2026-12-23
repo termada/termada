@@ -20,12 +20,17 @@ fn run(model: &mut Model, command: Command) -> Result<ReplyBody, CommandError> {
     Ok(d.reply)
 }
 
+/// The first is in `/srv/demo`, and each after it in a folder of its own.
 fn new_workspace(model: &mut Model) -> (WorkspaceId, TabId, PaneId) {
+    let cwd = match model.workspaces.len() {
+        0 => PathBuf::from("/srv/demo"),
+        n => PathBuf::from(format!("/srv/demo-{n}")),
+    };
     let reply = run(
         model,
         Command::WorkspaceNew {
             label: None,
-            cwd: PathBuf::from("/srv/demo"),
+            cwd,
             argv: vec![],
         },
     );

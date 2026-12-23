@@ -16,7 +16,8 @@ use crate::screen::{KeyInput, Size};
 /// retry is answered from its stored receipt instead of being applied again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
-    /// Create a workspace with one tab and one pane.
+    /// Create a workspace with one tab and one pane. A folder that already
+    /// has a workspace gets the tab in it, unless `label` is another name.
     WorkspaceNew {
         /// Name; defaults to the folder's name.
         label: Option<String>,
