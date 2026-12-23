@@ -314,8 +314,10 @@ pub(super) fn answer(
         Method::TurnList(p) => {
             let model = client_model(client)?;
             let pane = p.pane_id.map(|p| find_pane(&model, &p)).transpose()?;
+            let turns = crate::turn::with_files(client, &crate::turn::listed(&model, pane))
+                .map_err(|e| Fail::new("turn_not_found", e))?;
             done(ResponseResult::TurnList {
-                turns: records(crate::turn::listed(&model, pane))?,
+                turns: records(turns)?,
             })
         }
         Method::TurnGet(p) => records::turn_get(client, p),

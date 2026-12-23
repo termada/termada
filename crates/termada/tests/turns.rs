@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use common::{Client, Daemon, claude_hook, git, mcp_tool, ok, open, termada};
 use serde_json::json;
-use termada_proto::{DiffScope, FileChange, Model, Query, QueryReply, SessionId};
+use termada_proto::{DiffScope, FileChange, Model, Query, QueryReply, SessionId, Turn};
 
 fn change(path: &str, added: u32, removed: u32) -> FileChange {
     FileChange {
@@ -30,6 +30,17 @@ struct Finished {
     session: SessionId,
     /// The repository's index before the turn.
     index: Vec<u8>,
+}
+
+impl Finished {
+    /// The turn as its daemon keeps it, with its files.
+    fn full_turn(&self) -> Turn {
+        let id = self.model.turns_of(self.session)[0].id;
+        match Client::ready(&self.d.sock()).query(Query::Turn(id)) {
+            Ok(QueryReply::Turn(turn)) => *turn,
+            other => panic!("turn expected, got {other:?}"),
+        }
+    }
 }
 
 fn finished_turn() -> Finished {
@@ -93,7 +104,7 @@ fn finished_turn() -> Finished {
 #[test]
 fn turns_get_checkpoints_and_files() {
     let f = finished_turn();
-    let turn = f.model.turns_of(f.session)[0];
+    let turn = f.full_turn();
     let place = &turn.places[0];
     let (start, end) = (place.start.as_ref().unwrap(), place.end.as_ref().unwrap());
     assert_eq!(start.top, f.repo.canonicalize().unwrap());
@@ -106,6 +117,17 @@ fn turns_get_checkpoints_and_files() {
     assert_eq!(mine, vec![&change("a.txt", 1, 0)]);
     assert_eq!(also, vec![&change("b.txt", 1, 0)]);
     assert_eq!(std::fs::read(f.repo.join(".git/index")).unwrap(), f.index);
+}
+
+#[test]
+fn a_window_gets_a_turns_file_counts_and_not_the_list() {
+    let f = finished_turn();
+    let shown = &f.model.turns_of(f.session)[0].places[0];
+    assert_eq!(shown.files, None);
+    assert_eq!((shown.changed(), shown.lines()), (2, Some((2, 0))));
+    let kept = f.full_turn();
+    assert_eq!(kept.places[0].files.as_ref().map(Vec::len), Some(2));
+    assert_eq!(kept.places[0].counts, None);
 }
 
 #[test]

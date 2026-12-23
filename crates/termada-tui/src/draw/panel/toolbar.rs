@@ -346,10 +346,9 @@ pub(in crate::draw) fn header_parts(view: &ClientView, panel: &Panel) -> Vec<Par
                 .panes
                 .get(&panel.pane)
                 .and_then(|p| t.followed_place(&p.cwd));
-            place.and_then(|p| p.files.as_ref()).map(|files| {
-                files.iter().fold((0, 0, 0), |(n, a, d), f| {
-                    (n + 1, a + f.added, d + f.removed)
-                })
+            place.and_then(|p| {
+                p.lines()
+                    .map(|(added, removed)| (p.changed(), added, removed))
             })
         }
         (None, _) => None,

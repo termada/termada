@@ -74,8 +74,25 @@ pub struct TurnPlace {
     /// dropped.
     pub end: Option<Checkpoint>,
     /// Files changed between the checkpoints, relative to `top`; `None`
-    /// until counted.
+    /// until counted, and where `counts` stands in for them.
     pub files: Option<Vec<FileChange>>,
+    /// What `files` adds up to, in a model sent to a client. The daemon
+    /// keeps the list, which [`crate::Query::Turn`] reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<FileCounts>,
+}
+
+/// What a worktree's changed files add up to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileCounts {
+    /// Files changed.
+    pub changed: usize,
+    /// How many of them count as the turn's work ([`Turn::work_in`]).
+    pub work: usize,
+    /// Lines added.
+    pub added: u32,
+    /// Lines removed.
+    pub removed: u32,
 }
 
 impl TurnPlace {
@@ -86,12 +103,34 @@ impl TurnPlace {
             start: Some(start),
             end: None,
             files: None,
+            counts: None,
         }
     }
 
     /// Files changed there, once counted.
     pub fn changed(&self) -> usize {
-        self.files.as_ref().map_or(0, Vec::len)
+        match (&self.counts, &self.files) {
+            (Some(counts), _) => counts.changed,
+            (None, files) => files.as_ref().map_or(0, Vec::len),
+        }
+    }
+
+    /// Lines added and removed there; `None` until counted.
+    pub fn lines(&self) -> Option<(u32, u32)> {
+        if let Some(counts) = &self.counts {
+            return Some((counts.added, counts.removed));
+        }
+        let files = self.files.as_ref()?;
+        Some(files.iter().fold((0u32, 0u32), |(added, removed), f| {
+            (
+                added.saturating_add(f.added),
+                removed.saturating_add(f.removed),
+            )
+        }))
+    }
+
+    fn counted(&self) -> bool {
+        self.files.is_some() || self.counts.is_some()
     }
 
     /// The repository its checkpoints name.
@@ -103,7 +142,40 @@ impl TurnPlace {
     }
 }
 
+impl crate::Model {
+    /// This model for a client: each turn's changed files as counts, and
+    /// without the files its checkpoints skipped, which only the daemon
+    /// reads.
+    pub fn without_file_lists(mut self) -> Self {
+        for turn in self.turns.values_mut() {
+            let counts: Vec<Option<FileCounts>> =
+                turn.places.iter().map(|p| turn.counts_in(p)).collect();
+            for (place, counts) in turn.places.iter_mut().zip(counts) {
+                if counts.is_some() {
+                    place.counts = counts;
+                    place.files = None;
+                }
+                for point in [&mut place.start, &mut place.end].into_iter().flatten() {
+                    point.skipped.clear();
+                }
+            }
+        }
+        self
+    }
+}
+
 impl Turn {
+    /// `place` in numbers, once it is counted.
+    fn counts_in(&self, place: &TurnPlace) -> Option<FileCounts> {
+        let (added, removed) = place.lines()?;
+        Some(FileCounts {
+            changed: place.changed(),
+            work: self.work_in(place),
+            added,
+            removed,
+        })
+    }
+
     /// Its agent's integration reported it, so `authored` holds every file
     /// the agent wrote; an activity turn knows no author.
     pub fn reported(&self) -> bool {
@@ -136,6 +208,9 @@ impl Turn {
     /// they keep busy, such as an agent's own settings folder, does not
     /// draw the review away from the agent's work.
     pub fn work_in(&self, place: &TurnPlace) -> usize {
+        if let Some(counts) = &place.counts {
+            return counts.work;
+        }
         match &place.files {
             Some(files) if self.reported() => files
                 .iter()
@@ -191,11 +266,8 @@ impl Turn {
     /// Files changed in every place, once each place with a start
     /// checkpoint is counted; `None` before.
     pub fn changed(&self) -> Option<usize> {
-        let counted = self
-            .places
-            .iter()
-            .all(|p| p.files.is_some() || p.start.is_none());
-        (counted && self.places.iter().any(|p| p.files.is_some()))
+        let counted = self.places.iter().all(|p| p.counted() || p.start.is_none());
+        (counted && self.places.iter().any(TurnPlace::counted))
             .then(|| self.places.iter().map(TurnPlace::changed).sum())
     }
 
@@ -269,6 +341,7 @@ impl From<TurnRecord> for Turn {
                 start: r.start,
                 end: r.end,
                 files: r.files,
+                counts: None,
             });
         }
         Self {
@@ -363,6 +436,7 @@ mod tests {
                     })
                     .collect(),
             ),
+            counts: None,
         }
     }
 
