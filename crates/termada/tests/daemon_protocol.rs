@@ -5,8 +5,11 @@
 
 mod common;
 
-use common::{Client, Daemon, sleeper_workspace};
-use termada_proto::{ClientKind, ClientMsg, Command, Event, Hello, ReplyBody, ServerMsg};
+use common::{Client, Daemon, claude_hook, open, sleeper_workspace, termada};
+use serde_json::json;
+use termada_proto::{
+    ClientKind, ClientMsg, Command, Event, Hello, MAX_FRAME, ReplyBody, ServerMsg,
+};
 
 #[test]
 fn second_daemon_refuses_to_start() {
@@ -57,6 +60,36 @@ fn reply_arrives_after_event_is_durable() {
     d.restart();
     let (_, model) = Client::ready(&d.sock()).snapshot();
     assert_eq!(model.workspaces[&workspace].label, "durable");
+}
+
+#[test]
+fn a_model_too_large_to_send_says_so() {
+    let d = Daemon::start();
+    let mut c = Client::ready(&d.sock());
+    let pane = open(&mut c, d.path(), common::STAND_IN);
+    let said = "a long answer ".repeat(MAX_FRAME / 14 / 4);
+    for _ in 0..5 {
+        for payload in [
+            json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "Why does checkout time out?"}),
+            json!({"hook_event_name": "Stop", "session_id": "s1", "last_assistant_message": said}),
+        ] {
+            claude_hook(&d, pane, &payload);
+        }
+    }
+    let mut late = Client::ready(&d.sock());
+    late.send(&ClientMsg::Subscribe { from_seq: None });
+    match late.recv() {
+        ServerMsg::Refused { reason } => {
+            assert!(reason.contains("chats are still running"), "{reason}");
+        }
+        other => panic!("a reason expected, got {other:?}"),
+    }
+    let doctor = termada(d.path(), &["doctor", "--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    assert_eq!(report["daemon"]["running"], true);
+    let problem = report["daemon"]["problem"].as_str().unwrap();
+    assert!(problem.contains("more than one message"), "{problem}");
+    assert!(!doctor.status.success());
 }
 
 #[test]

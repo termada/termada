@@ -11,7 +11,7 @@ use crate::action::Action;
 use crate::layout;
 use crate::menu::{DragSource, PaneDrop};
 use crate::theme::Palette;
-use crate::view::{ClientView, MachineState, PaneView};
+use crate::view::{ClientView, MachineState, PaneView, Trouble};
 
 /// A button on a pane's top border.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,15 +81,15 @@ pub fn button_at(
 /// whether the program shows it.
 pub fn draw(buf: &mut Buffer, area: Rect, view: &ClientView) -> Option<(Position, bool)> {
     if view.tab().is_none() {
-        let hint = super::bars::prefix_key(view, Action::NewChat).map_or_else(
-            || "no projects yet".to_owned(),
-            |key| {
-                format!(
-                    "no projects yet: {} then {key} starts a chat",
-                    view.keymap.prefix_cap()
-                )
-            },
-        );
+        let hint = match (&view.banner, super::bars::prefix_key(view, Action::NewChat)) {
+            // A machine in trouble may hold projects this window cannot see.
+            (Some(Trouble::Error(why)), _) => why.clone(),
+            (_, Some(key)) => format!(
+                "no projects yet: {} then {key} starts a chat",
+                view.keymap.prefix_cap()
+            ),
+            (_, None) => "no projects yet".to_owned(),
+        };
         put(buf, area, 1, &hint, dim());
         return None;
     }
