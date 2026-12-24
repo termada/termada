@@ -89,6 +89,7 @@ impl Model {
             | Event::TurnEnded { .. }
             | Event::TurnCheckpointed { .. }
             | Event::TurnSummarized { .. }
+            | Event::TurnChangesUnavailable { .. }
             | Event::TurnRestored { .. }
             | Event::CheckpointsPruned { .. }
             | Event::TurnRestoreUndone { .. }

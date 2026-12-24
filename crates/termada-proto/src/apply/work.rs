@@ -136,6 +136,11 @@ impl Model {
                     }
                 }
             }
+            Event::TurnChangesUnavailable { turn } => {
+                if let Some(t) = self.turns.get_mut(turn) {
+                    t.changes_unavailable = true;
+                }
+            }
             Event::TurnRestored { turn, restore } => {
                 if let Some(t) = self.turns.get_mut(turn) {
                     t.restored = Some(restore.clone());

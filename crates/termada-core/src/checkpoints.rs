@@ -87,17 +87,17 @@ fn work(objects: &Path, jobs: &mpsc::Receiver<Job>, facts: &Facts) {
     for job in jobs {
         let events = match job {
             Job::Start { turn, dirs } => {
-                let taken = start_places(objects, turn, &dirs, &[]);
+                let (taken, failed) = start_places(objects, turn, &dirs, &[]);
                 fresh.extend(taken.iter().cloned());
                 started
                     .entry(turn)
                     .or_default()
                     .extend(taken.iter().cloned());
-                starts(turn, taken)
+                starts(turn, taken, failed)
             }
             Job::Watch { turn, dirs, done } => {
                 let known = started.get(&turn).cloned().unwrap_or_default();
-                let taken = start_places(objects, turn, &dirs, &known);
+                let (taken, failed) = start_places(objects, turn, &dirs, &known);
                 fresh.extend(taken.iter().cloned());
                 started
                     .entry(turn)
@@ -106,7 +106,7 @@ fn work(objects: &Path, jobs: &mpsc::Receiver<Job>, facts: &Facts) {
                 if let Some(done) = done {
                     let _ = done.send(());
                 }
-                starts(turn, taken)
+                starts(turn, taken, failed)
             }
             Job::End {
                 turn,
@@ -122,12 +122,18 @@ fn work(objects: &Path, jobs: &mpsc::Receiver<Job>, facts: &Facts) {
                     }
                 }
                 let mut events = Vec::new();
+                let mut failed = false;
                 for start in begun {
-                    let Some(end) = take(&start.top, objects, turn) else {
+                    // Without its own repository, a folder can open as a
+                    // parent's.
+                    let end = take(&start.top, objects, turn).filter(|e| e.top == start.top);
+                    let Some(end) = end else {
+                        failed = true;
                         continue;
                     };
                     fresh.push(end.clone());
                     let files = summarize(objects, turn, &start, &end, &authored);
+                    failed |= files.is_none();
                     let top = end.top.clone();
                     events.push(Event::TurnCheckpointed {
                         turn,
@@ -140,6 +146,7 @@ fn work(objects: &Path, jobs: &mpsc::Receiver<Job>, facts: &Facts) {
                         top: Some(top),
                     }));
                 }
+                events.extend(failed.then_some(Event::TurnChangesUnavailable { turn }));
                 events
             }
             Job::Restore { job, done } => {
@@ -180,13 +187,14 @@ fn work(objects: &Path, jobs: &mpsc::Receiver<Job>, facts: &Facts) {
 /// Captures the worktree of each of `dirs` that is not one of `known`'s
 /// and not captured already for another of `dirs`. A folder that does not
 /// exist yet is placed by its nearest existing parent; one outside a
-/// repository is skipped.
+/// repository is skipped. True when a repository could not be captured.
 fn start_places(
     objects: &Path,
     turn: TurnId,
     dirs: &[PathBuf],
     known: &[Checkpoint],
-) -> Vec<Checkpoint> {
+) -> (Vec<Checkpoint>, bool) {
+    let mut failed = false;
     let mut taken: Vec<Checkpoint> = Vec::new();
     for dir in dirs {
         let Some(dir) = dir.ancestors().find(|d| d.is_dir()) else {
@@ -204,13 +212,15 @@ fn start_places(
                 checkpoint.opened_from = Some(dir.to_path_buf());
             }
             taken.push(checkpoint);
+        } else {
+            failed = true;
         }
     }
-    taken
+    (taken, failed)
 }
 
-/// The start events for `taken`.
-fn starts(turn: TurnId, taken: Vec<Checkpoint>) -> Vec<Event> {
+/// The start events for `taken`, and that a capture `failed`.
+fn starts(turn: TurnId, taken: Vec<Checkpoint>, failed: bool) -> Vec<Event> {
     taken
         .into_iter()
         .map(|checkpoint| Event::TurnCheckpointed {
@@ -218,6 +228,7 @@ fn starts(turn: TurnId, taken: Vec<Checkpoint>) -> Vec<Event> {
             edge: TurnEdge::Start,
             checkpoint,
         })
+        .chain(failed.then_some(Event::TurnChangesUnavailable { turn }))
         .collect()
 }
 

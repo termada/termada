@@ -39,6 +39,9 @@ pub struct Turn {
     /// The worktrees the turn worked in, in the order it reached them:
     /// none outside a repository.
     pub places: Vec<TurnPlace>,
+    /// A worktree could not be compared with its start, so `places` may
+    /// miss changes.
+    pub changes_unavailable: bool,
     /// Files the agent's own edit tools wrote, absolute, sorted, unique.
     pub authored: Vec<PathBuf>,
     /// Test and lint runs, oldest first, the newest `CHECKS_KEPT`.
@@ -263,9 +266,34 @@ impl Turn {
             .or_else(|| self.places.iter().filter(own).find(|p| p.changed() > 0))
     }
 
+    /// The turn ended and a place with a start checkpoint has no count yet.
+    pub fn counting(&self) -> bool {
+        self.ended_ms.is_some()
+            && !self.changes_unavailable
+            && self
+                .places
+                .iter()
+                .any(|p| p.start.is_some() && !p.counted())
+    }
+
+    /// Why the turn's changes cannot be shown now; `None` when they can, or
+    /// when it has no checkpoint at all.
+    pub fn review_problem(&self) -> Option<&'static str> {
+        if self.places.is_empty() {
+            None
+        } else if self.changes_unavailable {
+            Some("changes unavailable: its snapshots are incomplete (see the daemon log)")
+        } else {
+            self.counting().then_some("counting changes…")
+        }
+    }
+
     /// Files changed in every place, once each place with a start
-    /// checkpoint is counted; `None` before.
+    /// checkpoint is counted; `None` before, or when one cannot be.
     pub fn changed(&self) -> Option<usize> {
+        if self.changes_unavailable {
+            return None;
+        }
         let counted = self.places.iter().all(|p| p.counted() || p.start.is_none());
         (counted && self.places.iter().any(TurnPlace::counted))
             .then(|| self.places.iter().map(TurnPlace::changed).sum())
@@ -317,6 +345,8 @@ struct TurnRecord {
     #[serde(default)]
     files: Option<Vec<FileChange>>,
     #[serde(default)]
+    changes_unavailable: bool,
+    #[serde(default)]
     authored: Vec<PathBuf>,
     #[serde(default)]
     checks: Vec<Check>,
@@ -355,6 +385,7 @@ impl From<TurnRecord> for Turn {
             outcome: r.outcome,
             summary: r.summary,
             places,
+            changes_unavailable: r.changes_unavailable,
             authored: r.authored,
             checks: r.checks,
             restored: r.restored,
@@ -464,6 +495,7 @@ mod tests {
             ],
             authored: vec![PathBuf::from("/wt/src/a.rs")],
             checks: Vec::new(),
+            changes_unavailable: false,
             restored: None,
             source: TurnSource::Report,
         };

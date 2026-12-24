@@ -97,6 +97,9 @@ pub struct TurnBrief {
     pub number: u32,
     /// The session's turns in the window with this outcome.
     pub turns: u32,
+    /// Its changes could not be counted, so the counts below may miss some.
+    #[serde(default)]
+    pub changes_unavailable: bool,
     /// Files it changed.
     pub files: u32,
     /// Lines added.
@@ -334,6 +337,7 @@ fn brief(turn: &Turn, turns: u32) -> TurnBrief {
         turn: turn.id,
         number: turn.number,
         turns,
+        changes_unavailable: turn.changes_unavailable,
         files: u32::try_from(files.len()).unwrap_or(u32::MAX),
         added: files.iter().map(|f| f.added).sum(),
         removed: files.iter().map(|f| f.removed).sum(),
@@ -516,6 +520,7 @@ mod tests {
                 }],
                 authored: Vec::new(),
                 checks: Vec::new(),
+                changes_unavailable: false,
                 restored: None,
                 source: crate::TurnSource::Report,
             },

@@ -16,9 +16,11 @@ pub(super) async fn stream_events(
     loop {
         let next = match live.recv().await {
             Ok(env) if env.seq <= last => continue,
-            Ok(env) if env.seq == last + 1 => send_events(vec![env], &mut last, &out)
-                .await
-                .then_some(last),
+            Ok(env) if env.seq == last + 1 && reads(minor, &env.event) => {
+                send_events(vec![env], &mut last, &out)
+                    .await
+                    .then_some(last)
+            }
             Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {
                 catch_up(&store, Some(last), minor, &out).await
             }
@@ -33,8 +35,9 @@ pub(super) async fn stream_events(
 
 /// Sends what a client that saw events up to `from` lacks, and returns
 /// the seq it has then; `None` when the stream must end. A client with
-/// nothing, ahead of the log (it saw another database) or behind the
-/// retention gets a snapshot. A store that cannot be read is reported.
+/// nothing, ahead of the log (it saw another database), behind the
+/// retention or too old for an event it lacks gets a snapshot. A store
+/// that cannot be read is reported.
 pub(super) async fn catch_up(
     store: &Store,
     from: Option<u64>,
@@ -47,8 +50,10 @@ pub(super) async fn catch_up(
     };
     if let Some(mut last) = from.filter(|seq| *seq <= head) {
         match store.events_after(last).await {
-            Ok(events) => return send_events(events, &mut last, out).await.then_some(last),
-            Err(StoreError::Pruned { .. }) => {}
+            Ok(events) if events.iter().all(|env| reads(minor, &env.event)) => {
+                return send_events(events, &mut last, out).await.then_some(last);
+            }
+            Ok(_) | Err(StoreError::Pruned { .. }) => {}
             Err(e) => return lost(e, out).await,
         }
     }
@@ -57,6 +62,13 @@ pub(super) async fn catch_up(
         model: model_for(minor, model),
     };
     out.send(snapshot).await.is_ok().then_some(head)
+}
+
+/// Whether a client of protocol `minor` knows `event`; one that does not
+/// gets a snapshot in its place.
+fn reads(minor: u16, event: &Event) -> bool {
+    minor >= termada_proto::TURN_CHANGES_MINOR
+        || !matches!(event, Event::TurnChangesUnavailable { .. })
 }
 
 /// The model as a client of protocol `minor` reads it.
