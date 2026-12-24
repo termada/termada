@@ -266,6 +266,7 @@ pub fn pane(cmd: PaneCmd) -> anyhow::Result<()> {
             })?;
         }
         PaneCmd::Group { pane, name, .. } => {
+            crate::agent::leads::can_group(&client)?;
             let model = client.model()?;
             let session = session_of(&model, pane_id(&pane)?)?;
             client.command(Command::SessionGroup {
