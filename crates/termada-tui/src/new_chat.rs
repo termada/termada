@@ -220,16 +220,35 @@ impl AgentRow {
     }
 }
 
+/// The chat's agent runs and Termada can read all of it, to hand it to
+/// another agent.
+pub fn can_hand_off(view: &ClientView, s: &termada_proto::Session) -> bool {
+    let running = view
+        .model
+        .panes
+        .get(&s.pane)
+        .is_some_and(|p| matches!(p.status, termada_proto::PaneStatus::Running { .. }));
+    running
+        && s.agent
+            .as_deref()
+            .and_then(termada_agents::chat::transcript::Format::of)
+            .is_some()
+}
+
 /// The agent picker's rows on the machine a chat from the list's
 /// highlighted row starts on, those whose name holds what was typed,
 /// grouped by what Enter does there: the agents the chats run, the others
 /// installed, those Termada installs or says why it cannot, then the
-/// shell.
+/// shell. A chat handed off goes to another agent that is there already.
 pub fn agent_rows(view: &ClientView, nc: &NewChat) -> Vec<AgentRow> {
     let machine = chat_machine(view, nc);
     let tools = machine.as_deref().and_then(|m| view.tools.get(m));
     let offered = agent_choices(view, machine.as_deref());
-    let found = |kind: &AgentKind| has_words(&kind.label(), &nc.picker.find);
+    let has = nc
+        .hand_off
+        .and_then(|pane| view.model.session_in(pane)?.agent.as_deref());
+    let found =
+        |kind: &AgentKind| has != Some(kind.name()) && has_words(&kind.label(), &nc.picker.find);
     let used = used_agents(view);
     let tool = |agent: AgentId| tools.and_then(|t| t.iter().find(|t| t.agent == agent.as_str()));
     let (recent, rest): (Vec<AgentKind>, Vec<AgentKind>) = offered
@@ -250,6 +269,14 @@ pub fn agent_rows(view: &ClientView, nc: &NewChat) -> Vec<AgentRow> {
         .map(AgentKind::Agent)
         .filter(|k| !recent.contains(k))
         .collect();
+    let ready = |k: &AgentKind| match k {
+        AgentKind::Agent(a) => tool(*a).is_none_or(|t| t.installed),
+        AgentKind::Shell => false,
+    };
+    let (recent, installs) = match nc.hand_off {
+        Some(_) => (recent.into_iter().filter(ready).collect(), Vec::new()),
+        None => (recent, installs),
+    };
     let mut out = Vec::new();
     for (heading, kinds) in [
         ("Recent", recent),
@@ -262,7 +289,7 @@ pub fn agent_rows(view: &ClientView, nc: &NewChat) -> Vec<AgentRow> {
             out.extend(kinds.into_iter().map(AgentRow::Agent));
         }
     }
-    if found(&AgentKind::Shell) {
+    if nc.hand_off.is_none() && found(&AgentKind::Shell) {
         out.push(AgentRow::Agent(AgentKind::Shell));
     }
     out
@@ -707,6 +734,9 @@ pub fn target<'a>(view: &'a ClientView, nc: &NewChat) -> Option<&'a KnownMachine
 
 /// The machine a chat from the highlighted row starts on, by name.
 pub fn chat_machine(view: &ClientView, nc: &NewChat) -> Option<String> {
+    if nc.hand_off.is_some() {
+        return nc.machine.clone();
+    }
     rows(view, nc)
         .get(nc.cursor)
         .and_then(|row| row_machine(view, nc, row))

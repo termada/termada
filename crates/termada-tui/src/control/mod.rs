@@ -290,6 +290,8 @@ pub enum Effect {
     NotNow(String, crate::view::OfferKind),
     /// Start `termada triage` for a pane on its machine.
     Triage(PaneId),
+    /// Hand the chat in a pane to this agent.
+    HandOff(PaneId, termada_agents::AgentId),
     /// Run a plugin action on the machine of the pane it names, else the
     /// focused machine.
     PluginAction(termada_proto::plugin::ActionRun),

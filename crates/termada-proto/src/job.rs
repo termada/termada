@@ -127,6 +127,15 @@ pub enum Job {
         /// The pane in trouble.
         pane: crate::PaneId,
     },
+    /// Hand the chat in this pane to another agent in its own tab; answered
+    /// by `JobDone::Handed` once that agent has the offer. Daemons from
+    /// [`crate::HANDOFF_JOB_MINOR`] take it.
+    Handoff {
+        /// The chat's pane.
+        pane: PaneId,
+        /// The agent to take over, such as `claude`.
+        agent: String,
+    },
     /// The folders in `dir`, where `~` is the machine's home; answered by
     /// `JobDone::Folders`.
     Folders {
@@ -248,6 +257,8 @@ pub enum JobDone {
     File(PathBuf),
     /// The command ended successfully.
     Ran,
+    /// The pane of the agent that a chat was offered to.
+    Handed(PaneId),
     /// An open invitation.
     Invited {
         /// The code as shown, `XXXX-XXXX-XXXX-XXXX-XXXX`.

@@ -77,10 +77,12 @@ pub(crate) fn run_cli(
     bin: &std::path::Path,
     command: &str,
     args: &[String],
+    env: termada_agents::Environment,
 ) -> Result<String, String> {
     let out = std::process::Command::new(bin)
         .arg(command)
         .args(args)
+        .envs(env)
         .output()
         .map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
     if out.status.success() {

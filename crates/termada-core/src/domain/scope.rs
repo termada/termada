@@ -296,6 +296,7 @@ pub fn check_job(model: &Model, scopes: &[ScopeRoot], job: &Job) -> Result<(), C
         Job::WorktreeRemove { workspace, .. } => Acts::Panes(workspace_panes(model, *workspace)),
         Job::PutAttachment { pane, .. }
         | Job::Triage { pane }
+        | Job::Handoff { pane, .. }
         | Job::PrMerge { pane, .. }
         | Job::PrAction { pane, .. } => Acts::Panes(vec![*pane]),
         Job::PluginAction(_) => Acts::Machine("a plugin's action"),

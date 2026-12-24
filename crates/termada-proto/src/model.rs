@@ -141,6 +141,15 @@ impl Model {
         })
     }
 
+    /// True when nothing of the agent's turn is left to run or to answer, so
+    /// another agent can take the chat over. A turn that failed, such as at a
+    /// usage limit, is over too.
+    pub fn at_rest(&self, session: &Session) -> bool {
+        matches!(session.activity, AgentState::Idle | AgentState::Failed)
+            && session.pending.is_none()
+            && !session.awaits_background()
+    }
+
     /// The newest chat offered to the agent now in `session`.
     pub fn handoff_to(&self, session: &Session) -> Option<&AgentMessage> {
         self.messages_to(session.id).into_iter().rfind(|m| {

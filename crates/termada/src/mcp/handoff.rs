@@ -18,6 +18,11 @@ pub struct Offer {
     /// What to do next, in a few sentences. The agent reads the chat itself.
     #[arg(long)]
     pub brief: String,
+    /// The pane whose chat to hand off, once its agent is idle; without it,
+    /// the one this runs in.
+    #[arg(long)]
+    #[serde(skip)]
+    pub pane: Option<PaneId>,
 }
 
 /// `read_handoff`'s arguments, and `termada agent read-handoff`'s.
@@ -52,6 +57,12 @@ pub(crate) fn supported(client: &Client) -> Result<()> {
 pub(crate) fn offer(client: &mut Client, from: PaneId, asked: Offer) -> Result<String> {
     supported(client)?;
     let model = client.model()?;
+    // An agent hands its own chat off in the middle of a turn, which ends with
+    // it. Anyone else's request would cut a turn short.
+    ensure!(
+        asked.pane.is_none() || model.session_in(from).is_some_and(|s| model.at_rest(s)),
+        "its agent is still working; hand the chat off once it is idle"
+    );
     let handoff = whole_chat(&model, from, &asked.agent)?;
     let to = open_pane(
         client,
@@ -94,6 +105,13 @@ fn whole_chat(model: &Model, from: PaneId, agent: &str) -> Result<Handoff> {
     let source = model
         .session_in(from)
         .ok_or_else(|| anyhow!("no pane {from}"))?;
+    ensure!(
+        model
+            .panes
+            .get(&from)
+            .is_some_and(|p| matches!(p.status, termada_proto::PaneStatus::Running { .. })),
+        "the agent in pane {from} is not running; open its chat first"
+    );
     ensure!(
         termada_agents::resume::fresh_argv(agent).is_some(),
         "Termada cannot start {agent:?}; `termada agent rules` lists the agents it knows"
