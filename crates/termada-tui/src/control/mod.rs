@@ -13,6 +13,7 @@ pub(crate) mod custom;
 mod dispatch;
 mod files;
 mod git;
+mod groups;
 mod jumps;
 mod keys;
 mod mouse;
@@ -65,7 +66,7 @@ pub use storage::storage_done;
 pub use undo::{UNDO_MS, status_text as undo_text, undo_tick};
 pub use worktrees::{has_choice as worktree_choice, name as worktree_name};
 
-use crate::action::{Action, Sizing, Snooze, Step};
+use crate::action::{Action, Sizing, Step};
 use crate::copy::{self, CopyOutcome, CopyState, Landing};
 use crate::draw::{self, navigator as nav_draw};
 use crate::keymap::{KeyOutcome, PrefixState};
@@ -90,9 +91,6 @@ pub const RESIZE_STEP: u16 = 50;
 
 /// What the move picker opens the palette with: every pane move matches.
 const MOVE_PICKER_QUERY: &str = "move pane to ";
-
-/// How long [`Snooze::Hour`] lasts.
-const HOUR_MS: i64 = 3_600_000;
 
 /// What to do when a command's reply arrives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

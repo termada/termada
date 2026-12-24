@@ -330,6 +330,9 @@ pub struct Sidebar {
     /// Projects showing their settled agents.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub open_settled: BTreeSet<WorkspaceId>,
+    /// Groups of chats folded in the inbox.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub folded_groups: BTreeSet<termada_proto::GroupId>,
     /// The Archived group unfolded.
     #[serde(default)]
     pub archived_open: bool,
@@ -362,6 +365,7 @@ impl Sidebar {
             sections: nav.toggled.iter().copied().collect(),
             expanded_projects: nav.more.iter().copied().collect(),
             open_settled: nav.settled_open.iter().copied().collect(),
+            folded_groups: nav.folded_groups.iter().copied().collect(),
             archived_open: nav.archived_open,
         }
     }
@@ -382,6 +386,7 @@ impl Sidebar {
         nav.toggled = self.sections.iter().copied().collect();
         nav.more = self.expanded_projects.iter().copied().collect();
         nav.settled_open = self.open_settled.iter().copied().collect();
+        nav.folded_groups = self.folded_groups.iter().copied().collect();
         nav.archived_open = self.archived_open;
     }
 }

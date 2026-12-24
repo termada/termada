@@ -143,6 +143,11 @@ pub fn draw(buf: &mut Buffer, area: Rect, view: &ClientView) {
     let here = current_row(view, &layout.rows);
     for (y, line) in &layout.lines {
         let at = line_at(*y);
+        if let Line::Gap(row) | Line::Row { row, .. } = line
+            && let Some(colour) = rows::group_rail(view, &layout.rows[*row])
+        {
+            put(buf, at, 1, "│", Style::new().fg(colour));
+        }
         match line {
             Line::Tabs => draw_tabs(buf, at, view),
             Line::Tools | Line::Footer | Line::Gap(_) => {}
@@ -155,6 +160,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, view: &ClientView) {
             }
         }
     }
+    end_rails(buf, content, view, &layout);
     if let Some(row) = cursor.or(here) {
         pad_card(buf, content, view, &layout, row, cursor.is_some());
     }
@@ -199,6 +205,34 @@ pub fn draw_tabs(buf: &mut Buffer, line: Rect, view: &ClientView) {
             Style::new().fg(p.overlay0)
         };
         put(buf, line, tab.start, &tab.text, style);
+    }
+}
+
+/// Ends each group's line where its last chat's highlight ends: half a line
+/// into the blank one below.
+fn end_rails(buf: &mut Buffer, content: Rect, view: &ClientView, layout: &NavLayout) {
+    if view.width_class == WidthClass::Phone {
+        return;
+    }
+    let rail = |line: &Line| match line {
+        Line::Gap(row) | Line::Row { row, .. } => rows::group_rail(view, &layout.rows[*row]),
+        _ => None,
+    };
+    for (y, line) in &layout.lines {
+        let below = y + 1;
+        let ends = is_blank(layout, below)
+            && !layout
+                .lines
+                .iter()
+                .any(|(at, l)| *at == below && rail(l).is_some());
+        if ends && let Some(colour) = rail(line) {
+            let at = Rect {
+                y: content.y + below,
+                height: 1,
+                ..content
+            };
+            put(buf, at, 1, "╵", Style::new().fg(colour));
+        }
     }
 }
 
@@ -249,7 +283,7 @@ fn pad_card(
         .saturating_sub(u16::from(layout.body.scrolls()));
     for (y, half) in [(first.checked_sub(1), "▄"), (last.checked_add(1), "▀")] {
         if let Some(y) = y.filter(|y| is_blank(layout, *y)) {
-            for x in 0..width {
+            for x in rows::fill_from(view, &layout.rows[row])..width {
                 buf[(content.x + x, content.y + y)]
                     .set_symbol(half)
                     .set_fg(bg);
@@ -346,7 +380,7 @@ pub(super) fn draw_row(
     // The highlight spans the row, however far in its text starts, and
     // under its `⋯`, whose room the text leaves.
     if let Some(bg) = row_background(&p, selected, is_current, navigating) {
-        for x in line.left()..line.right() {
+        for x in line.left() + rows::fill_from(view, row)..line.right() {
             buf[(x, line.y)].set_bg(bg);
         }
     }
@@ -392,6 +426,7 @@ pub(super) fn draw_row(
     match (row, part) {
         (NavRow::Machine { .. }, _) => rows::machine(look, buf, view, row, part),
         (NavRow::Section { .. }, _) => rows::section(look, buf, view, row),
+        (NavRow::Group { .. }, _) => rows::group(look, buf, view, row),
         (NavRow::Project { .. }, 1) => rows::project_detail(look, buf, row, part),
         (NavRow::Project { .. }, _) => rows::project_title(look, buf, view, row, part),
         (NavRow::Settled { .. }, _) => rows::settled(look, buf, view, row),

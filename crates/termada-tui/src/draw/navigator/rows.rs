@@ -78,6 +78,38 @@ const NAME_COL: u16 = 1;
 /// The column of what stands under a project's name.
 const UNDER_COL: u16 = 3;
 
+/// The colour a name always has.
+fn name_colour(p: &Palette, name: &str) -> Color {
+    let colours = [p.teal, p.mauve, p.peach, p.blue, p.green, p.yellow, p.red];
+    let hash = name
+        .bytes()
+        .fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b.into()));
+    colours[hash % colours.len()]
+}
+
+/// The colour of the line down the side of a group's chats, for one of
+/// their rows.
+pub(super) fn group_rail(view: &ClientView, row: &NavRow) -> Option<Color> {
+    let (NavRow::Session { pane, level, .. } | NavRow::Subagent { pane, level, .. }) = row else {
+        return None;
+    };
+    // In Projects, a row's level is its project's.
+    if *level == 0 || view.nav.sort == termada_proto::attention::Sort::Manual {
+        return None;
+    }
+    let group = view.model.session_in(*pane)?.group.as_ref()?;
+    Some(name_colour(&view.palette, &group.name))
+}
+
+/// The column `row`'s highlight starts at: past its group's line.
+pub(super) fn fill_from(view: &ClientView, row: &NavRow) -> u16 {
+    if group_rail(view, row).is_some() {
+        2
+    } else {
+        0
+    }
+}
+
 pub(super) fn project_detail(look: Look, buf: &mut Buffer, row: &NavRow, part: u16) {
     let Look {
         secondary, line, ..
@@ -196,6 +228,47 @@ pub(super) fn more(look: Look, buf: &mut Buffer, row: &NavRow) {
     put(buf, look.line, UNDER_COL, &text, look.secondary);
 }
 
+/// A group's name after a mark in its colour, its chats counted on the
+/// right; folded, its most urgent chat's state before the count.
+pub(super) fn group(look: Look, buf: &mut Buffer, view: &ClientView, row: &NavRow) {
+    let Look {
+        p,
+        indicators,
+        secondary,
+        line,
+        ..
+    } = look;
+    let NavRow::Group {
+        name,
+        count,
+        folded,
+        status,
+        ..
+    } = row
+    else {
+        return;
+    };
+    let mark = fold_icon(view, *folded);
+    let count = count.to_string();
+    let fold_at = line.width.saturating_sub(2);
+    put(buf, line, fold_at, mark, Style::new().fg(p.overlay1));
+    let mut right = fold_at.saturating_sub(layout::cols(&count) + 1);
+    put(buf, line, right, &count, secondary);
+    if *folded && !matches!(status, Status::Idle | Status::Unknown) {
+        let icon = agent_icon(*status, view.effective_icons(), indicators);
+        right = right.saturating_sub(layout::cols(icon) + icon_gap(view, true));
+        put(buf, line, right, icon, Style::new().fg(p.status(*status)));
+    }
+    put(buf, line, 1, "◆", Style::new().fg(name_colour(&p, name)));
+    put(
+        buf,
+        line,
+        3,
+        &truncate(name, usize::from(right.saturating_sub(4))),
+        Style::new().fg(p.text).add_modifier(Modifier::BOLD),
+    );
+}
+
 /// Cells between a state's icon, when `icon`, or other text and what
 /// follows: a Nerd icon before a space takes two in the terminal.
 fn icon_gap(view: &ClientView, icon: bool) -> u16 {
@@ -308,7 +381,13 @@ pub(super) fn session(look: Look, buf: &mut Buffer, view: &ClientView, row: &Nav
     };
     // A card's fill marks it alone, where the theme has one.
     if is_current && (*shape != Shape::Card || p.active_row_bg == Color::Reset) {
-        put(buf, line, 0, "▎", Style::new().fg(p.accent));
+        put(
+            buf,
+            line,
+            fill_from(view, row),
+            "▎",
+            Style::new().fg(p.accent),
+        );
     }
     let title_style = if is_current || *unread {
         Style::new().fg(p.text).add_modifier(Modifier::BOLD)

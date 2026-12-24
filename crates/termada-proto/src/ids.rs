@@ -84,6 +84,10 @@ id_type!(
     WorkspaceId, "ws", "workspace"
 );
 id_type!(
+    /// Identifies a group of chats.
+    GroupId, "group", "group"
+);
+id_type!(
     /// Identifies a tab.
     TabId, "tab", "tab"
 );

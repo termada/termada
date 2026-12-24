@@ -70,6 +70,7 @@ fn reads(minor: u16, event: &Event) -> bool {
     minor
         >= match event {
             Event::TurnChangesUnavailable { .. } => termada_proto::TURN_CHANGES_MINOR,
+            Event::SessionGrouped { .. } => termada_proto::GROUP_MINOR,
             Event::SessionSlept { .. } | Event::SessionWakesItself { .. } => {
                 termada_proto::SLEEP_MINOR
             }

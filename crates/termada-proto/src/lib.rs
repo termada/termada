@@ -77,26 +77,26 @@ pub use history::{
     SessionFilter, SessionHit, SessionTurn, SessionTurns, TurnMatch, fold, snippet, terms,
 };
 pub use ids::{
-    CommandId, CommentId, IdParseError, MessageId, PaneId, RequestId, SessionId, TabId, TurnId,
-    WorkspaceId,
+    CommandId, CommentId, GroupId, IdParseError, MessageId, PaneId, RequestId, SessionId, TabId,
+    TurnId, WorkspaceId,
 };
 pub use job::{
     AgentRules, BUILD_PIECE, FOLDERS_LIMIT, InstallPart, Job, JobDone, Repo, RulesFrom,
     RulesReport, StatusItem, Tool, Unconnected, newer_version,
 };
 pub use message::{
-    CHAT_REFLOW_MINOR, ChatMessage, ClientKind, ClientMsg, FLOAT_MINOR, HANDOFF_JOB_MINOR,
-    HANDOFF_MINOR, Hello, HistoryLine, INSTALL_MINOR, INTERRUPT_MINOR, LEAD_MINOR, LinkDatagram,
-    MachineInfo, NEW_PROJECT_MINOR, NOTIFY_MINOR, PR_PREVIEW_MINOR, PR_TRACK_MINOR, PROMPT_MINOR,
-    PROTOCOL_MAJOR, PROTOCOL_MINOR, Query, QueryReply, RELAY_MINOR, RELOAD_MINOR, SCOPE_MINOR,
-    SESSIONS_MINOR, SHOWN_MINOR, SLEEP_MINOR, STEER_MINOR, ServerMsg, Shown, Steer, StoreAsk,
-    StoreReply, TURN_CHANGES_MINOR, TURN_FILES_MINOR, UNLEAD_MINOR, UNNAMED_START_MINOR,
-    UNZOOM_MINOR, UiPrompt, UiPromptAnswer, UiPromptKind, VIEW_MINOR,
+    CHAT_REFLOW_MINOR, ChatMessage, ClientKind, ClientMsg, FLOAT_MINOR, GROUP_MINOR,
+    HANDOFF_JOB_MINOR, HANDOFF_MINOR, Hello, HistoryLine, INSTALL_MINOR, INTERRUPT_MINOR,
+    LEAD_MINOR, LinkDatagram, MachineInfo, NEW_PROJECT_MINOR, NOTIFY_MINOR, PR_PREVIEW_MINOR,
+    PR_TRACK_MINOR, PROMPT_MINOR, PROTOCOL_MAJOR, PROTOCOL_MINOR, Query, QueryReply, RELAY_MINOR,
+    RELOAD_MINOR, SCOPE_MINOR, SESSIONS_MINOR, SHOWN_MINOR, SLEEP_MINOR, STEER_MINOR, ServerMsg,
+    Shown, Steer, StoreAsk, StoreReply, TURN_CHANGES_MINOR, TURN_FILES_MINOR, UNLEAD_MINOR,
+    UNNAMED_START_MINOR, UNZOOM_MINOR, UiPrompt, UiPromptAnswer, UiPromptKind, VIEW_MINOR,
 };
 pub use model::{
-    AgentState, Direction, ExitReason, Layout, Model, Pane, PaneStatus, Pending, PendingKind,
-    Session, SplitDirection, StateSource, Subagent, Tab, Usage, Workspace, WorkspaceGit,
-    name_refusal, split_permille, task_title,
+    AgentState, Direction, ExitReason, Group, Layout, Model, Pane, PaneStatus, Pending,
+    PendingKind, Session, SplitDirection, StateSource, Subagent, Tab, Usage, Workspace,
+    WorkspaceGit, name_refusal, split_permille, task_title,
 };
 pub use peer::{Peer, Scope};
 pub use plan::{Plan, PlanStep, StepStatus};

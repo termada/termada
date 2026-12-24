@@ -2,6 +2,7 @@
 //! full-width navigator.
 
 mod archived;
+mod groups;
 mod projects;
 mod session_rows;
 
@@ -11,7 +12,9 @@ use std::collections::HashSet;
 use jiff::tz::TimeZone;
 use termada_proto::agent_view;
 use termada_proto::attention::{Attention, Filter, Sort, navigator, rank};
-use termada_proto::{AgentState, ArchivedSession, PaneId, Session, SessionId, WorkspaceId};
+use termada_proto::{
+    AgentState, ArchivedSession, GroupId, PaneId, Session, SessionId, WorkspaceId,
+};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::layout::WidthClass;
@@ -19,6 +22,8 @@ use crate::theme::{Status, session_status, state_word};
 use crate::view::{ClientView, MachineState};
 pub use archived::archived_title;
 use archived::{archived_rows, fork_order};
+pub use groups::{group_chats, groups};
+use groups::{grouped_rows, places};
 pub use projects::{home_short, machine_workspace};
 use projects::{machine_rows, project_rows};
 pub use session_rows::{age, ago, clock, mode_and_context, shorten_middle, title};
@@ -58,6 +63,8 @@ pub struct NavState {
     pub more: HashSet<WorkspaceId>,
     /// Projects showing their settled agents, by their main checkout.
     pub settled_open: HashSet<WorkspaceId>,
+    /// Groups of chats folded in the inbox.
+    pub folded_groups: HashSet<GroupId>,
     /// The one machine shown, by name; `None` shows every machine.
     pub machine: Option<String>,
     /// The one project shown; `None` shows every project.
@@ -215,6 +222,19 @@ pub enum NavRow {
         /// True when a blank line comes before it.
         gap: bool,
     },
+    /// A group of chats heading those of them in its section of the inbox.
+    Group {
+        /// The group.
+        id: GroupId,
+        /// Its name.
+        name: String,
+        /// Its chats in the section.
+        count: usize,
+        /// True when they are folded away.
+        folded: bool,
+        /// Its most urgent chat's state.
+        status: Status,
+    },
     /// A project, or one of its other checkouts, heading its agents in the
     /// Projects order.
     Project {
@@ -281,7 +301,7 @@ pub enum NavRow {
         machine: Option<String>,
         /// Its project's name.
         workspace: String,
-        /// Headings it is under, such as a project's; 0 right in a section.
+        /// Headings it is under, a project's or a group's; 0 right in a section.
         level: u16,
         /// How much of it shows.
         shape: Shape,
@@ -557,10 +577,13 @@ fn section_rows(
     now_ms: i64,
 ) -> Vec<NavRow> {
     let mut out = Vec::new();
+    let places = places(agents, now_ms);
     for section in sections.iter().copied() {
         let shown: Vec<&(PaneId, &Session)> = agents
             .iter()
-            .filter(|(_, s)| section_of(s, now_ms) == section)
+            .zip(&places)
+            .filter(|(_, place)| **place == section)
+            .map(|(agent, _)| agent)
             .collect();
         if shown.is_empty() {
             continue;
@@ -573,6 +596,10 @@ fn section_rows(
             folded,
             gap: after || !out.is_empty(),
         });
+        if !folded && !matches!(section, Section::Snoozed | Section::Settled) {
+            out.extend(grouped_rows(view, &shown, now_ms));
+            continue;
+        }
         let shape = match section {
             Section::Snoozed | Section::Settled => Shape::Line,
             _ => Shape::Card,

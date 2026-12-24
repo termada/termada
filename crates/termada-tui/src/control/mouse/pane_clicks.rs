@@ -162,6 +162,16 @@ pub(super) fn drop_target(view: &ClientView, area: Rect, at: Position) -> Option
             NavRow::Project { id, .. } => Some(DropTarget::Workspace(*id)),
             NavRow::Section { section, .. } => Some(DropTarget::Section(*section)),
             NavRow::Settled { .. } => Some(DropTarget::Section(crate::navigator::Section::Settled)),
+            NavRow::Group { id, .. } => Some(DropTarget::Group(*id)),
+            // In the inbox a chat of a group stands for it.
+            NavRow::Session { pane, level: 1, .. }
+                if view.nav.sort != termada_proto::attention::Sort::Manual =>
+            {
+                view.model
+                    .session_in(*pane)
+                    .and_then(|s| s.group.as_ref())
+                    .map(|g| DropTarget::Group(g.id))
+            }
             NavRow::Session { .. }
             | NavRow::Machine { .. }
             | NavRow::More { .. }

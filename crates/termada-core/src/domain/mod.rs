@@ -14,6 +14,7 @@ mod archive;
 mod checkpoints;
 mod decide;
 mod deliveries;
+mod groups;
 mod handoff;
 mod layout;
 mod panes;
@@ -138,6 +139,7 @@ fn decide_command(model: &Model, command: &Command, now_ms: i64) -> Result<Decis
         | Command::WorkspaceMove { .. }
         | Command::WorkspaceReorder { .. } => decide::layout::decide(model, command, now_ms),
         Command::SessionPin { .. }
+        | Command::SessionGroup { .. }
         | Command::SessionFork { .. }
         | Command::SessionStartFresh { .. }
         | Command::SessionSetBase { .. }

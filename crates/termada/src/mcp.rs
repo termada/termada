@@ -640,7 +640,19 @@ fn call_tool(
             };
             // Before the start, so a start that stops at a screen the agent
             // shows first still leaves a worker its lead can answer or close.
-            let led = lead.map(|lead| agent::leads::set(&mut client, pane, lead));
+            let led = lead.map(|lead| {
+                let far = matches!(lead, termada_proto::Lead::Far(_));
+                agent::leads::set(&mut client, pane, lead)?;
+                // It works as a worker all the same when this fails.
+                if let Some(here) = here.filter(|_| far)
+                    && let Err(e) = connect(sock).and_then(|mut home| {
+                        agent::leads::join_far_group(&mut home, here, &mut client, pane)
+                    })
+                {
+                    tracing::warn!("cannot put the worker in {pane} in its lead's group: {e:#}");
+                }
+                Ok::<(), anyhow::Error>(())
+            });
             let row = agent::start(
                 &mut client,
                 pane,

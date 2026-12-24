@@ -141,6 +141,12 @@ fn carry(model: &Model, source: &Session, receiver: &Session) -> Vec<Event> {
             events.push(Event::SessionPinned { session, pinned });
         }
     }
+    if source.group.is_some() {
+        events.push(Event::SessionGrouped {
+            session,
+            group: source.group.clone(),
+        });
+    }
     for url in &source.removed_prs {
         events.push(Event::SessionPrRemoved {
             session,

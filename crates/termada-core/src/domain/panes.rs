@@ -7,6 +7,7 @@ use termada_proto::{
     ReplyBody, Session, SessionId,
 };
 
+use super::groups;
 use super::layout::new_tab;
 use super::requests::cancel_moot_requests;
 use super::{decide, decision, done, find_session, invalid, pane, tab};
@@ -45,7 +46,12 @@ pub(super) fn start_like(
         tab: new.tab.id,
         pane: new.pane.id,
     };
-    Ok(decision(reply, new.events()))
+    let session = new.session.id;
+    let mut events = new.events();
+    if fork {
+        events.extend(groups::join(model, s, session));
+    }
+    Ok(decision(reply, events))
 }
 
 /// `events` with each temporary pane whose program exited closed right

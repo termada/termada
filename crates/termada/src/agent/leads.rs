@@ -18,6 +18,42 @@ pub(crate) fn set(client: &mut Client, pane: PaneId, lead: Lead) -> anyhow::Resu
     Ok(())
 }
 
+/// Puts the worker in pane `worker` on the machine of `far` in the group of
+/// its lead, pane `lead` on the machine of `home`, as a daemon does for a
+/// worker of its own. Nothing when either is too old to keep groups.
+pub(crate) fn join_far_group(
+    home: &mut Client,
+    lead: PaneId,
+    far: &mut Client,
+    worker: PaneId,
+) -> anyhow::Result<()> {
+    if [&*home, &*far]
+        .iter()
+        .any(|c| c.server_minor() < termada_proto::GROUP_MINOR)
+    {
+        return Ok(());
+    }
+    let (model, there) = (home.model()?, far.model()?);
+    let (Some(lead), Some(worker)) = (model.session_in(lead), there.session_in(worker)) else {
+        return Ok(());
+    };
+    if worker.group.is_some() {
+        return Ok(());
+    }
+    let group = termada_proto::Group::of(&model, lead);
+    if lead.group.is_none() {
+        home.command(Command::SessionGroup {
+            session: lead.id,
+            group: Some(group.clone()),
+        })?;
+    }
+    far.command(Command::SessionGroup {
+        session: worker.id,
+        group: Some(group),
+    })?;
+    Ok(())
+}
+
 /// Detaches the worker in `pane` from its lead. Fails on a daemon too old
 /// to clear it.
 pub(crate) fn clear(client: &mut Client, pane: PaneId) -> anyhow::Result<()> {

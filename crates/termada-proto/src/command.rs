@@ -216,6 +216,11 @@ pub enum Command {
         /// Pinned or not.
         pinned: bool,
     },
+    /// Put a session in a group, or take it out with `None`.
+    SessionGroup {
+        session: SessionId,
+        group: Option<crate::Group>,
+    },
     /// Choose the base a session's branch review compares against, or go
     /// back to finding one with `None`.
     SessionSetBase {
