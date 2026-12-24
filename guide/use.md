@@ -6,13 +6,17 @@ termada doctor               # check the daemon, sockets, and agents
 termada connect              # connect every agent here to Termada
 ```
 
-A full-screen program has one size across all devices. You can watch from
-your phone without shrinking the desktop. Type on the phone and the program
-fits its screen. Return to the larger window, reconnect there or dismiss a
+A full-screen program, such as an editor, has one size across all devices.
+You can watch from your phone without shrinking the desktop. Type on the
+phone and the program fits its screen. Return to the larger window, reconnect there or dismiss a
 popup there and the program fits the desktop again. If a window is wider
 but shorter, type there to take control. When the controlling window leaves,
 Termada prefers the widest window that can show the whole screen. If none
 can, it uses the widest one left. A pinned size takes precedence.
+
+A chat wraps inside each narrower window instead, so typing on your phone
+keeps the desktop wide. When the wide window leaves, the chat keeps its width
+until you type in a narrower one.
 
 | Keys | Action |
 | --- | --- |

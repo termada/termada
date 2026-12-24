@@ -26,7 +26,7 @@ use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::core::CoreHandle;
-use crate::pane_actor::{ConnId, PaneCmd, PaneHandle};
+use crate::pane_actor::{ConnId, PaneCmd, PaneHandle, Viewport};
 use crate::panes::Panes;
 use crate::screen_sync::{self, Datagrams};
 pub(crate) use admission::{REVOKE_GRACE, paired, taken_back};
@@ -380,6 +380,10 @@ async fn read_loop<R: AsyncRead + Unpin>(
 ) {
     let conn: ConnId = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
     let mut subscription: Option<JoinHandle<()>> = None;
+    let viewport = |size| Viewport {
+        size,
+        reflows_chats: hello.minor >= termada_proto::CHAT_REFLOW_MINOR,
+    };
     let mut watching: HashMap<PaneId, JoinHandle<()>> = HashMap::new();
     // Each question is answered on its own, so a slow one (a big file's
     // colours, `gh`) does not hold up a diff or a listing asked after it.
@@ -511,7 +515,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
                     continue;
                 };
                 if view_only.is_none() {
-                    hub.panes.set_view(pane, conn, Some(view));
+                    hub.panes.set_view(pane, conn, Some(viewport(view)));
                 }
                 watching.retain(|_, task| !task.is_finished());
                 let task = tokio::spawn(watch_pane(program, pane, out.clone(), datagrams.cloned()));
@@ -525,7 +529,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
             }
             ClientMsg::ViewSize { pane, view } => {
                 if watching.contains_key(&pane) {
-                    hub.panes.set_view(pane, conn, Some(view));
+                    hub.panes.set_view(pane, conn, Some(viewport(view)));
                 }
             }
             ClientMsg::Scroll { pane, lines } => {

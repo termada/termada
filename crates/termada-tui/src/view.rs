@@ -57,6 +57,8 @@ pub struct PaneView {
     pub history: u32,
     /// True while the program shows the alternate screen.
     pub alt_screen: bool,
+    /// That program is a chat, whose text can wrap.
+    pub reflow_alt: bool,
     /// The Kitty graphics images on the screen.
     pub images: Vec<termada_proto::ImagePlacement>,
 }
@@ -88,6 +90,7 @@ impl PaneView {
         self.exited = frame.exited;
         self.history = frame.history;
         self.alt_screen = frame.alt_screen;
+        self.reflow_alt = frame.reflow_alt;
         self.images = frame.images;
     }
 }

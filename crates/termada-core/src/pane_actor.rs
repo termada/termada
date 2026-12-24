@@ -77,6 +77,15 @@ const SAVED_MARK: &str = "\r\n\x1b[2m── saved output from before the restart
 /// Identifies one client connection, for size ownership.
 pub type ConnId = u64;
 
+/// How a window shows a pane.
+#[derive(Debug, Clone, Copy)]
+pub struct Viewport {
+    /// The room it has.
+    pub size: Size,
+    /// It wraps a full-screen chat at its own width.
+    pub reflows_chats: bool,
+}
+
 /// A running pane: how to reach its thread and watch its screen.
 #[derive(Debug, Clone)]
 pub struct PaneHandle {
@@ -274,7 +283,7 @@ struct Actor {
     read_buf: Vec<u8>,
     size: Size,
     /// Every attached client's current viewport size for this pane.
-    views: HashMap<ConnId, Size>,
+    views: HashMap<ConnId, Viewport>,
     /// Focus can arrive before the asynchronous screen subscription.
     /// A missing entry means the client hasn't reported focus yet.
     focus: HashMap<ConnId, bool>,
@@ -291,6 +300,8 @@ struct Actor {
     full: bool,
     last_publish: Instant,
     sync_since: Option<Instant>,
+    /// The pane is wider than every window showing it, until one is typed in.
+    width_kept: bool,
     nudge_until: Option<Instant>,
     exit: Option<i32>,
     exited_at: Option<Instant>,
@@ -406,6 +417,7 @@ impl Actor {
             full: true,
             last_publish: Instant::now(),
             sync_since: None,
+            width_kept: false,
             nudge_until: None,
             exit: None,
             exited_at: None,
@@ -632,9 +644,6 @@ impl Actor {
                 self.dirty = true;
             }
             PaneCmd::Input { from, input } => {
-                // Normal screens stay at the widest attached window and reflow
-                // locally; alternate screens follow the active attached window
-                // because full-screen TUIs cannot reflow locally.
                 if let InputEvent::Focus(focused) = input {
                     let had_focus = self.has_focus();
                     self.focus.insert(from, focused);
@@ -657,6 +666,11 @@ impl Actor {
                 );
                 if !passive_hover && self.views.contains_key(&from) {
                     self.set_active(Some(from));
+                    if std::mem::take(&mut self.width_kept)
+                        && let Some(want) = self.desired_size()
+                    {
+                        self.resize_now(want);
+                    }
                 }
                 // Nothing reads keys once the program ended; Enter asks for
                 // the shell.

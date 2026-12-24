@@ -207,11 +207,11 @@ pub enum PaneCmd {
         done: tokio::sync::oneshot::Sender<()>,
     },
     /// A client started watching at `view`.
-    Attach { from: ConnId, view: Size },
+    Attach { from: ConnId, view: Viewport },
     /// A client stopped watching.
     Detach { from: ConnId },
     /// A client's view changed size.
-    ViewSize { from: ConnId, view: Size },
+    ViewSize { from: ConnId, view: Viewport },
     /// A client typed, clicked, pasted, or changed focus.
     Input { from: ConnId, input: InputEvent },
     /// Text from `pane.send_text`, written as is once the user pauses
@@ -368,6 +368,8 @@ pub struct PaneScreen {
     pub history: u32,
     /// True while the program shows the alternate screen.
     pub alt_screen: bool,
+    /// That program is a chat, whose text a narrower window can wrap.
+    pub reflow_alt: bool,
     /// Kitty graphics images on the screen.
     pub images: Vec<ImagePlacement>,
 }
@@ -393,6 +395,7 @@ impl PaneScreen {
             exited: None,
             history: 0,
             alt_screen: false,
+            reflow_alt: false,
             images: Vec::new(),
         }
     }

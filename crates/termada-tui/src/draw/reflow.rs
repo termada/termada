@@ -1,7 +1,7 @@
 //! Local screen reflow for clients narrower than the pane's PTY.
 //!
 //! When a wider window sets the PTY width, narrower windows (a phone, tablet,
-//! or smaller desktop split) reflow normal-screen output to fit their own
+//! or smaller desktop split) wrap shell output and chats to fit their own
 //! viewport instead of shrinking the PTY or cropping lines horizontally.
 
 use ratatui::layout::Rect;
@@ -58,7 +58,10 @@ impl Reflowed<'_> {
 
 /// True when `screen` should reflow locally into `rect` instead of cropping.
 pub(crate) fn should_reflow(screen: &PaneView, rect: Rect) -> bool {
-    !screen.alt_screen && rect.width > 0 && rect.height > 0 && screen.size.cols > rect.width
+    (!screen.alt_screen || screen.reflow_alt)
+        && rect.width > 0
+        && rect.height > 0
+        && screen.size.cols > rect.width
 }
 
 /// Reflows `screen` to fit `rect.width` columns and selects the visible

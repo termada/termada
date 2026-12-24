@@ -196,7 +196,10 @@ impl Actor {
                 )
             }),
         };
-        if let Some(obs) = detector.tick(now, self.master_fd, read) {
+        let was_chat = detector.chat_in_front();
+        let seen = detector.tick(now, self.master_fd, read);
+        let chat_changed = was_chat != detector.chat_in_front();
+        if let Some(obs) = seen {
             // The agent's folder is the pane's now, so the shell reporting
             // its own again later is news.
             if obs.cwd.is_some() {
@@ -205,6 +208,10 @@ impl Actor {
             self.agent_pid
                 .store(obs.agent_pid.unwrap_or(0), Ordering::Relaxed);
             let _ = self.facts.send(Fact::Observed(obs));
+        }
+        if chat_changed && self.in_alt_screen() {
+            self.dirty = true;
+            self.resize_for_views();
         }
         // After the look, so a program that just took the terminal is not
         // cleared by the look that notices it. Once a look, so a program

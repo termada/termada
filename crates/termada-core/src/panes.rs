@@ -13,7 +13,9 @@ use termada_keeper::KeeperSpec;
 use termada_proto::{InputEvent, Pane, PaneId, Size, TabId, WorkspaceId};
 use tokio::sync::watch;
 
-use crate::pane_actor::{self, ConnId, Facts, PaneCmd, PaneFiles, PaneHandle, Saved, Start};
+use crate::pane_actor::{
+    self, ConnId, Facts, PaneCmd, PaneFiles, PaneHandle, Saved, Start, Viewport,
+};
 use crate::paths::Paths;
 use crate::program_resume;
 
@@ -36,7 +38,7 @@ struct Registry {
 #[derive(Debug, Default)]
 struct Slot {
     program: watch::Sender<Option<PaneHandle>>,
-    views: HashMap<ConnId, Size>,
+    views: HashMap<ConnId, Viewport>,
     held: Vec<PaneCmd>,
 }
 
@@ -99,14 +101,14 @@ impl Panes {
 
     /// Record a window's size before processing its next key. A window that
     /// leaves gives up its size even while the pane has no running program.
-    pub(crate) fn set_view(&self, pane: PaneId, from: ConnId, size: Option<Size>) {
+    pub(crate) fn set_view(&self, pane: PaneId, from: ConnId, view: Option<Viewport>) {
         let Ok(mut map) = self.0.write() else {
             return;
         };
         let Some(slot) = map.panes.get_mut(&pane) else {
             return;
         };
-        let cmd = if let Some(view) = size {
+        let cmd = if let Some(view) = view {
             if slot.views.insert(from, view).is_some() {
                 PaneCmd::ViewSize { from, view }
             } else {
@@ -624,7 +626,14 @@ mod tests {
         let pane = PaneId::new();
         let _window = panes.watch(pane).ok_or("pane registry unavailable")?;
         for from in [1, 2] {
-            panes.set_view(pane, from, Some(DEFAULT_SIZE));
+            panes.set_view(
+                pane,
+                from,
+                Some(Viewport {
+                    size: DEFAULT_SIZE,
+                    reflows_chats: true,
+                }),
+            );
         }
         let send = |from, input| panes.send_or_hold(pane, PaneCmd::Input { from, input });
         send(1, InputEvent::Focus(true));
