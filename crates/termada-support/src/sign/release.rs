@@ -164,12 +164,31 @@ impl Release {
 
 /// The platform this Termada was built for, if releases are built for it.
 pub fn this_target() -> Option<&'static str> {
-    match (std::env::consts::ARCH, std::env::consts::OS) {
-        ("x86_64", "linux") => Some(TARGETS[0]),
-        ("aarch64", "linux") => Some(TARGETS[1]),
-        ("x86_64", "macos") => Some(TARGETS[2]),
-        ("aarch64", "macos") => Some(TARGETS[3]),
-        ("x86_64", "windows") => Some(TARGETS[4]),
+    platform(&format!(
+        "{}-{}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ))
+}
+
+/// What a binary for `target`, in either way of naming one, has after its
+/// name.
+pub fn suffix(target: &str) -> &'static str {
+    if target.contains("windows") {
+        ".exe"
+    } else {
+        ""
+    }
+}
+
+/// The release target for the system and processor a daemon reports.
+pub fn platform(target: &str) -> Option<&'static str> {
+    match target {
+        "linux-x86_64" => Some(TARGETS[0]),
+        "linux-aarch64" => Some(TARGETS[1]),
+        "macos-x86_64" => Some(TARGETS[2]),
+        "macos-aarch64" => Some(TARGETS[3]),
+        "windows-x86_64" => Some(TARGETS[4]),
         _ => None,
     }
 }

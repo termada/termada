@@ -8,6 +8,8 @@
 //! fails leaves the installed binary as it was. The running daemon keeps
 //! its binary until `termada upgrade`.
 
+pub(crate) mod fleet;
+
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -16,7 +18,7 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use flate2::read::GzDecoder;
 use termada_core::fetch::fetch;
-use termada_support::sign::release::{Asset, Version, archive_name, this_target};
+use termada_support::sign::release::{Asset, Version, archive_name, suffix, this_target};
 
 /// The largest archive fetched, and how long it may take.
 const ARCHIVE_BYTES: usize = 512 * 1024 * 1024;
@@ -28,9 +30,7 @@ pub fn run() -> anyhow::Result<()> {
     let target = this_target()
         .context("releases are not built for this platform; build Termada from source")?;
     let release = termada_core::release::latest(&config).map_err(anyhow::Error::msg)?;
-    let current: Version = env!("CARGO_PKG_VERSION")
-        .parse()
-        .map_err(anyhow::Error::msg)?;
+    let current = current()?;
     if release.version <= current {
         println!(
             "Termada {current} is up to date; the latest release is {}",
@@ -41,15 +41,7 @@ pub fn run() -> anyhow::Result<()> {
     let asset = release
         .asset(target)
         .with_context(|| format!("release {} has no archive for {target}", release.version))?;
-    let exe = std::env::current_exe()
-        .and_then(termada_support::fs::canonical)
-        .context("cannot find this binary")?;
-    if is_homebrew_managed(&exe) {
-        bail!(
-            "Termada at {} is managed by Homebrew; run `brew upgrade termada` instead",
-            exe.display()
-        );
-    }
+    let exe = own_file()?;
     install(&exe, asset, target, release.version)?;
     println!(
         "Termada {current} → {} installed at {}; the previous binary is {}",
@@ -61,25 +53,48 @@ pub fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The version this binary is.
+fn current() -> anyhow::Result<Version> {
+    env!("CARGO_PKG_VERSION")
+        .parse()
+        .map_err(anyhow::Error::msg)
+}
+
+/// This binary's file, unless a package manager is the one to replace it.
+fn own_file() -> anyhow::Result<PathBuf> {
+    let exe = std::env::current_exe()
+        .and_then(termada_support::fs::canonical)
+        .context("cannot find this binary")?;
+    if is_homebrew_managed(&exe) {
+        bail!(
+            "Termada at {} is managed by Homebrew; run `brew upgrade termada` instead",
+            exe.display()
+        );
+    }
+    Ok(exe)
+}
+
+/// Fetches `asset`'s archive and checks it against the signed SHA-256.
+fn download(asset: &Asset) -> anyhow::Result<Vec<u8>> {
+    let archive = fetch(&asset.url, ARCHIVE_BYTES, ARCHIVE_LIMIT).map_err(anyhow::Error::msg)?;
+    if termada_support::sign::sha256_hex(&archive) != asset.sha256 {
+        bail!("the download does not match the release's signed SHA-256");
+    }
+    Ok(archive)
+}
+
 /// Fetches `asset`, checks it, and puts its binary at `exe`. Until the
 /// final rename nothing at `exe` changes.
 fn install(exe: &Path, asset: &Asset, target: &str, version: Version) -> anyhow::Result<()> {
     let refuse = |e: anyhow::Error| anyhow::anyhow!("{e:#}; {} was not changed", exe.display());
-    let archive = fetch(&asset.url, ARCHIVE_BYTES, ARCHIVE_LIMIT)
-        .map_err(anyhow::Error::msg)
-        .map_err(refuse)?;
-    if termada_support::sign::sha256_hex(&archive) != asset.sha256 {
-        return Err(refuse(anyhow::anyhow!(
-            "the download does not match the release's signed SHA-256"
-        )));
-    }
+    let archive = download(asset).map_err(refuse)?;
     let folder = exe.parent().context("this binary has no folder")?;
     let staging = folder.join(format!(".termada-update-{}", std::process::id()));
     std::fs::create_dir(&staging)
         .with_context(|| format!("cannot write to {}", folder.display()))
         .map_err(refuse)?;
     let placed = unpack(&staging, &archive, target)
-        .and_then(|new| check(&new, version).map(|()| new))
+        .and_then(|new| check(&new, version).map(|_| new))
         .and_then(|new| {
             std::fs::copy(exe, previous(exe))
                 .with_context(|| format!("cannot keep a copy at {}", previous(exe).display()))?;
@@ -99,7 +114,7 @@ fn install(exe: &Path, asset: &Asset, target: &str, version: Version) -> anyhow:
 fn unpack(staging: &Path, archive: &[u8], target: &str) -> anyhow::Result<PathBuf> {
     let name = archive_name(target);
     let folder = name.trim_end_matches(".tar.gz");
-    let binary_name = format!("termada{}", std::env::consts::EXE_SUFFIX);
+    let binary_name = format!("termada{}", suffix(target));
     let member = format!("{folder}/{binary_name}");
     let mut tar = tar::Archive::new(GzDecoder::new(Cursor::new(archive)));
     let entries = tar.entries().context("cannot read the release archive")?;
@@ -131,22 +146,31 @@ fn is_homebrew_managed(exe: &Path) -> bool {
     text.contains("/Cellar/termada/") || text.contains("\\Cellar\\termada\\")
 }
 
-/// Checks that the binary at `new` runs here and is `version`.
-fn check(new: &Path, version: Version) -> anyhow::Result<()> {
+/// What the binary at `new` prints for `--version`.
+fn version(new: &Path) -> anyhow::Result<String> {
     let out = Command::new(new)
         .arg("--version")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .context("the new binary does not run on this machine")?;
-    let says = String::from_utf8_lossy(&out.stdout);
-    if !out.status.success() || !says.starts_with(&format!("termada {version} ")) {
+        .with_context(|| format!("{} does not run on this machine", new.display()))?;
+    if !out.status.success() {
+        bail!("{} --version failed ({})", new.display(), out.status);
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Checks that the binary at `new` runs here and is `version`, and returns
+/// what it prints for `--version`.
+fn check(new: &Path, version: Version) -> anyhow::Result<String> {
+    let says = self::version(new)?;
+    if !says.starts_with(&format!("termada {version} ")) {
         bail!(
             "the new binary is not Termada {version}; it says {:?}",
             says.trim()
         );
     }
-    Ok(())
+    Ok(says)
 }
 
 /// Where the binary that `exe` replaced is kept.
