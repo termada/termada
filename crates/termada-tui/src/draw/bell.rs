@@ -15,9 +15,9 @@ use crate::bell::{self, BellItem, BellKind};
 use crate::layout::{self, WidthClass};
 use crate::navigator::age;
 use crate::theme::{agent_icon, status_word};
-use crate::view::{ClientView, ConnectOffer, OfferKind, UpdateStage};
+use crate::view::{ClientView, ConnectOffer, OfferKind};
 
-/// The bell, a two-digit badge and the current build's mark.
+/// The bell and a two-digit badge.
 pub const WIDTH: u16 = 6;
 
 /// The desktop card's widest.
@@ -29,10 +29,7 @@ const FOOTER: &str = "↑↓ move · enter open · e settle · s snooze · r rea
 const CONNECT_FOOTER: &str = "↑↓ move · enter connect · x not now · esc close";
 /// The keys while an offer to update agents is selected.
 const UPDATE_OFFER_FOOTER: &str = "↑↓ move · enter update · x not now · esc close";
-/// The keys while a Termada update item is selected.
-const SYSTEM_UPDATE_FOOTER: &str = "↑↓ move · enter update · esc close";
 const NOT_NOW: &str = "[ Not now ]";
-const UPDATE_NOW: &str = "[ Update now ]";
 
 /// Animated spinner frame derived from `now_ms`.
 pub(crate) fn spinner(now_ms: i64) -> &'static str {
@@ -102,12 +99,6 @@ fn mark(view: &ClientView, item: &BellItem) -> (&'static str, Color) {
             agent_icon(status, view.effective_icons(), ui.status_indicators),
             p.status(status),
         ),
-        (None, BellKind::SystemUpdate) => match view.update.as_ref().map(|u| u.stage) {
-            Some(UpdateStage::Available) => ("↑", p.green),
-            Some(UpdateStage::Updating) => (spinner(view.now_ms), p.accent),
-            Some(UpdateStage::Updated) => ("✓", p.green),
-            Some(UpdateStage::Differs) | None => ("↑", p.yellow),
-        },
         (None, BellKind::Connect) => ("+", p.blue),
         (None, BellKind::Updates) => ("↑", p.blue),
         (None, _) => ("!", p.yellow),
@@ -161,13 +152,6 @@ pub fn draw_button(buf: &mut Buffer, screen: Rect, view: &ClientView) {
         (false, false) => "◇",
     };
     put(buf, rect, 1, icon, base.fg(colour));
-    if let Some(update) = items
-        .iter()
-        .find(|item| item.kind == BellKind::SystemUpdate)
-    {
-        let (symbol, colour) = mark(view, update);
-        put(buf, rect, WIDTH - 1, symbol, base.fg(colour));
-    }
     if unread == 0 {
         return;
     }
@@ -461,7 +445,6 @@ pub fn draw_list(buf: &mut Buffer, screen: Rect, view: &ClientView, cursor: usiz
     );
     if let Some(footer) = l.footer {
         let keys = match items.get(cursor) {
-            Some(item) if item.kind == BellKind::SystemUpdate => SYSTEM_UPDATE_FOOTER,
             Some(item) => match bell::offer(view, item).map(|o| o.what) {
                 Some(OfferKind::Connect) => CONNECT_FOOTER,
                 Some(OfferKind::Update) => UPDATE_OFFER_FOOTER,
@@ -574,21 +557,6 @@ fn draw_line(
         return;
     }
     let mut end = line.width.saturating_sub(1);
-    if item.kind == BellKind::SystemUpdate
-        && view
-            .update
-            .as_ref()
-            .is_some_and(|u| u.stage == UpdateStage::Available)
-    {
-        let width = layout::cols(UPDATE_NOW);
-        let btn = Rect {
-            x: line.right().saturating_sub(width + 1).max(line.x),
-            width,
-            ..line
-        };
-        put(buf, btn, 0, UPDATE_NOW, s.selected);
-        end = btn.x.saturating_sub(line.x + 1);
-    }
     if let Some(offer) = bell::offer(view, item).filter(|o| !o.connecting) {
         let (yes, no) = offer_buttons(offer, line);
         put(buf, yes, 0, offer_label(offer), s.selected);

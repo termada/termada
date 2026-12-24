@@ -6,7 +6,7 @@ use termada_proto::{PaneId, PendingKind, Session, SessionId};
 
 use crate::navigator::{changed_at, title};
 use crate::theme::{FINISHED_KEPT_MS, Status, session_status};
-use crate::view::{ClientView, ConnectOffer, MachineState, OfferKind, UpdateStage};
+use crate::view::{ClientView, ConnectOffer, MachineState, OfferKind};
 
 /// Maximum already-read `DONE` items kept in the bell dropdown so long
 /// sessions stay scannable. Unread completions are never capped.
@@ -23,9 +23,6 @@ pub enum BellKind {
     /// Something is wrong with an agent's pane that `termada doctor`
     /// names; it stays until it is repaired.
     Trouble,
-    /// Termada itself has an update available, in progress, or recently
-    /// completed.
-    SystemUpdate,
     /// Agents on a machine are not connected to Termada; it stays until
     /// the user connects them or says not now.
     Connect,
@@ -45,7 +42,6 @@ impl BellKind {
             Self::NeedsYou => "NEEDS YOU",
             Self::Failed => "FAILED",
             Self::Trouble => "LOOK INTO",
-            Self::SystemUpdate => "TERMADA UPDATE",
             Self::Connect => "CONNECT AGENTS",
             Self::Updates => "UPDATE AGENTS",
             Self::Finished => "DONE",
@@ -174,26 +170,6 @@ pub fn items(view: &ClientView) -> Vec<BellItem> {
             .into_iter()
             .filter(|t| t.pane.is_none_or(|p| !listed.contains(&p))),
     );
-    if let Some(update) = &view.update {
-        let detail = match update.stage {
-            UpdateStage::Available => Some("Enter to update without ending panes".to_owned()),
-            UpdateStage::Updating => Some("Live update in progress".to_owned()),
-            UpdateStage::Updated => Some("Running the latest build".to_owned()),
-            UpdateStage::Differs => None,
-        };
-        out.push(BellItem {
-            kind: BellKind::SystemUpdate,
-            status: None,
-            pane: None,
-            session: None,
-            machine: None,
-            title: update.text.clone(),
-            place: Vec::new(),
-            detail,
-            at_ms: None,
-            unread: false,
-        });
-    }
     out.extend(view.machine_state.iter().filter_map(|(name, state)| {
         // An offline machine is listed but not counted: nothing is asked
         // of the user, and it connects again when it is back.
@@ -210,7 +186,7 @@ pub fn items(view: &ClientView) -> Vec<BellItem> {
             MachineState::Attention => {
                 ("not answering; Enter to retry".to_owned(), true, Some(now))
             }
-            // The Termada update item already shows build status.
+            // The build notice already shows build status.
             MachineState::Online
             | MachineState::Connecting
             | MachineState::Updating

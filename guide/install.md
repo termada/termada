@@ -83,12 +83,11 @@ install -m 0755 target/release/termada ~/.local/bin/termada
 ```
 
 To move to a new build, install it the same way. Nothing restarts yet.
-Within half a minute a green ↑ appears beside the bell. Open the bell
-and choose **Update now**, tap **update** at the top of a phone window,
-or choose **Update Termada** in the command palette. Each machine shown
-with a new build switches to it. The bell shows progress and a check
-mark when the update finishes. A yellow ↑ means a build still needs to
-be installed. Open the bell to see which machine needs it.
+Within half a minute a line at the bottom of the sidebar offers it. Click
+**Update now** there, tap **update** at the top of a phone window, or
+choose **Update Termada** in the command palette. Each machine named
+switches to the new build. The line shows progress, then a check mark. A
+yellow ↑ names a machine that still needs a build installed.
 
 From a terminal, `termada upgrade` updates this machine.
 `termada --version` names the build.

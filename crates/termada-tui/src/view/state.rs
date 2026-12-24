@@ -130,7 +130,7 @@ impl Trouble {
     }
 }
 
-/// The build notice in the bell.
+/// The build notice at the sidebar's foot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateNotice {
     /// Where the update stands.

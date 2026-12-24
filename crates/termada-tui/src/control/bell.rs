@@ -153,7 +153,7 @@ fn snooze(view: &mut ClientView, i: usize) -> Vec<Effect> {
 }
 
 /// Opens item `i`: an agent's pane shows with the keys, which marks a
-/// finished or failed turn seen; a Termada update starts it; an offer connects
+/// finished or failed turn seen; an offer connects
 /// or updates its agents; trouble with a pane starts triage beside it; a lost
 /// machine retries its connection.
 fn open(view: &mut ClientView, i: usize) -> Vec<Effect> {
@@ -164,9 +164,6 @@ fn open(view: &mut ClientView, i: usize) -> Vec<Effect> {
     let Some(item) = bell::items(view).into_iter().nth(i) else {
         return Vec::new();
     };
-    if item.kind == BellKind::SystemUpdate {
-        return vec![Effect::Update];
-    }
     if let (BellKind::Trouble, Some(pane)) = (item.kind, item.pane) {
         view.tell("Starting triage beside it…".to_owned());
         return vec![Effect::Triage(pane)];

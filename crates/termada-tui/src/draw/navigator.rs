@@ -11,6 +11,7 @@ mod controls;
 mod map;
 mod paint;
 mod rows;
+mod update;
 
 use std::ops::Range;
 
@@ -66,6 +67,8 @@ pub enum NavTarget {
     /// Open row `n`'s menu, as a right-click does on a desktop (the
     /// phone switcher's `⋯`).
     RowMenu(usize),
+    /// Update Termada, as the build notice offers.
+    Update,
     /// Try this machine now, by its index in the window's machines: its
     /// heading's word while the window is trying to reach it.
     TryMachine(usize),
@@ -127,6 +130,10 @@ pub enum Line {
     },
     /// The blank line before a row, by the row's index.
     Gap(usize),
+    /// Line `part` of the build notice's words, over the last line.
+    Update { part: usize },
+    /// The build notice's button.
+    UpdateButton,
     /// Quick actions on the sidebar's last line: settings, keys, and the
     /// menu, beside the collapse button.
     Footer,

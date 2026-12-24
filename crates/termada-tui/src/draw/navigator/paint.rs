@@ -150,7 +150,8 @@ pub fn draw(buf: &mut Buffer, area: Rect, view: &ClientView) {
         }
         match line {
             Line::Tabs => draw_tabs(buf, at, view),
-            Line::Tools | Line::Footer | Line::Gap(_) => {}
+            Line::Update { part } => super::update::draw(buf, at, view, *part),
+            Line::Tools | Line::Footer | Line::UpdateButton | Line::Gap(_) => {}
             Line::Row { row, part } => {
                 let width = at.width.saturating_sub(u16::from(body.scrolls()));
                 let at = Rect { width, ..at };
@@ -182,6 +183,10 @@ pub fn draw(buf: &mut Buffer, area: Rect, view: &ClientView) {
                 let state = view.machines.get(i).map(|m| m.state);
                 Style::new().fg(machine_signal(state, &p).1)
             }
+            NavTarget::Update => Style::new()
+                .fg(p.on_accent())
+                .bg(p.green)
+                .add_modifier(Modifier::BOLD),
             NavTarget::NotSaving => Style::new().fg(p.red).add_modifier(Modifier::BOLD),
             _ => Style::new().fg(p.overlay0),
         };
