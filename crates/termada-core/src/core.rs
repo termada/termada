@@ -11,7 +11,7 @@ use crate::store::{Executed, Store};
 use termada_proto::scope::ScopeRoot;
 use termada_proto::{
     Answer, Checkpoint, Command, CommandError, CommandId, Event, EventEnvelope, ExitReason,
-    KeyCode, KeyInput, PaneId, PaneStatus, ReplyBody, ReportAck, RequestId, RequestStatus,
+    KeyCode, KeyInput, Pane, PaneId, PaneStatus, ReplyBody, ReportAck, RequestId, RequestStatus,
     SessionId, Size, TurnId,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};

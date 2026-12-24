@@ -206,6 +206,14 @@ impl Core {
                     })
                     .await
             }
+            Fact::Resume { pane, event } => {
+                self.store
+                    .record_with(move |model, _| {
+                        let waits = model.panes.get(&pane).is_some_and(Pane::waits_to_resume);
+                        if waits { vec![*event] } else { Vec::new() }
+                    })
+                    .await
+            }
             Fact::Asked { by, events } => {
                 self.store
                     .record_asked(by, move |model, now| {

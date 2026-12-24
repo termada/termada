@@ -376,12 +376,32 @@ impl Default for ServerConfig {
     }
 }
 
+/// What becomes of each agent's pane after a reboot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentRestore {
+    /// Its agent resumes, one at a time.
+    Auto,
+    /// It waits until the user starts its agent again.
+    OnDemand,
+    /// It gets a login shell, and forgets the agent.
+    Shell,
+}
+
+impl Named for AgentRestore {
+    const NAMES: &'static [(&'static str, Self)] = &[
+        ("auto", Self::Auto),
+        ("on_demand", Self::OnDemand),
+        ("shell", Self::Shell),
+    ];
+}
+
 /// `[session]`: programs and agents when the daemon restores panes after a
 /// reboot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionConfig {
-    /// Resume each agent's conversation; `false` gives its pane a shell.
-    pub resume_agents_on_restore: bool,
+    /// When each agent resumes its conversation. The file may also say
+    /// `true` for `auto` and `false` for `shell`.
+    pub resume_agents_on_restore: AgentRestore,
     /// Give panes a token for programs to report how they resume (OSC
     /// 7577), and resume them; `false` gives neither.
     pub resume_programs_on_restore: bool,
@@ -393,7 +413,7 @@ pub struct SessionConfig {
 impl Default for SessionConfig {
     fn default() -> Self {
         Self {
-            resume_agents_on_restore: true,
+            resume_agents_on_restore: AgentRestore::Auto,
             resume_programs_on_restore: true,
             startup_per_agent_delay_ms: 3_000,
         }

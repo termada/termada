@@ -134,10 +134,7 @@ fn pane_rows(model: &Model) -> Vec<PaneRow> {
                 status: match pane.status {
                     PaneStatus::Starting => "starting",
                     PaneStatus::Running { .. } => "running",
-                    PaneStatus::Exited {
-                        reason: termada_proto::ExitReason::WaitingToResume,
-                        ..
-                    } => "waiting to resume",
+                    PaneStatus::Exited { .. } if pane.waits_to_resume() => "waiting to resume",
                     PaneStatus::Exited { .. } | PaneStatus::Outside => "exited",
                 },
                 agent: session.agent.clone(),

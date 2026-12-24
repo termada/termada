@@ -13,8 +13,8 @@ use termada_proto::Mods;
 use toml::Value;
 
 use crate::{
-    AgentPanelSort, Config, HostCursor, Icons, Listen, Named, NewCwd, PaneBorders, ShellMode,
-    SidebarCollapsed, StatusIndicators, THEME_NAMES, TabBarPosition, ToastDelivery,
+    AgentPanelSort, AgentRestore, Config, HostCursor, Icons, Listen, Named, NewCwd, PaneBorders,
+    ShellMode, SidebarCollapsed, StatusIndicators, THEME_NAMES, TabBarPosition, ToastDelivery,
 };
 
 /// Where a setting is listed.
@@ -817,9 +817,9 @@ pub static SETTINGS: &[Setting] = &[
         "session.resume_agents_on_restore",
         Agents,
         "Resume agents",
-        "After a restart, each agent's conversation is resumed; off, its pane gets a shell.",
-        Toggle,
-        |c| on(c.session.resume_agents_on_restore),
+        "After a restart. auto: each agent resumes its conversation. on_demand: it waits until you press Enter in its pane. shell: its pane gets a shell.",
+        Kind::Choice(names::<AgentRestore>),
+        |c| named(c.session.resume_agents_on_restore),
     )
     .applies(Restart),
     setting(

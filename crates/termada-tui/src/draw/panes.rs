@@ -161,19 +161,23 @@ fn pane_in(
     });
     // Without a box, the pane's top row says its machine is away.
     let away_inside = away.filter(|_| !framed);
-    let Some(screen) = view.screens.get(&pane) else {
+    let waits = view
+        .model
+        .panes
+        .get(&pane)
+        .is_some_and(|p| p.waits_to_resume());
+    let Some(screen) = view.screens.get(&pane).filter(|_| !waits) else {
         // A pane that ended before its screen came says how it ended;
         // one waiting on its first frame stays blank.
         if let Some(PaneStatus::Exited { code, reason }) =
             view.model.panes.get(&pane).map(|p| &p.status)
         {
-            put(
-                buf,
-                rect,
-                1,
-                &crate::notify::exit_words(*code, *reason),
-                dim(),
-            );
+            let words = if waits {
+                "Not running · Enter resumes it".into()
+            } else {
+                crate::notify::exit_words(*code, *reason)
+            };
+            put(buf, rect, 1, &words, dim());
         }
         if let Some(note) = away_inside {
             away_chip(buf, rect, note, view.palette);

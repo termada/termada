@@ -181,6 +181,41 @@ fn resume_argv_staggered() {
 }
 
 #[test]
+fn agents_restored_on_demand_wait_until_they_are_restarted() {
+    let mut d = Daemon::start();
+    let (first, second) = two_resumable(&d);
+    std::fs::write(
+        d.path().join("config.toml"),
+        "[session]\nresume_agents_on_restore = \"on_demand\"\nstartup_per_agent_delay_ms = 0\n",
+    )
+    .unwrap();
+    reboot(&mut d);
+    let waits = |m: &Model, pane: PaneId| {
+        m.panes[&pane].waits_to_resume()
+            && m.session_in(pane).unwrap().agent.as_deref() == Some("claude")
+    };
+    let mut c = Client::ready(&d.sock());
+    c.wait_model(Duration::from_secs(5), |m| {
+        waits(m, first) && waits(m, second)
+    });
+    drop(c);
+    // A daemon that starts later leaves them waiting too.
+    d.kill9();
+    d.restart();
+
+    let mut c = Client::ready(&d.sock());
+    for _ in 0..2 {
+        let _ = c.command(Command::PaneRestart { pane: second });
+    }
+    read_until(d.path(), second, |text| {
+        text.lines().any(|line| started_at(line).is_some())
+    });
+    let m = c.wait_model(Duration::from_secs(5), |m| running(m, second).is_some());
+    assert!(waits(&m, first));
+    assert_eq!(std::fs::read_dir(d.keepers()).unwrap().count(), 1);
+}
+
+#[test]
 fn a_window_opened_during_restore_shows_the_program_when_its_turn_comes() {
     let mut d = Daemon::start();
     let (a, b) = two_resumable(&d);

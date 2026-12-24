@@ -3,7 +3,8 @@
 //! longer exists is closed. After the machine restarts, when no keeper
 //! survived, every pane starts again in its folder instead, running the
 //! command its program reported to resume with (OSC 7577) or its agent's.
-//! Panes still waiting to resume when a daemon starts resume then.
+//! Panes still waiting to resume when a daemon starts resume then, but
+//! agents wait on with `[session] resume_agents_on_restore = "on_demand"`.
 
 use std::collections::HashMap;
 use std::fs;
@@ -14,6 +15,7 @@ use std::time::Duration;
 
 use crate::store::Store;
 use termada_agents::resume::{SessionRef, resume_argv};
+use termada_config::AgentRestore;
 use termada_proto::attention::{Filter, Sort, navigator};
 use termada_proto::{AgentState, Event, ExitReason, Model, PaneId, PaneStatus, StateSource};
 use termada_support::process;
@@ -141,26 +143,29 @@ pub async fn recover(found: Found, runtime: Runtime, facts: Facts, previous_daem
     let _ = facts.send(Fact::Uploads);
     let _ = facts.send(Fact::Sweep { auto: true });
     if rebooted && adopted == 0 && !model.panes.is_empty() {
-        restore(&model, &runtime, &facts).await;
+        restore(Arc::unwrap_or_clone(model), &runtime, &facts).await;
     } else {
         if !observed.is_empty() && facts.send(Fact::Events(observed)).is_err() {
             return;
         }
         // A daemon that stopped during a restore left these waiting.
-        let waiting = waiting(&model);
+        let mut waiting = waiting(&model);
         let programs = program_resumes(&runtime, waiting.clone()).await;
+        if panes::settings().session.resume_agents_on_restore == AgentRestore::OnDemand {
+            waiting.retain(|pane| programs.contains_key(pane));
+        }
         stagger(&model, resumes(&model, &waiting, &programs), &facts).await;
     }
 }
 
 /// Starts every pane again after a reboot: panes without a resume command
 /// get the login shell at once; programs and agents with one resume one at
-/// a time, most urgent first.
-async fn restore(model: &Model, runtime: &Runtime, facts: &Facts) {
+/// a time, most urgent first, unless the agents wait for the user.
+async fn restore(mut model: Model, runtime: &Runtime, facts: &Facts) {
     let resume = panes::settings().session.resume_agents_on_restore;
     let kept = model.panes.values().filter(|p| !p.temporary).map(|p| p.id);
     let programs = program_resumes(runtime, kept.collect()).await;
-    let (shells, resumes) = reboot_plan(model, now_ms(), resume, &programs);
+    let (shells, resumes) = reboot_plan(&model, now_ms(), resume, &programs);
     tracing::info!(
         shells = shells.len(),
         resumes = resumes.len(),
@@ -177,10 +182,13 @@ async fn restore(model: &Model, runtime: &Runtime, facts: &Facts) {
         _ => None,
     });
     let first: Vec<Event> = shells.into_iter().chain(waiting).collect();
+    for event in &first {
+        model.apply(event);
+    }
     if !first.is_empty() && facts.send(Fact::Events(first)).is_err() {
         return;
     }
-    stagger(model, resumes, facts).await;
+    stagger(&model, resumes, facts).await;
 }
 
 /// Restarts panes one at a time, `[session] startup_per_agent_delay_ms`
@@ -192,14 +200,18 @@ pub(crate) async fn stagger(model: &Model, resumes: Vec<Event>, facts: &Facts) {
         if i > 0 {
             tokio::time::sleep(gap).await;
         }
-        if facts.send(Fact::Events(vec![event])).is_err() {
+        let Event::PaneRestarted { pane, .. } = event else {
+            continue;
+        };
+        let event = Box::new(event);
+        if facts.send(Fact::Resume { pane, event }).is_err() {
             return;
         }
     }
 }
 
 /// `resume` as it is, unless its agent can split conversations and a
-/// pane with a lower ID runs or waits to resume the same one: then on a
+/// another pane runs the same one, or one with a lower ID waits to: then on a
 /// copy of this pane's own thread, as `termada agent split` makes. Resuming the
 /// one conversation in both would open only its newest thread. The
 /// conversation is resumed as it is when this pane's thread cannot be
@@ -236,8 +248,8 @@ async fn own_thread(model: &Model, resume: Event) -> Event {
 }
 
 /// The agent, conversation file and last reply of `pane` when its agent
-/// splits conversations and a pane with a lower ID runs or waits to resume
-/// the same one.
+/// splits conversations and another pane runs the same one, or one with a
+/// lower ID waits to.
 fn held_by_another(model: &Model, pane: PaneId) -> Option<(String, PathBuf, Option<String>)> {
     let s = model.session_in(pane)?;
     let id = s.agent_session_id.as_deref()?;
@@ -247,15 +259,9 @@ fn held_by_another(model: &Model, pane: PaneId) -> Option<(String, PathBuf, Opti
         return None;
     }
     let held = model.panes.values().any(|other| {
-        other.id < pane
-            && matches!(
-                other.status,
-                PaneStatus::Running { .. }
-                    | PaneStatus::Exited {
-                        reason: ExitReason::WaitingToResume,
-                        ..
-                    }
-            )
+        other.id != pane
+            && (matches!(other.status, PaneStatus::Running { .. })
+                || other.id < pane && other.waits_to_resume())
             && model.sessions.get(&other.session).is_some_and(|o| {
                 o.agent.as_deref() == Some(agent) && o.agent_session_id.as_deref() == Some(id)
             })
@@ -281,17 +287,7 @@ fn waiting(model: &Model) -> Vec<PaneId> {
         .iter()
         .flat_map(|g| &g.panes)
         .copied()
-        .filter(|pane| {
-            model.panes.get(pane).is_some_and(|p| {
-                matches!(
-                    p.status,
-                    PaneStatus::Exited {
-                        reason: ExitReason::WaitingToResume,
-                        ..
-                    }
-                )
-            })
-        })
+        .filter(|pane| model.panes.get(pane).is_some_and(|p| p.waits_to_resume()))
         .collect()
 }
 
@@ -370,12 +366,13 @@ fn resume_command(model: &Model, pane: PaneId) -> Option<Vec<String>> {
 
 /// The events that restart every pane after a reboot: one batch for panes
 /// that start the login shell, and one event per resumed agent in attention
-/// order. A pane that gets a shell forgets the agent it ran. A temporary
-/// pane is marked exited instead, which closes it.
+/// order. An agent the user is to start waits, its state cleared: nothing
+/// it was doing goes on. A pane that gets a shell forgets the agent it
+/// ran. A temporary pane is marked exited instead, which closes it.
 fn reboot_plan(
     model: &Model,
     now_ms: i64,
-    resume: bool,
+    resume: AgentRestore,
     programs: &HashMap<PaneId, Vec<String>>,
 ) -> (Vec<Event>, Vec<Event>) {
     let order = navigator(model, Sort::Attention, Filter::All, now_ms);
@@ -393,8 +390,31 @@ fn reboot_plan(
         let Some(session) = model.session_in(*pane) else {
             continue;
         };
-        let agent = resume_command(model, *pane).filter(|_| resume);
-        match programs.get(pane).cloned().or(agent) {
+        let agent = resume_command(model, *pane).filter(|_| resume != AgentRestore::Shell);
+        let program = programs.get(pane).cloned();
+        if resume == AgentRestore::OnDemand && program.is_none() && agent.is_some() {
+            shells.extend([
+                Event::PaneExited {
+                    pane: *pane,
+                    code: None,
+                    reason: ExitReason::WaitingToResume,
+                },
+                Event::SessionPending {
+                    session: session.id,
+                    pending: None,
+                    at_ms: session.last_change_ms,
+                },
+                Event::SessionActivity {
+                    session: session.id,
+                    state: AgentState::Unknown,
+                    source: StateSource::None,
+                    report_source: None,
+                    at_ms: session.last_change_ms,
+                },
+            ]);
+            continue;
+        }
+        match program.or(agent) {
             Some(argv) => resumes.push(Program::agent(argv).restart(*pane)),
             None => {
                 if session.agent.is_some() {
