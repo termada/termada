@@ -443,8 +443,9 @@ machine, and its reply comes back the same way.
 A message waits in the daemon until the receiver is free: not in a turn and
 not asking its user anything. Then it is typed into the receiver as a
 prompt that starts `[Message from agent "<name>" (<agent>) through Termada.
-Reply with the send_message tool to "<name>", or run: termada agent message
-<name> "<reply>"]`, so the receiver knows who wrote and how to answer.
+Reply with the send_message tool to "<pane>", or run: termada agent message
+<pane> "<reply>"]`, so the receiver knows who wrote and how to answer, even
+when two agents share a name or the sender is renamed.
 Messages waiting for the same agent go as one prompt. The tool waits up to
 three seconds and says whether the message arrived, or what it waits for.
 A message goes only to the conversation it was sent to. It fails, with the

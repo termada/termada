@@ -291,13 +291,23 @@ pub(crate) fn by_prefix<'m, T>(
     what: &str,
     list: &str,
 ) -> anyhow::Result<&'m T> {
+    matching_id(items, text)?
+        .ok_or_else(|| anyhow!("no {what} with ID {text}; list them with `{list}`"))
+}
+
+/// The one item whose ID is `text` or starts with it; `None` when no ID
+/// does, and an error when several do.
+pub(crate) fn matching_id<'m, T>(
+    items: impl IntoIterator<Item = (String, &'m T)>,
+    text: &str,
+) -> anyhow::Result<Option<&'m T>> {
     let hits: Vec<(String, &T)> = items
         .into_iter()
         .filter(|(id, _)| id.starts_with(text))
         .collect();
     match hits.as_slice() {
-        [(_, one)] => Ok(one),
-        [] => Err(anyhow!("no {what} with ID {text}; list them with `{list}`")),
+        [(_, one)] => Ok(Some(*one)),
+        [] => Ok(None),
         many => Err(anyhow!(
             "{text} could be any of {}; give more of the ID",
             many.iter()

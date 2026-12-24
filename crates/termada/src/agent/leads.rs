@@ -40,9 +40,7 @@ pub(crate) fn leads(
 ) -> bool {
     match model.panes.get(&pane).and_then(|p| p.lead.as_ref()) {
         Some(Lead::Pane(lead)) => mine == Some(*lead),
-        Some(Lead::Far(lead)) => {
-            far.is_some_and(|me| me.name == lead.name && me.machine == lead.machine)
-        }
+        Some(Lead::Far(lead)) => far.is_some_and(|me| lead.is(me)),
         None => false,
     }
 }
@@ -136,7 +134,7 @@ fn deliver(paths: &Paths, lead: &Lead, name: &str, text: &str) -> anyhow::Result
         Lead::Far(to) => {
             let mut client = Client::to_machine(paths, &to.machine)?;
             let model = client.model()?;
-            let pane = resolve(&model, &to.name)?;
+            let pane = resolve(&model, &to.address())?;
             let here = termada_config::host_name();
             send(
                 &mut client,
@@ -204,10 +202,11 @@ pub(crate) fn submit(
                 name: name_of(&model, pane),
                 agent: row(&model, pane).map(|r| r.agent).unwrap_or_default(),
                 machine: termada_config::host_name(),
+                pane: Some(pane),
             };
             let mut far = Client::to_machine(paths, &asker.machine)?;
             let far_model = far.model()?;
-            let to = resolve(&far_model, &asker.name)?;
+            let to = resolve(&far_model, &asker.address())?;
             super::message(
                 &mut far,
                 to,

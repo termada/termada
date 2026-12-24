@@ -15,14 +15,13 @@ pub struct Sender {
     pub pane: PaneId,
     /// Its session when it sent the message.
     pub session: SessionId,
-    /// Its name, or its pane's ID when it has none: what a reply names.
+    /// Its name, or its pane's ID when it has none.
     pub name: String,
     /// The agent, by manifest ID (`claude`, `codex`).
     pub agent: String,
 }
 
-/// An agent on another machine that sent a message; its replies find it
-/// there by name.
+/// An agent on another machine that sent a message or started a worker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FarSender {
     /// Its name, or its pane's ID when it has none.
@@ -31,6 +30,27 @@ pub struct FarSender {
     pub agent: String,
     /// Its machine's name, as that machine calls itself.
     pub machine: String,
+    /// Its pane there; none from a Termada before protocol minor 44.
+    #[serde(default)]
+    pub pane: Option<PaneId>,
+}
+
+impl FarSender {
+    /// What finds it on its machine: its pane, which keeps its ID when the
+    /// agent is renamed and shares it with no other.
+    pub fn address(&self) -> String {
+        self.pane
+            .map_or_else(|| self.name.clone(), |pane| pane.to_string())
+    }
+
+    /// Whether `other` is this same agent.
+    pub fn is(&self, other: &Self) -> bool {
+        self.machine == other.machine
+            && match (self.pane, other.pane) {
+                (Some(pane), Some(theirs)) => pane == theirs,
+                _ => self.name == other.name,
+            }
+    }
 }
 
 /// The agent that started a worker: it hears when the worker finishes or
@@ -145,21 +165,6 @@ pub struct AgentMessage {
     pub changed_ms: i64,
 }
 
-/// What names the sender in a shell command: its name when that needs no
-/// quoting, else its pane's ID.
-fn shell_word(from: &Sender) -> String {
-    let plain = !from.name.is_empty()
-        && from
-            .name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-    if plain {
-        from.name.clone()
-    } else {
-        from.pane.to_string()
-    }
-}
-
 /// The prompt that sends `messages`, oldest first, each in its own
 /// paragraph after the line naming its sender and how to reply.
 pub fn message_prompt(messages: &[&AgentMessage]) -> String {
@@ -170,19 +175,21 @@ pub fn message_prompt(messages: &[&AgentMessage]) -> String {
         .map(|m| match (&m.from, &m.from_far) {
             (_, Some(far)) => format!(
                 "[Message from agent \"{name}\" ({agent}) on {machine} through Termada. Reply \
-                 with the send_message tool to \"{name}\"; Termada finds it on {machine}.] {text}",
+                 with the send_message tool to \"{address}\"; Termada finds it on {machine}.] \
+                 {text}",
                 name = far.name,
                 agent = far.agent,
                 machine = far.machine,
+                address = far.address(),
                 text = m.text.trim()
             ),
             (Some(from), None) => format!(
                 "[Message from agent \"{name}\" ({agent}) through Termada. Reply with the \
-                 send_message tool to \"{name}\", or run: termada agent message {target} \
+                 send_message tool to \"{pane}\", or run: termada agent message {pane} \
                  \"<reply>\"] {text}",
                 name = from.name,
                 agent = from.agent,
-                target = shell_word(from),
+                pane = from.pane,
                 text = m.text.trim()
             ),
             (None, None) => m.text.trim().to_owned(),

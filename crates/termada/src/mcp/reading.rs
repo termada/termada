@@ -212,7 +212,7 @@ pub(super) fn read(model: &Model, pane: PaneId, caller: Caller, screen: Option<&
         .filter(|m| {
             let by_caller = match (mine, caller.far, &m.from_far) {
                 (Some(_), _, _) => m.from.as_ref().map(|f| f.pane) == mine,
-                (None, Some(me), Some(far)) => far.name == me.name && far.machine == me.machine,
+                (None, Some(me), Some(far)) => far.is(me),
                 (None, ..) => false,
             };
             let from_it = m.from.as_ref().is_some_and(|f| f.pane == pane)

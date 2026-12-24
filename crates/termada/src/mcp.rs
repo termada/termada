@@ -433,6 +433,7 @@ fn call_tool(
             name: agent::name_of(&model, pane),
             agent: agent::row(&model, pane)?.agent,
             machine: termada_config::host_name(),
+            pane: Some(pane),
         })
     });
     // The caller's pane is on this machine only.
@@ -459,28 +460,12 @@ fn call_tool(
                 | "move_session"
         )
         && let Some(target) = call.arguments.get("agent").and_then(Value::as_str)
-        && agent::resolve(&model, target).is_err()
+        && agent::matching_pane(&model, target)?.is_none()
     {
-        match elsewhere(&paths, target)? {
-            Some(far) => {
-                machine = Some(far.machine);
-                client = far.client;
-                model = far.model;
-            }
-            None => {
-                let names: Vec<String> = crate::machine::targets(&paths)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|m| m.name)
-                    .collect();
-                if !names.is_empty() {
-                    return Err(anyhow!(
-                        "no agent named {target} on this machine or on {}; list_agents shows them",
-                        names.join(", ")
-                    ));
-                }
-            }
-        }
+        let far = elsewhere(&paths, target)?;
+        machine = Some(far.machine);
+        client = far.client;
+        model = far.model;
     }
     let caller = match &machine {
         None => Caller {
