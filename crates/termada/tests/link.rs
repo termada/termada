@@ -839,7 +839,7 @@ fn a_paired_machine_joins_the_sidebar_and_takes_typing() {
     // The far workspace is the one `open` labels "t". The device's own
     // daemon is empty, but with a machine paired the window opens no
     // workspace where it started.
-    c.wait_screen(pane, Duration::from_secs(15), |s| s.shows(" t   "));
+    c.wait_screen(pane, Duration::from_secs(15), |s| s.shows(" t  "));
     c.drain(Duration::from_secs(1));
     let screen = c.wait_screen(pane, Duration::from_secs(1), |_| true);
     assert!(
@@ -963,7 +963,7 @@ fn a_far_pane_shows_its_last_screen_while_its_machine_is_down() {
     let first = common::open(&mut c, &cwd, &argv);
     c.attach(first, common::BIG);
     // The far workspace, which `open` labels "t", joins the projects.
-    c.wait_screen(first, Duration::from_secs(15), |s| s.shows(" t   "));
+    c.wait_screen(first, Duration::from_secs(15), |s| s.shows(" t  "));
     ok(termada(
         machine.path(),
         &["pane", "focus", &far_pane.to_string()],
@@ -1067,7 +1067,7 @@ fn ctrl_v_with_an_image_types_its_path_on_the_far_machine() {
     let pane = common::open(&mut c, &cwd, &argv);
     c.attach(pane, common::BIG);
     // The far workspace, which `open` labels "t", joins the projects.
-    c.wait_screen(pane, Duration::from_secs(15), |s| s.shows(" t   "));
+    c.wait_screen(pane, Duration::from_secs(15), |s| s.shows(" t  "));
     ok(termada(
         machine.path(),
         &["pane", "focus", &far_pane.to_string()],
@@ -1280,7 +1280,7 @@ fn the_preview_tab_opens_a_far_server_here() {
     let pane = common::open(&mut c, &cwd, &argv);
     c.attach(pane, common::BIG);
     // The far workspace, which `open` labels "t", joins the projects.
-    c.wait_screen(pane, Duration::from_secs(15), |s| s.shows(" t   "));
+    c.wait_screen(pane, Duration::from_secs(15), |s| s.shows(" t  "));
     ok(termada(
         machine.path(),
         &["pane", "focus", &far_pane.to_string()],
@@ -1604,7 +1604,7 @@ fn search_all_finds_a_line_on_a_paired_machine() {
     let home = format!("TERMADA_HOME={}", device.path().display());
     let pane = common::open(&mut c, &cwd, &["env", &home, "SHELL=/bin/sh", common::BIN]);
     c.attach(pane, common::BIG);
-    c.wait_screen(pane, Duration::from_secs(15), |s| s.shows(" t   "));
+    c.wait_screen(pane, Duration::from_secs(15), |s| s.shows(" t  "));
 
     c.key(pane, common::BIG, KeyInput::press(KeyCode::F(6)));
     c.wait_screen(pane, Duration::from_secs(5), |s| {
@@ -1699,7 +1699,7 @@ fn a_far_detach_leaves_a_window_focused_elsewhere() {
     let home = format!("TERMADA_HOME={}", device.path().display());
     let pane = common::open(&mut c, &cwd, &["env", &home, "SHELL=/bin/sh", common::BIN]);
     c.attach(pane, common::BIG);
-    c.wait_screen(pane, Duration::from_secs(15), |s| s.shows(" t   "));
+    c.wait_screen(pane, Duration::from_secs(15), |s| s.shows(" t  "));
     // The window's own machine holds no work, so the window opens none:
     // one is made there and shown.
     let new = ["workspace", "new", "--json", "--label", "mine", "--cwd"];
