@@ -214,7 +214,7 @@ pub(crate) async fn stagger(model: &Model, resumes: Vec<Event>, facts: &Facts) {
     }
 }
 
-/// `resume` as it is, unless its agent can split conversations and a
+/// `resume` as it is, unless its agent can split conversations and
 /// another pane runs the same one, or one with a lower ID waits to: then on a
 /// copy of this pane's own thread, as `termada agent split` makes. Resuming the
 /// one conversation in both would open only its newest thread. The
