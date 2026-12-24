@@ -51,6 +51,18 @@ fn completed(
     if !direct {
         return None;
     }
+    traced(root, command, output, exit_code, cwd)
+        .or_else(|| titled(root, command, output).map(|pr| vec![pr]))
+}
+
+/// The pull requests the command's last output can be traced back to.
+fn traced(
+    root: tree_sitter::Node<'_>,
+    command: &str,
+    output: &str,
+    exit_code: Option<i32>,
+    cwd: Option<&Path>,
+) -> Option<Vec<PrCandidate>> {
     let mut urls: Vec<_> = output
         .lines()
         .map(str::trim)
@@ -106,6 +118,40 @@ fn completed(
         }
     }
     Some(vec![creation(node, command, result, dir, needs_repo)?])
+}
+
+/// The only creation in a command that goes on to do other work, such as
+/// looking the pull request up. Its literal title is what tells its URL from
+/// any other printed: GitHub must show that title on it.
+fn titled(root: tree_sitter::Node<'_>, command: &str, output: &str) -> Option<PrCandidate> {
+    let mut printed = output
+        .split_whitespace()
+        .filter_map(|word| TrackedPr::from_url(word, 0).filter(|pr| word == pr.url));
+    let pr = printed.next()?;
+    if printed.any(|other| other.url != pr.url) || command.contains(&pr.url) {
+        return None;
+    }
+    let created: Vec<_> = commands(root)
+        .into_iter()
+        .filter_map(|node| creation(node, command, Some(pr.clone()), None, false))
+        .collect();
+    match created.as_slice() {
+        [one @ PrCandidate::Url { title: Some(_), .. }] => Some(one.clone()),
+        _ => None,
+    }
+}
+
+/// Every command under `root`, those in lists, groups and pipelines too.
+fn commands(root: tree_sitter::Node<'_>) -> Vec<tree_sitter::Node<'_>> {
+    let mut found = Vec::new();
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        if node.kind() == "command" {
+            found.push(node);
+        }
+        pending.extend(node.named_children(&mut node.walk()));
+    }
+    found
 }
 
 /// Only a literal iteration list gives a known number of results. Reject
@@ -433,28 +479,7 @@ fn published(root: tree_sitter::Node<'_>, command: &str, output: &str) -> Option
     if results.any(|other| other != url) || command.contains(&url) {
         return None;
     }
-    let mut cursor = root.walk();
-    let mut titles = root.named_children(&mut cursor).filter_map(|statement| {
-        // A script may explicitly abort the shell on failure.
-        let source = if statement.kind() == "list" && statement.child(1)?.kind() == "||" {
-            let failure = statement.named_child(1)?;
-            let exit = failure.named_child(0)?;
-            if failure.named_child_count() != 1
-                || &command[exit.child_by_field_name("name")?.byte_range()] != "exit"
-            {
-                return None;
-            }
-            statement.named_child(0)?
-        } else {
-            statement
-        };
-        // The script identifies its own result even when it is read back from a file.
-        let source = if source.kind() == "redirected_statement" {
-            source.child_by_field_name("body")?
-        } else {
-            source
-        };
-        let node = result_command(source, command)?;
+    let mut titles = commands(root).into_iter().filter_map(|node| {
         let name =
             Path::new(&command[node.child_by_field_name("name")?.byte_range()]).file_name()?;
         if matches!(name.to_str()?, "gh" | "echo" | "printf") {

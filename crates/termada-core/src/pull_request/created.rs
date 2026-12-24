@@ -35,11 +35,12 @@ pub(super) fn verify(
             {
                 return Ok(None);
             }
-            // A title-based match needs a recent creation. A bare URL
-            // can precede other work in the same command.
+            // A title alone needs a recent creation. A bare URL, or one whose
+            // branch matches too, can precede other work in the same command,
+            // such as waiting for checks.
             (
                 info,
-                if title.is_some() {
+                if title.is_some() && head.is_none() {
                     30_000
                 } else {
                     10 * 60 * 1000
