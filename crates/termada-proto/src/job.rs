@@ -215,6 +215,15 @@ pub enum Job {
         /// Which lifecycle action to run.
         action: crate::PrLifecycleAction,
     },
+    /// Rerun the failed jobs of a pull request's GitHub Actions run (`gh run
+    /// rerun --failed`); answered by `JobDone::Notice`. Daemons from
+    /// [`crate::PR_CHECKS_MINOR`] take it.
+    PrRerun {
+        /// The pane associated with the pull request.
+        pane: PaneId,
+        /// A check of the run.
+        target: crate::checks::Target,
+    },
 }
 
 /// The most bytes of a build a single job carries.

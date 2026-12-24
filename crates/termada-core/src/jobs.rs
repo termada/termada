@@ -208,6 +208,13 @@ pub async fn run(hub: Hub, job: Job) -> Result<JobDone, String> {
             refresh_tracked_pr(&hub, pane, url).await;
             Ok(JobDone::Notice(notice))
         }
+        Job::PrRerun { pane, target } => {
+            let url = target.url.clone();
+            let notice =
+                crate::blocking(move || crate::pull_request::checks::rerun(&target)).await?;
+            refresh_tracked_pr(&hub, pane, url).await;
+            Ok(JobDone::Notice(notice))
+        }
         Job::Update => {
             let binary = hub.binary.clone();
             let log = hub.paths.logs.join("daemon.log");

@@ -243,6 +243,12 @@ card has three sections:
     to edit before sending.
   - **Code**: unified pull request diff with folder-grouped file tree, `/`
     path filter, sticky file headers, and line wrapping (`W`).
+  - **Checks**: `c`, or a click on a GitHub Actions check, shows its run
+    over the sub-tabs: every job and step, open at the first step that
+    failed, with the end of its log. `↑` `↓` pick a step and `enter` reads
+    its log, `s` sends a failed step's log to the agent's queue, `R` reruns
+    the failed jobs after asking, and `esc` goes back. A run that is still
+    going refreshes every five seconds. Other checks open in the browser.
   - Header controls adapt to the PR's GitHub state (`Squash and merge`,
     `Enable auto-merge`, `Ready for review`, `Resolve conflicts`, overflow
     menu `.`), with inline confirmations inside the side panel so the agent's
