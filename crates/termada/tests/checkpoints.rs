@@ -178,6 +178,50 @@ fn checkpoints_over_the_size_cap_are_pruned_oldest_first() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_turn_starts_while_older_checkpoints_are_packed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut a = Agent::start("");
+    a.hook("UserPromptSubmit", json!({"prompt": "first"}));
+    std::fs::write(a.repo.join("a.txt"), "two\n").unwrap();
+    a.hook("Stop", json!({}));
+    a.c.wait_model(Duration::from_secs(5), |m| {
+        m.turns.values().any(|t| t.changed().is_some())
+    });
+
+    // A daemon packs when it starts; its git takes long over that.
+    let bin = tempfile::tempdir().unwrap();
+    let packing = bin.path().join("packing");
+    let path = std::env::var("PATH").unwrap();
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *pack-objects*) touch '{}'; sleep 4;; esac\nPATH='{path}' exec git \"$@\"\n",
+        packing.display()
+    );
+    let git = bin.path().join("git");
+    std::fs::write(&git, script).unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let slow = format!("{}:{path}", bin.path().display());
+    a.d.restart_with_env(&[("PATH", &slow)]);
+    a.c = Client::ready(&a.d.sock());
+    let since = std::time::Instant::now();
+    while !packing.exists() {
+        assert!(
+            since.elapsed() < Duration::from_secs(5),
+            "nothing is packed"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    a.hook("UserPromptSubmit", json!({"prompt": "second"}));
+    a.c.wait_model(Duration::from_secs(2), |m| {
+        m.turns
+            .values()
+            .any(|t| t.number == 2 && t.places.iter().any(|p| p.start.is_some()))
+    });
+}
+
 #[test]
 fn restore_leaves_a_file_both_sessions_wrote_alone() {
     let mut a = Agent::start("");
