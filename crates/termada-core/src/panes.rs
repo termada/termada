@@ -130,6 +130,13 @@ impl Panes {
         }
     }
 
+    /// Whether a window shows `pane` now.
+    pub(crate) fn shown(&self, pane: PaneId) -> bool {
+        self.0
+            .read()
+            .is_ok_and(|map| map.panes.get(&pane).is_some_and(|s| !s.views.is_empty()))
+    }
+
     /// Sends `cmd` to the pane's thread, or holds it until the thread starts,
     /// so text sent right after a pane is created is not lost.
     pub(crate) fn send_or_hold(&self, pane: PaneId, cmd: PaneCmd) {

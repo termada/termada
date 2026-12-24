@@ -67,6 +67,7 @@ pub(in crate::domain) fn decide(
             Ok(done(events))
         }
         Command::PaneRestart { pane } => pane_restart(model, *pane),
+        Command::PaneSleep { pane } => pane_sleep(model, *pane),
         Command::AgentStart {
             pane,
             name,

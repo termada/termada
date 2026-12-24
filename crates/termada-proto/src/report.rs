@@ -138,6 +138,10 @@ pub enum ReportBody {
         summary: Option<String>,
         /// Why the turn failed.
         error: Option<String>,
+        /// At the end, the agent set a timer or left a task that starts it
+        /// again.
+        #[serde(default)]
+        wakes_itself: bool,
     },
     /// `pane.request`: the agent asks the user something.
     Request {

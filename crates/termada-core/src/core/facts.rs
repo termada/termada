@@ -106,6 +106,7 @@ impl Core {
                     .await
             }
             Fact::QuietSweep => {
+                self.sleep_idle().await;
                 let minutes = crate::panes::settings().ui.quiet_after_minutes;
                 let after_ms = (minutes > 0).then(|| i64::from(minutes) * 60_000);
                 let (heard, started_ms) = (self.heard.clone(), self.started_ms);

@@ -12,6 +12,7 @@ impl Core {
         let busy = self.delivering.clone();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (interrupt_tx, interrupt_rx) = std::sync::mpsc::channel();
+        let (wake_tx, wake_rx) = std::sync::mpsc::channel();
         let written = self
             .store
             .record_with(move |model, now| {
@@ -29,6 +30,7 @@ impl Core {
                 }
                 let _ = ready_tx.send(to_send);
                 let _ = interrupt_tx.send(crate::domain::interrupt_sessions(model));
+                let _ = wake_tx.send(crate::domain::to_wake(model));
                 events
             })
             .await;
@@ -38,6 +40,10 @@ impl Core {
                 tracing::error!(error = %e, "deliveries not saved");
                 return;
             }
+        }
+        for pane in wake_rx.try_recv().unwrap_or_default() {
+            let env = self.before_restart(pane).await.unwrap_or_default();
+            self.restart(CommandId::new(), pane, env).await;
         }
         let mut interrupted_panes = HashSet::new();
         for (msg_id, pane) in interrupt_rx.try_recv().unwrap_or_default() {

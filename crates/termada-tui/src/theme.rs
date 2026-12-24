@@ -202,6 +202,9 @@ pub fn status_word(status: Status) -> &'static str {
 /// The word `session`'s row shows in `status`: the work its agent left
 /// running in the background, counted, else [`status_word`].
 pub fn state_word(session: &Session, status: Status) -> String {
+    if session.asleep {
+        return "Asleep".to_owned();
+    }
     let count =
         |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let shells = count(session.background_shells.into(), "shell", "shells");

@@ -156,7 +156,10 @@ agents resume their conversations one at a time,
 With `resume_agents_on_restore = "on_demand"` they wait instead: press
 Enter in a pane, or run `termada pane restart <pane>`, to resume its agent.
 `"shell"` gives their panes a shell. `true` and `false` still work, for
-`"auto"` (the default) and `"shell"`.
+`"auto"` (the default) and `"shell"`. `sleep_after_minutes` ends agents
+idle that long until their chats are resumed or messaged; 0 (the default)
+never does ([Sleeping chats](use.md)). A sleeping chat
+stays asleep when the machine restarts.
 `resume_programs_on_restore = false` stops programs from resuming
 themselves ([Programs that say how they resume](agents.md#programs-that-say-how-they-resume)).
 

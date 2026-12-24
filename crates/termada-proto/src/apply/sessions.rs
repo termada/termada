@@ -122,6 +122,16 @@ impl Model {
                     s.review_base.clone_from(base);
                 }
             }
+            Event::SessionSlept { session } => {
+                if let Some(s) = self.sessions.get_mut(session) {
+                    s.asleep = true;
+                }
+            }
+            Event::SessionWakesItself { session, wakes } => {
+                if let Some(s) = self.sessions.get_mut(session) {
+                    s.wakes_itself = Some(*wakes);
+                }
+            }
             Event::SessionPinned { session, pinned } => {
                 if let Some(s) = self.sessions.get_mut(session) {
                     s.pinned = *pinned;

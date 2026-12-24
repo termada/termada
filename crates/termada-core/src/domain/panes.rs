@@ -3,8 +3,8 @@
 
 use crate::store::Decision;
 use termada_proto::{
-    Ability, Command, CommandError, Event, ExitReason, Model, PaneId, PaneStatus, ReplyBody,
-    Session, SessionId,
+    Ability, AgentState, Command, CommandError, Event, ExitReason, Model, PaneId, PaneStatus,
+    ReplyBody, Session, SessionId,
 };
 
 use super::layout::new_tab;
@@ -106,6 +106,52 @@ pub(super) fn pane_restart(model: &Model, target: PaneId) -> Result<Decision, Co
         return Err(invalid(reason));
     }
     Ok(done(Vec::new()))
+}
+
+/// Accepts putting an idle agent to sleep. What the model cannot tell,
+/// such as its saved conversation, [`crate::restart::sleep`] checks.
+pub(super) fn pane_sleep(model: &Model, target: PaneId) -> Result<Decision, CommandError> {
+    let p = pane(model, target)?;
+    if p.waits_to_resume() {
+        return Err(invalid("this pane is not running"));
+    }
+    let session = find_session(model, p.session)?;
+    if session.busy() {
+        return Err(invalid("its agent is busy"));
+    }
+    let accepted = pane_restart(model, target)?;
+    let reason = if session.agent.is_none() {
+        "this pane runs no agent"
+    } else if p.temporary {
+        "a temporary pane closes when its agent ends"
+    } else if session.activity != AgentState::Idle {
+        "its agent is not known to be idle"
+    } else if session.wakes_itself == Some(true) {
+        "its agent set a timer or left a task that starts it again"
+    } else if super::deliveries::waiting(model, session.id) {
+        "a message is on its way to its agent"
+    } else {
+        return Ok(accepted);
+    };
+    Err(invalid(reason))
+}
+
+/// Panes whose agents have been idle for `after_ms` and may sleep, the
+/// longest idle first. One whose agent has not said whether it starts again
+/// by itself stays awake, and so does one that hears about a pull request.
+pub fn due_to_sleep(model: &Model, now_ms: i64, after_ms: i64) -> Vec<PaneId> {
+    let mut due: Vec<&Session> = model
+        .sessions
+        .values()
+        .filter(|s| {
+            now_ms - s.last_change_ms >= after_ms
+                && s.wakes_itself.is_some()
+                && model.panes.get(&s.pane).is_some_and(|p| !p.watches_pr)
+                && pane_sleep(model, s.pane).is_ok()
+        })
+        .collect();
+    due.sort_unstable_by_key(|s| (s.last_change_ms, s.pane));
+    due.into_iter().map(|s| s.pane).collect()
 }
 
 /// Why starting `pane`'s agent again would lose a thread of its

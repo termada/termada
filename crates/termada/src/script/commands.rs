@@ -253,6 +253,14 @@ pub enum PaneCmd {
         #[arg(long, conflicts_with = "panes")]
         idle: bool,
     },
+    /// End a pane's idle agent to free its memory. Its chat keeps its place:
+    /// Enter in the pane, `termada pane restart` or a message resumes the
+    /// conversation. Refused when anything would be lost.
+    Sleep {
+        /// The panes.
+        #[arg(required = true)]
+        panes: Vec<String>,
+    },
     /// Get a pane's Claude Code that is not saving its conversation to
     /// save it: saving goes on in its settings, it compacts its
     /// conversation once idle, which saves it as a summary, and starts

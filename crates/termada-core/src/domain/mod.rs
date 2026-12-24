@@ -32,7 +32,8 @@ pub use checkpoints::{
     restore_job, restored, turn_checkpoints,
 };
 pub use deliveries::{
-    Parcel, deliveries, interrupt_sessions, mid_turn_delivered, not_typed, typed, unconfirmed,
+    Parcel, deliveries, interrupt_sessions, mid_turn_delivered, not_typed, to_wake, typed,
+    unconfirmed,
 };
 use deliveries::{ack_messages, give_result, queued_comment, send_comments, send_message};
 use layout::{
@@ -40,9 +41,10 @@ use layout::{
     new_workspace, split_pane,
 };
 pub use panes::{
-    ShellWhy, background_shells, close_exited_temporary, not_saving, open_shell, saving,
+    ShellWhy, background_shells, close_exited_temporary, due_to_sleep, not_saving, open_shell,
+    saving,
 };
-use panes::{agent_split, agent_start, pane_restart, session_save, start_like};
+use panes::{agent_split, agent_start, pane_restart, pane_sleep, session_save, start_like};
 pub use reports::{
     Dialog, Edits, close_outside, edits, heard, named, observe, owner, quiet, report, start_dirs,
     steer_on_report,
@@ -141,6 +143,7 @@ fn decide_command(model: &Model, command: &Command, now_ms: i64) -> Result<Decis
         | Command::SessionSnooze { .. }
         | Command::SessionSettle { .. }
         | Command::PaneRestart { .. }
+        | Command::PaneSleep { .. }
         | Command::AgentStart { .. }
         | Command::SessionSave { .. }
         | Command::AgentSplit { .. }

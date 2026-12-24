@@ -48,6 +48,12 @@ const CONFIRM_POLL: Duration = Duration::from_millis(100);
 /// is still taking the paste in never reads Enter as part of it.
 const ENTER_DELAY: Duration = Duration::from_millis(150);
 
+/// How long an idle agent has to start taking pasted text.
+const PASTE_WAIT: Duration = Duration::from_secs(5);
+
+/// How often it is asked meanwhile.
+const PASTE_RETRY: Duration = Duration::from_millis(100);
+
 /// How long a restore may take before its command gives up waiting.
 const RESTORE_LIMIT: Duration = Duration::from_secs(60);
 
@@ -190,6 +196,7 @@ pub fn spawn(
         upload_slot: Arc::new(tokio::sync::Semaphore::new(1)),
         upload_failures: HashMap::new(),
         heard: HashMap::new(),
+        kept_awake: HashMap::new(),
         started_ms: crate::now_ms(),
         launched: HashMap::new(),
     };
@@ -236,6 +243,8 @@ struct Core {
     /// [`crate::pane_actor::HEARD_EVERY`]; kept in memory for the quiet
     /// marker.
     heard: HashMap<PaneId, i64>,
+    /// When an idle agent was last asked to sleep.
+    kept_awake: HashMap<PaneId, i64>,
     /// When this daemon started: no session counts as silent from before.
     started_ms: i64,
     /// An agent silent until its first turn, started on a conversation by
@@ -387,6 +396,10 @@ impl Core {
             Command::SessionSave { pane } => Some(pane),
             _ => None,
         };
+        let sleeping = match command {
+            Command::PaneSleep { pane } => Some(pane),
+            _ => None,
+        };
         let splitting = match command {
             Command::AgentSplit { pane, ref thread } => Some((pane, thread.clone())),
             _ => None,
@@ -472,6 +485,11 @@ impl Core {
                 // Saving is answered once the agent saves, or cannot.
                 if let (Some(pane), Ok(_), false) = (saving, &result, duplicate) {
                     self.save(id, pane, reply);
+                    return;
+                }
+                // Sleep is answered once the agent ended, or must stay.
+                if let (Some(pane), Ok(_), false) = (sleeping, &result, duplicate) {
+                    self.sleep(id, pane, reply);
                     return;
                 }
                 // Archive work is answered once its files are written.
@@ -825,15 +843,24 @@ fn may_deliver(event: &Event) -> bool {
     )
 }
 
-/// Pastes `text` into a pane and waits for its thread to say it did.
+/// Pastes `text` into a pane and waits for its thread to say it did. An
+/// agent that just started can be idle before it takes pasted text; the
+/// pane types nothing then, so it is asked again for [`PASTE_WAIT`].
 async fn paste(pane: &PaneHandle, text: String) -> Result<(), String> {
-    let (reply, pasted) = oneshot::channel();
-    if !pane.send(PaneCmd::Paste { text, reply }) {
-        return Err("the pane is not running".to_owned());
-    }
-    match tokio::time::timeout(TYPE_LIMIT, pasted).await {
-        Ok(Ok(result)) => result,
-        _ => Err("the pane is not running".to_owned()),
+    let until = tokio::time::Instant::now() + PASTE_WAIT;
+    loop {
+        let (reply, pasted) = oneshot::channel();
+        let text = text.clone();
+        if !pane.send(PaneCmd::Paste { text, reply }) {
+            return Err("the pane is not running".to_owned());
+        }
+        match tokio::time::timeout(TYPE_LIMIT, pasted).await {
+            Ok(Ok(Err(_))) if tokio::time::Instant::now() < until => {
+                tokio::time::sleep(PASTE_RETRY).await;
+            }
+            Ok(Ok(result)) => return result,
+            _ => return Err("the pane is not running".to_owned()),
+        }
     }
 }
 
