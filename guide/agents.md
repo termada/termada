@@ -2,11 +2,13 @@
 
 ## The sidebar
 
-The sidebar lists your projects, each with its
-git branch and how far it is ahead of and behind its upstream
-(`main ↑1 ↓2`), then your agents. Each agent's row shows its state icon
-and title, then its project on the left and its state and age on the
-right (`Approval 10d`), coloured by state: amber waits for approval, blue
+The sidebar has two tabs over the same chats: **Inbox**, by what they need
+from you, and **Projects**, by where they run. In the Inbox a chat is a small
+card: its project with its state on the right, and its machine when most of
+your chats are on another; its title under that; then its branch and open pull
+request, when it is in a worktree or has one. The state is an icon with a word
+while the chat needs you, failed, or finished and you have not looked, an icon
+with how long while it works, and its age otherwise. Colours: amber waits for approval, blue
 for an answer, violet for a plan, red failed, teal working, green done,
 grey idle. An agent whose turn ended while its subagents still run is
 not done, since they report back and it goes on: it stays Working
@@ -15,54 +17,63 @@ they end. Shells it left running, which Claude Code counts in its
 footer, do not hold it back, since a dev server may run for good: it is
 Done with its alert, and the row says what still runs (`Done · 2
 shells`); a day later it rests as Background (`2 shells`). Auto-archive
-leaves an agent with either alone. The button at the top of the list
-changes the order.
-Projects, the default, groups agents under their project: the
-project touched last comes first, with its branch, its machine's grey
-tag when several machines are linked (in colour while that machine is
-not answering), its busiest agent's icon, and its age; its folder shows
-under it only when another project has the same name. Inside it pinned
-agents and those that need you come first, then the newest. Under a
-project sit only the agents worth a look: pinned, waiting on you,
-failed, done, or idle. Below the projects, shelves hold the rest, each
-row naming its project: Working (open, each row with how long it has
-worked), Snoozed (folded, each row saying when it wakes), and Settled
-(folded). A chat is settled only when you say so: **Settle** in its row
-menu or the command palette, or dragging it onto the Settled heading.
-It comes back by itself when its agent works, asks you something, or
-fails, and **Unsettle**, or dragging it onto the Idle heading, brings it
-back by hand. A turn that ended under two seconds ago stays on Working,
-so a pause between steps does not move the row. With a filter or a search on, a project shows only when it lists an
-agent or its name matches. Each agent under a project keeps its two
-lines, the second naming its tab, since the heading above names the
-project. An agent working on a branch other than its
-project's, such as in its own worktree, shows that branch after its
-name. A project
-shows five agents and a "N more" row that shows the rest; a click on its
-arrow folds it, except while an agent in it needs you. Attention puts
-pinned agents first (the row menu's **Pin**), then Needs you, Failed,
-Done, Working, Idle, Snoozed, and Settled, newest first in each; Recent is one list,
-newest change first. In both, the projects list above the agents, under
-each machine when several are linked; a click on a machine's arrow
-folds its projects away, and **+ machine** beside the heading adds a
-machine (see [Add a machine](machines.md#add-a-machine)). `ui.agent_panel_sort = "priority"` starts on
-Attention instead. Under the heading sit a search box and two
+leaves an agent with either alone.
+
+**Inbox** has five sections, newest change first in each:
+
+- **Pinned**: the chats you keep at the top (the row menu's **Pin**).
+- **Working**: running now. A turn that ended under two seconds ago stays
+  here, so a pause between steps does not move the row.
+- **Active**: your turn. Those that need you or failed come first, then those
+  that finished or rest.
+- **Snoozed**: one line each, which says when it wakes.
+- **Settled**: one line each, put away until its agent does something new.
+
+A click on a heading folds it, on a phone too; Snoozed and Settled start
+folded. A chat that needs you or failed shows even in a folded section.
+
+**Projects** lists each repository once, the one touched last first. Its chats
+come under it, one line each, from its worktrees and its checkouts on other
+machines too: pinned ones first, then those that need you or failed, then the
+newest. A chat in a worktree has a branch mark, and one on another machine that
+machine's name. A project shows five chats, working ones always, and **Show N
+more** for the rest. Its settled chats fold to one line at its end, and snoozed
+ones sit at the bottom of the list.
+
+The arrow on a project's row folds it, except while a chat in it needs you.
+Folded, it shows how many chats it hides and a dot in the colour of the most
+urgent. When several machines are linked it also names its machine, in colour
+while that machine is not answering. A checkout without chats has a row of its
+own. A folder outside a repository is a project too, and its path shows only
+when another project has the same name. With a filter or a search on, a project
+shows only when it lists a chat or its name matches.
+
+A worktree has no heading, so its chats' row menus have **Worktree**: start
+another chat in it, copy its path, remove it or close it.
+
+A chat is settled only when you say so: **Settle** in its row menu or the
+command palette, or dragging it onto the Settled heading. It comes back by
+itself when its agent works, asks you something, or fails, and **Unsettle**,
+or dragging it onto the Active heading, brings it back by hand.
+
+The window starts on Projects; `ui.agent_panel_sort = "priority"` starts it on
+the Inbox. Under the tabs sit a search box and two
 buttons. `prefix g` (cmd+p) puts the cursor in the list: ↑ and ↓ step from chat
 to chat past the headings, Tab and Shift+Tab jump to the next and
-previous section (Needs you, Done, Working, …) or, in Projects, project,
+previous section or, in Projects, project,
 Enter opens a chat or folds a heading, and Esc goes back.
 A click on the box, or `prefix /` from anywhere, starts a search: the list
 narrows as you type, the arrows step from agent to agent, Enter opens
 the one picked and clears the search, and Esc clears it. The filter
 button shows every agent, only those that need you, or only those
 working, each with its count; one machine when several are linked; and
-one project. While it leaves something out it shows how many choices
+one project, its worktrees with it. While it leaves something out it shows how many choices
 do. **+** opens **New chat** (see [Panes, tabs, and
 windows](use.md#new-chat)); each project's row has its own **+**, which
-starts a chat there at once with the agent New chat last started, and
-each machine's row, on a phone too, has a **+** that opens New chat on
-that machine. A click on a section's heading folds it, on a phone too;
-Snoozed and Settled start folded. **Show or hide working agents** in the
+starts a chat there at once with the agent New chat last started. A linked
+machine with no project has a row of its own in Projects, whose **+** opens New
+chat on it. One that stopped answering has a row in both tabs that says so; a
+click on its mark tries again. **Show or hide working agents** in the
 command palette folds Working the same way, its heading keeping their
 count, and `toggle_hide_working` in `[keys]` gives it a key; folds are
 remembered. The sidebar's last line has **settings**,

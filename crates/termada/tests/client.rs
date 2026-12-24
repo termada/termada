@@ -136,7 +136,7 @@ fn view_file(inner: &InnerHome, ready: impl Fn(&str, bool) -> bool) -> (String, 
 
 #[test]
 fn a_window_comes_back_showing_what_it_showed() {
-    let inner = InnerHome::listing_workspaces();
+    let inner = InnerHome(common::home());
     let outer = Daemon::start();
     let cwd = outer.path().join("clientcwd");
     std::fs::create_dir_all(&cwd).unwrap();

@@ -3,11 +3,11 @@
 use super::*;
 
 /// One session's row; `fork` marks it as a fork of the row above it, and
-/// `tree` as one line under its project in the Projects order.
+/// `level` counts the headings it is under.
 pub(super) fn session_row(
     view: &ClientView,
     (pane, session, fork): (PaneId, &Session, bool),
-    tree: bool,
+    (level, shape): (u16, Shape),
     now_ms: i64,
 ) -> NavRow {
     let title = title(view, pane, session);
@@ -20,7 +20,7 @@ pub(super) fn session_row(
     NavRow::Session {
         pane,
         status,
-        aged: wakes.is_none(),
+        aged: wakes.is_none() && !session.asleep,
         word: wakes.unwrap_or_else(|| {
             if status == Status::Working && taking_over(view, session).is_some() {
                 "Taking over".into()
@@ -36,13 +36,16 @@ pub(super) fn session_row(
         ),
         machine: workspace.and_then(|w| view.machine_of.get(&w)).cloned(),
         workspace: workspace
-            .and_then(|w| view.model.workspaces.get(&w))
-            .map(|w| w.label.clone())
+            .map(|w| crate::projects::name(view, w))
             .unwrap_or_default(),
-        tree,
+        level,
+        shape,
         agent: session.agent.clone(),
         fork,
-        branch: view.model.pane_git.get(&pane).cloned(),
+        branch: view.model.pane_git.get(&pane).cloned().or_else(|| {
+            let git = view.model.git.get(&workspace?)?;
+            git.linked.then(|| git.branch.clone())
+        }),
     }
 }
 
@@ -58,9 +61,9 @@ pub(super) fn wakes(now_ms: i64, until_ms: i64) -> String {
     format!("wakes {}", age(now_ms.saturating_add(left), now_ms))
 }
 
-/// The subagents a session runs, one row each, under its row; `tree` as
-/// under a session in a project.
-pub(super) fn subagent_rows(pane: PaneId, session: &Session, tree: bool) -> Vec<NavRow> {
+/// The subagents a session runs, one row each, under its row, which is
+/// `level` headings deep.
+pub(super) fn subagent_rows(pane: PaneId, session: &Session, level: u16) -> Vec<NavRow> {
     session
         .subagents
         .iter()
@@ -70,7 +73,7 @@ pub(super) fn subagent_rows(pane: PaneId, session: &Session, tree: bool) -> Vec<
                 Some(tree) => format!("↳ {kind} · worktree {}", tree.to_string_lossy()),
                 None => format!("↳ {kind}"),
             };
-            NavRow::Subagent { pane, title, tree }
+            NavRow::Subagent { pane, title, level }
         })
         .collect()
 }

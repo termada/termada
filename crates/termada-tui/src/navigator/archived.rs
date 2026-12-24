@@ -58,9 +58,7 @@ pub(super) fn archived_matches(a: &ArchivedSession, query: &str) -> bool {
 /// `shown` in its order, but with each fork right after the session it came
 /// from, deepest last; true marks a fork. A fork whose parent is not shown
 /// keeps its own place.
-pub(super) fn fork_order<'a>(
-    shown: &[&(PaneId, &'a Session)],
-) -> Vec<((PaneId, &'a Session), bool)> {
+pub(super) fn fork_order<'a>(shown: &[&(PaneId, &'a Session)]) -> Vec<Placed<'a>> {
     let listed: HashSet<SessionId> = shown.iter().map(|(_, s)| s.id).collect();
     let parent = |s: &Session| s.forked_from.filter(|p| listed.contains(p));
     fn under<'a>(

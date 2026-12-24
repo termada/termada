@@ -1,12 +1,11 @@
-//! The navigator's sidebar. The spaces list fills the top half and the
-//! agents list the bottom half, each scrolling on its own. One line map,
-//! [`lines`], places everything, so drawing and clicks agree.
+//! The navigator's sidebar: its tabs, the search, then one scrolling list.
+//! One line map, [`lines`], places everything, so drawing and clicks agree.
 //!
 //! Adapted from Herdr 0.9.3 (`src/client/shell/sidebar.rs`,
 //! `agent_sidebar.rs`, `endpoint_sidebar.rs`, `src/ui/sidebar.rs`;
 //! Apache-2.0). Changed: rows come from Termada's navigator model, which
-//! adds the Archived group, subagents, and search, and the agents list is
-//! an inbox: sections by priority, each agent its title, state, and age.
+//! adds the Archived group, subagents, and search, in two tabs: the Inbox by
+//! section, and Projects.
 
 mod controls;
 mod map;
@@ -16,7 +15,7 @@ mod rows;
 use std::ops::Range;
 
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Position, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use termada_proto::{StateSource, WorkspaceId};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -25,14 +24,14 @@ use super::bars::Chip;
 use super::{fill, put, truncate};
 use crate::layout;
 use crate::layout::WidthClass;
-use crate::navigator::{self, NavRow};
+use crate::navigator::{self, NavRow, Shape};
 use crate::theme::{Palette, Status, agent_icon, branch_icon, status_icon};
 use crate::view::{ClientView, MachineState, Overlay};
-use controls::{CLOSE_ROOM, heading_line};
-pub use controls::{buttons, close_at, sort_label, tools};
+pub use controls::{Tab, buttons, tabs, tools};
+use controls::{fold_icon, heading_line};
 pub use map::{lines, row_at, row_line, scroll_by};
-pub use paint::draw;
-use paint::{Token, machine_signal, put_tokens, state_and_age};
+use paint::{Token, machine_signal};
+pub use paint::{draw, draw_tabs};
 use termada_proto::attention::Sort;
 
 /// What a click on one of the navigator's buttons does.
@@ -58,16 +57,12 @@ pub enum NavTarget {
     /// Bring the sidebar back beside the panes (the switcher of a window
     /// wide enough for it).
     Expand,
-    /// Change the agents list's order.
-    Sort,
+    /// Open one of the first line's tabs.
+    Tab(Tab),
     /// Restart the agents that save no transcript.
     NotSaving,
     /// Open the filter menu: which agents, machine, and project show.
     FilterMenu,
-    /// Add a machine.
-    AddMachine,
-    /// List the messages of the chat on screen (the phone switcher).
-    ThisChat,
     /// Open row `n`'s menu, as a right-click does on a desktop (the
     /// phone switcher's `⋯`).
     RowMenu(usize),
@@ -76,9 +71,21 @@ pub enum NavTarget {
     TryMachine(usize),
 }
 
-/// Cells a project row keeps at its right for its `+` button and the gap
-/// before the scrollbar.
-const NEW_CHAT_COLS: u16 = 4;
+/// Cells a project row keeps at its right for its `+` button, its fold
+/// mark where it folds, and the gap before the scrollbar.
+fn new_chat_cols(view: &ClientView) -> u16 {
+    if view.width_class == WidthClass::Phone {
+        4
+    } else {
+        6
+    }
+}
+
+/// The column from which a click on a project's row in a sidebar `width`
+/// wide is on its fold mark.
+pub fn fold_mark_from(view: &ClientView, width: u16) -> u16 {
+    content_width(view, width).saturating_sub(3)
+}
 
 /// The `⋯` that opens a row's menu on a phone, which has no right-click.
 const ROW_MENU: &str = " ⋯ ";
@@ -91,8 +98,7 @@ fn has_row_menu(view: &ClientView, row: &NavRow) -> bool {
         && view.mouse_capture
         && matches!(
             row,
-            NavRow::Workspace { .. }
-                | NavRow::Project { .. }
+            NavRow::Project { .. }
                 | NavRow::Session { .. }
                 | NavRow::Subagent { .. }
                 | NavRow::Archived { .. }
@@ -103,8 +109,6 @@ fn has_row_menu(view: &ClientView, row: &NavRow) -> bool {
 /// what it keeps already.
 fn row_menu_room(view: &ClientView, row: &NavRow) -> u16 {
     match row {
-        // A workspace's row keeps room for its `×` already.
-        NavRow::Workspace { .. } => 0,
         _ if has_row_menu(view, row) => layout::cols(ROW_MENU),
         _ => 0,
     }
@@ -113,8 +117,6 @@ fn row_menu_room(view: &ClientView, row: &NavRow) -> u16 {
 /// One line of the navigator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Line {
-    /// ` spaces`, or ` machines` when several machines show.
-    SpacesHead,
     /// Line `part` of row `row`.
     Row {
         /// The row's index in [`navigator::rows`].
@@ -122,13 +124,14 @@ pub enum Line {
         /// Which of its lines.
         part: u16,
     },
+    /// The blank line before a row, by the row's index.
+    Gap(usize),
     /// Quick actions on the sidebar's last line: settings, keys, and the
     /// menu, beside the collapse button.
     Footer,
-    /// The agents list's heading: ` Agents`, a rule, and the order on
-    /// its right.
-    Rule,
-    /// Under the heading: the search, the filter, and `+`.
+    /// The tabs.
+    Tabs,
+    /// Under the tabs and a blank line: the search, the filter, and `+`.
     Tools,
 }
 
@@ -165,8 +168,8 @@ pub struct NavLayout {
     pub rows: Vec<NavRow>,
     /// (line, what is there).
     pub lines: Vec<(u16, Line)>,
-    /// The spaces list and the agents list.
-    pub bodies: [Body; 2],
+    /// The list of rows.
+    pub body: Body,
 }
 
 /// The least sidebar height with a line of quick actions at the bottom.
@@ -217,30 +220,37 @@ pub fn background(buf: &mut Buffer, area: Rect, p: &Palette, separator: bool) {
     );
 }
 
-/// Lines a row takes: as its `[ui.sidebar]` layout draws it, else two
-/// for a workspace with a branch, an unfolded project (its path), a
-/// session with an agent outside the Projects order, and a section
-/// heading after a blank line, else one.
+/// Lines a row takes, without the blank one before it: as its
+/// `[ui.sidebar]` layout draws it, else two for an unfolded project that
+/// shows its path, two or three for a session's card, else one.
 pub fn row_height(view: &ClientView, row: &NavRow) -> u16 {
     if let Some((lines, gap)) = laid_out(view, row) {
         return layout::cells(lines.len()).max(1) + gap;
     }
     match row {
-        NavRow::Workspace {
-            branch: Some(_), ..
-        }
-        | NavRow::Project { path: Some(_), .. }
-        | NavRow::Session {
-            agent: Some(_),
-            tree: false,
+        NavRow::Session {
+            shape: Shape::Card,
+            pane,
+            branch,
             ..
-        }
-        | NavRow::Section { gap: true, .. } => 2,
+        } => 2 + u16::from(branch.is_some() || rows::open_pr(view, *pane).is_some()),
+        NavRow::Project { path: Some(_), .. } => 2,
         _ => 1,
     }
 }
 
-/// The widest a plugin view's label shows on the agents heading.
+/// Blank lines before a row. A phone's short list keeps only those between
+/// sections and projects.
+fn row_gap(view: &ClientView, row: &NavRow) -> u16 {
+    let wide = view.width_class != WidthClass::Phone && laid_out(view, row).is_none();
+    u16::from(match row {
+        NavRow::Section { gap, .. } | NavRow::Project { gap, .. } => *gap,
+        NavRow::Session { shape, .. } => wide && *shape == Shape::Card,
+        _ => false,
+    })
+}
+
+/// The widest a plugin view's label shows on its tab.
 const VIEW_LABEL_COLS: usize = 12;
 
 /// A layout token's value in a row: its parts, each styled.
@@ -279,7 +289,7 @@ fn laid_out(view: &ClientView, row: &NavRow) -> Option<(Vec<Vec<Token>>, u16)> {
             workspace,
             agent,
             word,
-            tree: false,
+            level: 0,
             ..
         } => {
             let layout = ui.sidebar_agents.as_ref()?;
@@ -322,7 +332,7 @@ fn laid_out(view: &ClientView, row: &NavRow) -> Option<(Vec<Vec<Token>>, u16)> {
                 }),
             )
         }
-        NavRow::Workspace {
+        NavRow::Project {
             id,
             label,
             status,
@@ -363,7 +373,7 @@ fn laid_out(view: &ClientView, row: &NavRow) -> Option<(Vec<Vec<Token>>, u16)> {
         _ => return None,
     };
     let gap = match row {
-        NavRow::Workspace { .. } => ui.sidebar_spaces.as_ref()?.row_gap,
+        NavRow::Project { .. } => ui.sidebar_spaces.as_ref()?.row_gap,
         _ => ui.sidebar_agents.as_ref()?.row_gap,
     };
     let lines = layout
@@ -432,7 +442,7 @@ fn stripped(title: &str) -> &str {
 }
 
 /// The highlighted row: the cursor while the navigator has the keys, else
-/// the focused pane's row, else the shown workspace's.
+/// the focused pane's row, else the shown project's.
 pub fn highlight(view: &ClientView, rows: &[NavRow]) -> Option<usize> {
     if view.overlay == Some(Overlay::Navigator) {
         return (!rows.is_empty()).then(|| view.nav.cursor.min(rows.len() - 1));
@@ -440,23 +450,31 @@ pub fn highlight(view: &ClientView, rows: &[NavRow]) -> Option<usize> {
     current_row(view, rows)
 }
 
-/// The focused pane's row, else the shown workspace's.
+/// The focused pane's row, else the shown project's.
 pub fn current_row(view: &ClientView, rows: &[NavRow]) -> Option<usize> {
-    let focused = view.focused();
     rows.iter()
-        .position(|r| matches!(r, NavRow::Session { pane, .. } if Some(*pane) == focused))
+        .position(|r| matches!(r, NavRow::Session { .. }) && current(view, r))
         .or_else(|| {
-            rows.iter().position(|r| {
-                matches!(r, NavRow::Workspace { id, .. } | NavRow::Project { id, .. }
-                    if Some(*id) == view.workspace)
+            let shown = view.workspace?;
+            let heading = |ws: WorkspaceId| {
+                rows.iter()
+                    .position(|r| matches!(r, NavRow::Project { id, .. } if *id == ws))
+            };
+            // A worktree that lists agents has no row of its own.
+            heading(shown).or_else(|| {
+                crate::projects::families(view)
+                    .into_iter()
+                    .find(|family| family.contains(&shown))?
+                    .into_iter()
+                    .find_map(heading)
             })
         })
 }
 
-/// True for the shown workspace's row and the focused pane's row.
+/// True for the shown project's row and the focused pane's row.
 fn current(view: &ClientView, row: &NavRow) -> bool {
     match row {
-        NavRow::Workspace { id, .. } | NavRow::Project { id, .. } => view.workspace == Some(*id),
+        NavRow::Project { id, .. } => view.workspace == Some(*id),
         NavRow::Session { pane, .. } => view.focused() == Some(*pane),
         _ => false,
     }

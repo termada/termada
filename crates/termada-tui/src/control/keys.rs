@@ -221,9 +221,9 @@ pub(super) fn choose(
     action: Action,
 ) -> Vec<Effect> {
     view.overlay = None;
-    // Folding or trying a machine names it; showing one of its workspaces
-    // first would only move the view.
-    if !matches!(action, Action::FoldMachine(_) | Action::TryMachine(_)) {
+    // Trying a machine names it; showing one of its workspaces first would
+    // only move the view.
+    if !matches!(action, Action::TryMachine(_)) {
         menu::point_at(view, target);
     }
     dispatch(view, area, action)

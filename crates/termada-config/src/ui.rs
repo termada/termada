@@ -59,10 +59,10 @@ pub struct UiConfig {
     pub tab_bar_position: TabBarPosition,
     /// What the tab row shows on its right, in order.
     pub tab_bar_right: Vec<TabBarEntry>,
-    /// `[ui.sidebar.agents]`: the agents list's rows laid out by hand;
+    /// `[ui.sidebar.agents]`: the Inbox's rows laid out by hand;
     /// `None` keeps Termada's own.
     pub sidebar_agents: Option<RowLayout>,
-    /// `[ui.sidebar.spaces]`: the spaces list's rows laid out by hand.
+    /// `[ui.sidebar.spaces]`: the project rows laid out by hand.
     pub sidebar_spaces: Option<RowLayout>,
     /// Put between the entries that have a value.
     pub tab_bar_right_separator: String,
@@ -85,7 +85,7 @@ pub struct UiConfig {
     /// At this width or narrower the header and its switcher replace the
     /// sidebar: below 110 columns the sidebar would crowd an agent's 80.
     pub mobile_width_threshold: u16,
-    /// The order the agents list starts in; the window can change it.
+    /// The tab the sidebar starts on; the window can change it.
     pub agent_panel_sort: AgentPanelSort,
 }
 
@@ -236,12 +236,12 @@ pub enum Icons {
     Plain,
 }
 
-/// The agents list's order.
+/// The sidebar's tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentPanelSort {
-    /// Grouped by space, in the spaces list's order.
+    /// Projects: chats by where they run.
     Spaces,
-    /// Blocked first, then done, working, and idle.
+    /// The Inbox: chats by what they need.
     Priority,
 }
 

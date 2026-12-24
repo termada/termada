@@ -151,6 +151,32 @@ fn a_worktree_on_another_machine_can_be_removed() {
 }
 
 #[test]
+fn a_renamed_worktree_shows_its_new_name_on_its_chats() {
+    let mut view = view_at(200);
+    let ws = view.workspace.unwrap();
+    let shown = |view: &mut termada_tui::view::ClientView, label: &str| {
+        view.model.apply(&termada_proto::Event::WorkspaceRenamed {
+            id: ws,
+            label: label.into(),
+        });
+        termada_tui::projects::name(view, ws)
+    };
+    view.model.apply(&termada_proto::Event::WorkspaceGit {
+        id: ws,
+        git: Some(termada_proto::WorkspaceGit {
+            branch: "feat/login".into(),
+            behind: 0,
+            ahead: 0,
+            remote: None,
+            main: Some("/srv/shop".into()),
+            linked: true,
+        }),
+    });
+    assert_eq!(shown(&mut view, "feat-login"), "shop");
+    assert_eq!(shown(&mut view, "Shop Data"), "Shop Data");
+}
+
+#[test]
 fn pane_menu_lists_herdr_items_and_moves() {
     let view = view_at(200);
     let panes = view.tab().unwrap().layout.panes();
@@ -259,12 +285,12 @@ fn drop_session_on_tab_moves_it() {
         menu::drop_action(&view, DragSource::Session(pane), DropTarget::NewTab),
         Some(Action::MovePane(MoveTarget::NewTab))
     );
-    // The Settled heading settles it; the Idle heading only brings back a
+    // The Settled heading settles it; the Active heading only brings back a
     // settled one.
     use termada_tui::navigator::Section;
     let onto = |s| menu::drop_action(&view, DragSource::Session(pane), DropTarget::Section(s));
     assert_eq!(onto(Section::Settled), Some(Action::SettleSession));
-    assert_eq!(onto(Section::Resting), None);
+    assert_eq!(onto(Section::Active), None);
     assert_eq!(onto(Section::Working), None);
 }
 

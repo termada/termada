@@ -241,6 +241,8 @@ fn a_paired_machine_is_not_offered_again_under_its_tailnet_name() {
 #[test]
 fn an_unreached_machine_offers_to_try_it_now() {
     let mut view = view_at(160);
+    // Tall enough for every project and the machine after them.
+    let area = Rect::new(0, 0, 160, 60);
     for ws in view.model.workspace_order.clone() {
         view.machine_of.insert(ws, "devbox".into());
     }
@@ -258,7 +260,7 @@ fn an_unreached_machine_offers_to_try_it_now() {
     ];
     view.machine_state
         .insert("farbox".into(), MachineState::Offline);
-    let screen = common::render(&view, AREA.width, AREA.height);
+    let screen = common::render(&view, area.width, area.height);
     let (row, line) = screen
         .lines()
         .enumerate()
@@ -275,7 +277,7 @@ fn an_unreached_machine_offers_to_try_it_now() {
         mods: Mods::NONE,
     };
 
-    control::mouse(&mut view, AREA, click(MouseButton::Right, at("farbox")));
+    control::mouse(&mut view, area, click(MouseButton::Right, at("farbox")));
     let Some(Overlay::Menu { target, .. }) = view.overlay.clone() else {
         panic!("no menu: {:?}", view.overlay);
     };
@@ -288,7 +290,7 @@ fn an_unreached_machine_offers_to_try_it_now() {
 
     // Its offline word tries it too, as on a phone with no right-click.
     view.overlay = None;
-    let effects = control::mouse(&mut view, AREA, click(MouseButton::Left, at("○ offline")));
+    let effects = control::mouse(&mut view, area, click(MouseButton::Left, at("○ offline")));
     assert_eq!(effects, vec![Effect::TryMachine(1)]);
 }
 
@@ -428,7 +430,11 @@ fn ctrl_o_lists_the_machines_holding_the_project_first_and_copies_it_to_another(
         ..KeyInput::press(KeyCode::Char('o'))
     };
     control::key(&mut view, AREA, ctrl_o);
-    let screen = common::render(&view, AREA.width, AREA.height);
+    // Beside the sidebar, whose rows name their machines too.
+    let screen: String = common::render(&view, AREA.width, AREA.height)
+        .lines()
+        .map(|l| l.chars().skip(30).chain(['\n']).collect::<String>())
+        .collect();
     let at = |text: &str| {
         screen
             .find(text)

@@ -237,7 +237,7 @@ pub enum Action {
     ToggleSidebar,
     /// Show or hide the tab line.
     ToggleTabBar,
-    /// Fold or unfold the agents list's Working shelf, as a click on its
+    /// Fold or unfold the Inbox's Working section, as a click on its
     /// heading does; the heading keeps their count.
     ToggleHideWorking,
     /// Show the key list.
@@ -380,8 +380,6 @@ pub enum Action {
     CloneProject,
     /// Put the current workspace's folder on the clipboard.
     CopyPath,
-    /// Fold away the workspaces of this workspace's machine, or show them.
-    FoldMachine(WorkspaceId),
     /// Try to reach this machine now, by its place in the window's
     /// machines, rather than wait for the next try.
     TryMachine(usize),
@@ -574,7 +572,6 @@ impl Action {
             Self::AddProject => "Add project…".into(),
             Self::CloneProject => "Clone repository…".into(),
             Self::CopyPath => "Copy the project's path".into(),
-            Self::FoldMachine(w) => format!("Fold the machine of project {w}"),
             Self::TryMachine(i) => format!("Try machine {i} now"),
             Self::Narrow(n) => format!("Filter the sidebar: {n:?}"),
             Self::SaveNotSaving => "Save the conversations agents aren't saving".into(),

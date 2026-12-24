@@ -20,8 +20,8 @@ pub(super) fn sidebar(
             } else {
                 rows
             };
-            if let Some((which, top)) = nav_draw::scroll_by(view, list, at.y, by) {
-                view.nav.list_top[which] = Some(top);
+            if let Some(top) = nav_draw::scroll_by(view, list, at.y, by) {
+                view.nav.list_top = Some(top);
             }
         }
         MouseKind::Down(MouseButton::Left) => return navigator_click(view, area, list, at),
@@ -66,20 +66,19 @@ pub(super) fn chrome(
         return Some(super::super::panel::mouse(view, area, at, kind));
     }
     if let Some(header) = on(r.header) {
-        // The tab's name lists the tabs; the button and the workspace's
-        // line open the switcher; the agents' summary under it opens the
-        // bell.
+        // The tab's name lists the tabs and the bell opens its list; the
+        // rest opens the switcher.
         if left && phone::update_button(view, header).is_some_and(|b| b.contains(at)) {
-            return Some(vec![super::super::Effect::Update]);
+            return Some(vec![Effect::Update]);
         }
         if left && phone::tab_spot(view, header).is_some_and(|t| t.contains(at)) {
             return Some(dispatch(view, area, Action::TabPicker));
         }
-        if left && (phone::switch_button(header).contains(at) || at.y == header.y) {
-            return Some(dispatch(view, area, Action::OpenNavigator));
+        if left && draw::bell::button(view, area).is_some_and(|b| b.contains(at)) {
+            return Some(dispatch(view, area, Action::Bell));
         }
         if left {
-            return Some(dispatch(view, area, Action::Bell));
+            return Some(dispatch(view, area, Action::OpenNavigator));
         }
         return Some(Vec::new());
     }
@@ -137,7 +136,7 @@ pub(super) fn switcher_mouse(
             let hit_update = phone::update_button(view, header).is_some_and(|b| b.contains(at));
             close_navigator(view);
             if hit_update {
-                return vec![super::super::Effect::Update];
+                return vec![Effect::Update];
             }
             if draw::bell::button(view, area).is_some_and(|b| b.contains(at)) {
                 return dispatch(view, area, Action::Bell);
@@ -218,7 +217,6 @@ pub(super) fn navigator_click(
             );
         }
         Some(NavTarget::Menu) => open_global_menu(view, area, list, at),
-        Some(NavTarget::AddMachine) => return dispatch(view, area, Action::AddMachine),
         Some(NavTarget::TryMachine(i)) => return dispatch(view, area, Action::TryMachine(i)),
         Some(NavTarget::Settings) => return dispatch(view, area, Action::Settings),
         Some(NavTarget::Keys) => return dispatch(view, area, Action::Help),
@@ -231,8 +229,7 @@ pub(super) fn navigator_click(
             close_navigator(view);
             view.show_sidebar(true);
         }
-        Some(NavTarget::Sort) => view.nav.sort = crate::navigator::next_sort(view.nav.sort),
-        Some(NavTarget::ThisChat) => super::super::navigator::list_chat(view, area, true),
+        Some(NavTarget::Tab(tab)) => super::super::navigator::open_tab(view, area, tab),
         Some(NavTarget::RowMenu(i)) => {
             if let Some(target) = row_target(view, i) {
                 open_row_menu(view, area, list, at, target);
@@ -243,25 +240,22 @@ pub(super) fn navigator_click(
     if target.is_some() {
         return Vec::new();
     }
-    if let Some(ws) = nav_draw::close_at(view, list, at) {
-        view.show_workspace(ws);
-        return dispatch(view, area, Action::CloseWorkspace);
-    }
     let Some(i) = nav_draw::row_at(view, list, at.y) else {
         return Vec::new();
     };
     let rows = nav_rows(view);
     let row = rows.get(i).cloned();
-    // A machine's or a heading's row folds wherever it is clicked; a
-    // workspace's or project's folds at its mark and opens anywhere else.
-    let mark_end = 2;
+    // A heading's row folds wherever it is clicked; a project's folds at
+    // its mark and opens anywhere else.
     // On a phone, projects never fold: their switcher lists every agent.
     let phone = view.width_class == WidthClass::Phone;
     let folds = match row {
-        Some(NavRow::Machine { .. } | NavRow::Section { .. } | NavRow::ArchivedHeading { .. }) => {
+        Some(NavRow::Section { .. } | NavRow::Settled { .. } | NavRow::ArchivedHeading { .. }) => {
             true
         }
-        Some(NavRow::Workspace { .. } | NavRow::Project { .. }) => x <= mark_end && !phone,
+        Some(NavRow::Project { holds: true, .. }) => {
+            !phone && x >= nav_draw::fold_mark_from(view, list.width)
+        }
         _ => false,
     };
     if folds {
@@ -275,14 +269,13 @@ pub(super) fn navigator_click(
     // A finger on a phone scrolls; it does not drag rows.
     let source = match row {
         _ if phone => None,
-        Some(NavRow::Workspace { id, .. } | NavRow::Project { id, .. }) => {
-            Some(DragSource::Workspace(id))
-        }
+        Some(NavRow::Project { id, .. }) => Some(DragSource::Workspace(id)),
         Some(NavRow::Session { pane, .. }) => Some(DragSource::Session(pane)),
         Some(
             NavRow::Machine { .. }
             | NavRow::Section { .. }
             | NavRow::More { .. }
+            | NavRow::Settled { .. }
             | NavRow::Subagent { .. }
             | NavRow::ArchivedHeading { .. }
             | NavRow::Archived { .. },
@@ -290,7 +283,7 @@ pub(super) fn navigator_click(
         | None => None,
     };
     let rename = match row {
-        Some(NavRow::Workspace { .. } | NavRow::Project { .. }) => Some(Action::RenameWorkspace),
+        Some(NavRow::Project { .. }) => Some(Action::RenameWorkspace),
         Some(NavRow::Session { .. }) => Some(Action::RenamePane),
         _ => None,
     };

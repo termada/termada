@@ -39,7 +39,7 @@ fn golden_renders() {
 }
 
 #[test]
-fn navigator_renders_folded_machines_and_phone_switcher() {
+fn navigator_renders_folded_projects_machines_and_phone_switcher() {
     let mut view = view_at(140);
     for label in ["web", "auth"] {
         let id = view
@@ -53,10 +53,10 @@ fn navigator_renders_folded_machines_and_phone_switcher() {
     }
     let area = ratatui::layout::Rect::new(0, 0, 140, 40);
     control::dispatch(&mut view, area, Action::OpenNavigator);
-    let shown = render(&view, 140, 40);
+    let shown = render(&view, 140, 60);
     assert!(shown.contains("web") && shown.contains("auth"), "{shown}");
 
-    // Three machines: this one, one being reached again, and one folded.
+    // Three machines: this one, one being reached again, and one online.
     let mut view = view_at(140);
     let order = view.model.workspace_order.clone();
     for (i, ws) in order.iter().enumerate() {
@@ -71,8 +71,7 @@ fn navigator_renders_folded_machines_and_phone_switcher() {
         .insert("laptop".into(), MachineState::Reconnecting);
     view.machine_state
         .insert("buildbox".into(), MachineState::Online);
-    view.nav.machines_toggled.insert("buildbox".into());
-    let machines = render(&view, 140, 40);
+    let machines = render(&view, 140, 60);
     for name in ["devbox", "laptop", "buildbox"] {
         assert!(machines.contains(name), "{name} missing:\n{machines}");
     }
@@ -83,7 +82,11 @@ fn navigator_renders_folded_machines_and_phone_switcher() {
     control::dispatch(&mut view, area, Action::OpenNavigator);
     golden("switcher_spaces_46x30", &render(&view, 46, 30));
 
-    // With several machines, workspaces sit under their machine's name.
+    let mut view = view_at(46);
+    view.nav.sort = Sort::Attention;
+    control::dispatch(&mut view, area, Action::OpenNavigator);
+
+    // A card names its machine only when most chats are on another.
     let order = view.model.workspace_order.clone();
     for (i, ws) in order.iter().enumerate() {
         view.machine_of
@@ -91,40 +94,9 @@ fn navigator_renders_folded_machines_and_phone_switcher() {
     }
     let phone_machines = render(&view, 46, 30);
     assert!(
-        phone_machines.contains("devbox") && phone_machines.contains("laptop"),
+        phone_machines.contains("devbox") && !phone_machines.contains("laptop"),
         "{phone_machines}"
     );
-}
-
-#[test]
-fn on_a_phone_machines_start_folded_and_a_tap_on_one_opens_it() {
-    let mut view = view_at(46);
-    view.nav.sort = Sort::Attention;
-    let area = ratatui::layout::Rect::new(0, 0, 46, 30);
-    control::dispatch(&mut view, area, Action::OpenNavigator);
-    for (i, ws) in view.model.workspace_order.clone().iter().enumerate() {
-        view.machine_of
-            .insert(*ws, if i < 4 { "devbox" } else { "laptop" }.into());
-    }
-    let screen = render(&view, 46, 30);
-    let line = screen
-        .lines()
-        .position(|l| l.contains("▸ devbox"))
-        .unwrap_or_else(|| panic!("devbox does not start folded:\n{screen}"));
-    assert!(screen.contains("▸ laptop"), "{screen}");
-    // A tap on the name, well right of the mark, opens it.
-    let text = screen.lines().nth(line).unwrap();
-    let col = text[..text.find("devbox").unwrap()].chars().count() + 4;
-    let tap = termada_proto::MouseInput {
-        kind: termada_proto::MouseKind::Down(termada_proto::MouseButton::Left),
-        col: u16::try_from(col).unwrap(),
-        row: u16::try_from(line).unwrap(),
-        mods: termada_proto::Mods::NONE,
-    };
-    control::mouse(&mut view, area, tap);
-    let screen = render(&view, 46, 30);
-    assert!(screen.contains("▾ devbox"), "{screen}");
-    assert!(screen.contains("▸ laptop"), "{screen}");
 }
 
 #[test]
@@ -149,7 +121,7 @@ fn on_a_phone_a_tapped_heading_does_not_keep_the_highlight() {
     };
     // Folded, then opened again: the highlight never lands on the heading.
     for _ in 0..2 {
-        tap(&mut view, " Done");
+        tap(&mut view, " Active");
         let rows = termada_tui::navigator::rows(&view, view.now_ms);
         let at = termada_tui::draw::navigator::highlight(&view, &rows);
         assert!(
@@ -158,6 +130,48 @@ fn on_a_phone_a_tapped_heading_does_not_keep_the_highlight() {
             at.map(|i| &rows[i])
         );
     }
+}
+
+#[test]
+fn a_worktrees_chats_are_listed_under_its_repositorys_heading() {
+    use termada_tui::navigator::NavRow;
+    let mut view = view_at(140);
+    let [worktree, main] = view.model.workspace_order[..2] else {
+        panic!("two workspaces");
+    };
+    for (ws, linked) in [(worktree, true), (main, false)] {
+        view.model.git.insert(
+            ws,
+            termada_proto::WorkspaceGit {
+                branch: if linked { "fix-login" } else { "main" }.into(),
+                behind: 0,
+                ahead: 0,
+                remote: Some("https://example.com/demo/shop.git".into()),
+                main: None,
+                linked,
+            },
+        );
+    }
+    // Narrowed to the project, the worktree's chats stay.
+    view.nav.project = Some(main);
+    let rows = termada_tui::navigator::rows(&view, view.now_ms);
+    let heading = |ws| {
+        rows.iter()
+            .position(|r| matches!(r, NavRow::Project { id, .. } if *id == ws))
+    };
+    assert_eq!(heading(worktree), None, "{rows:?}");
+    let from = heading(main).unwrap();
+    let chats: Vec<_> = rows[from + 1..]
+        .iter()
+        .map_while(|r| match r {
+            NavRow::Session { pane, branch, .. } => {
+                Some((view.model.workspace_of(*pane)?, branch.as_deref()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(chats.contains(&(main, None)), "{chats:?}");
+    assert!(chats.contains(&(worktree, Some("fix-login"))), "{chats:?}");
 }
 
 #[test]
@@ -178,14 +192,14 @@ fn a_machine_with_no_workspaces_is_listed() {
         .into();
     view.machine_state
         .insert("idlebox".into(), MachineState::Online);
-    let machines: Vec<String> = termada_tui::navigator::spaces(&view, 0)
+    let machines: Vec<String> = termada_tui::navigator::rows(&view, 0)
         .into_iter()
         .filter_map(|row| match row {
             termada_tui::navigator::NavRow::Machine { name, .. } => Some(name),
             _ => None,
         })
         .collect();
-    assert_eq!(machines, ["devbox", "idlebox"]);
+    assert_eq!(machines, ["idlebox"], "the others head no row of their own");
 }
 
 #[test]
@@ -507,23 +521,20 @@ fn agent_rows_show_title_state_and_place() {
         .collect();
     let working = side.iter().position(|l| l.starts_with(" Working "));
     let working = working.unwrap_or_else(|| panic!("no Working section:\n{screen}"));
-    // Two lines: the mark and title, then where it
-    // runs with the state and age on the right. A screen guess puts `~`
-    // before the mark.
-    let guessed = (working..side.len())
-        .find(|i| side[*i].starts_with('~') && side[*i].ends_with("Stripe webhook retries"))
-        .unwrap_or_else(|| panic!("no guessed billing row:\n{screen}"));
-    let place = &side[guessed + 1];
-    assert!(place.trim_start().starts_with("billing"), "{place}");
-    assert!(place.ends_with("Working 2m"), "{place}");
+    // Two lines: its project with the state and age on the right, then its
+    // title. A screen guess puts `~` before the age.
+    let title = (working..side.len())
+        .find(|i| side[*i].ends_with("Stripe webhook retries"))
+        .unwrap_or_else(|| panic!("no billing row:\n{screen}"));
+    let place = &side[title - 1];
+    assert!(place.starts_with(" billing "), "{place}");
+    assert!(place.ends_with(" ~2m"), "{place}");
 }
 
-/// The Projects order is the tree alone: no workspaces list above it,
-/// each project on one line (its folder only when another project has its
-/// name), and each agent that is not on a shelf on one line, its title
-/// and then its age.
+/// Each project is one line (its folder only when another project has its
+/// name), and each agent under it one line, its title and then its state.
 #[test]
-fn the_projects_order_lists_only_the_tree() {
+fn projects_list_each_agent_on_one_line() {
     let mut view = view_at(140);
     view.nav.sort = Sort::Manual;
     let screen = render(&view, 140, 40);
@@ -534,16 +545,15 @@ fn the_projects_order_lists_only_the_tree() {
             side.trim_end().trim_end_matches('▕').trim_end().to_owned()
         })
         .collect();
-    assert!(!screen.contains(" Workspaces"), "{screen}");
     let billing = side
         .iter()
-        .position(|l| l.trim_start().starts_with("▾ billing"))
+        .position(|l| l.starts_with(" billing "))
         .unwrap_or_else(|| panic!("no billing project:\n{screen}"));
     assert!(!screen.contains("/srv/billing"), "{screen}");
     let row = (billing..side.len())
         .find(|i| side[*i].contains("Invoice export"))
         .unwrap_or_else(|| panic!("no billing agent:\n{screen}"));
-    assert!(side[row].ends_with(" 4m"), "{}", side[row]);
+    assert!(side[row].ends_with(" Done"), "{}", side[row]);
 }
 
 /// Regression: a tab nobody named showed only its number, a new tab's
@@ -855,7 +865,7 @@ fn leaving_an_empty_search_keeps_sections_folding() {
 fn the_wheel_scrolls_the_sidebar_and_an_opened_group_shows() {
     let mut view = view_at(140);
     view.nav.sort = Sort::Attention;
-    let area = ratatui::layout::Rect::new(0, 0, 140, 40);
+    let area = ratatui::layout::Rect::new(0, 0, 140, 24);
     let mouse = |kind, row: usize| termada_proto::MouseInput {
         kind,
         col: 3,
@@ -863,22 +873,22 @@ fn the_wheel_scrolls_the_sidebar_and_an_opened_group_shows() {
         mods: termada_proto::Mods::NONE,
     };
     let settled_heading = |screen: &str| screen.lines().position(|l| l.starts_with(" Settled"));
-    let screen = render(&view, 140, 40);
+    let screen = render(&view, 140, 24);
     assert!(settled_heading(&screen).is_none(), "{screen}");
     for _ in 0..20 {
         control::mouse(
             &mut view,
             area,
-            mouse(termada_proto::MouseKind::ScrollDown, 30),
+            mouse(termada_proto::MouseKind::ScrollDown, 15),
         );
     }
-    let screen = render(&view, 140, 40);
+    let screen = render(&view, 140, 24);
     let heading =
         settled_heading(&screen).unwrap_or_else(|| panic!("no Settled heading:\n{screen}"));
     assert!(!screen.contains("Passkeys"), "{screen}");
     let click = termada_proto::MouseKind::Down(termada_proto::MouseButton::Left);
     control::mouse(&mut view, area, mouse(click, heading));
-    let screen = render(&view, 140, 40);
+    let screen = render(&view, 140, 24);
     assert!(screen.contains("Passkeys"), "{screen}");
 }
 
@@ -922,7 +932,7 @@ fn phone_switcher_scrolls_past_the_active_row_and_shows_an_opened_section() {
         area,
         termada_proto::KeyInput::press(termada_proto::KeyCode::Down),
     );
-    assert_eq!(view.nav.list_top[1], None);
+    assert_eq!(view.nav.list_top, None);
 }
 
 #[test]
@@ -1037,7 +1047,7 @@ fn phone_chat_switcher_lists_messages_and_jumps() {
     let (tab, _) = s
         .hits
         .iter()
-        .find(|(_, t)| *t == draw::phone::SwitchTarget::Chat(true))
+        .find(|(_, t)| *t == draw::phone::SwitchTarget::Tab(draw::navigator::Tab::ThisChat))
         .unwrap();
     control::mouse(
         &mut view,
@@ -1289,6 +1299,7 @@ fn a_long_question_keeps_its_buttons_in_the_box() {
 #[test]
 fn a_heading_folds_after_the_search_box_on_a_phone() {
     let mut view = view_at(46);
+    view.nav.sort = Sort::Attention;
     let area = ratatui::layout::Rect::new(0, 0, 46, 30);
     control::dispatch(&mut view, area, Action::OpenNavigator);
     let tap = |view: &mut ClientView, word: &str| {
@@ -1312,10 +1323,13 @@ fn a_heading_folds_after_the_search_box_on_a_phone() {
         row
     };
     tap(&mut view, "Search agents");
-    let row = tap(&mut view, "Working 6");
+    let row = tap(&mut view, " Working ");
     let screen = render(&view, 46, 30);
     let heading = screen.lines().nth(row).unwrap();
-    assert!(heading.contains('▸'), "Working did not fold:\n{screen}");
+    assert!(
+        heading.contains('\u{eab6}'),
+        "Working did not fold:\n{screen}"
+    );
 }
 
 #[test]

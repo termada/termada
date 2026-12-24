@@ -244,7 +244,6 @@ pub fn dispatch(view: &mut ClientView, area: Rect, action: Action) -> Vec<Effect
         | Action::CopyPath
         | Action::Narrow(..)
         | Action::TryMachine(..)
-        | Action::FoldMachine(..)
         | Action::NewWorktree
         | Action::RemoveWorktree
         | Action::WorkspacePicker

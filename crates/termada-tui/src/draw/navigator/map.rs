@@ -2,17 +2,6 @@
 
 use super::*;
 
-/// The spaces list's and the agents list's heights in `height` lines, split
-/// evenly.
-pub(super) fn section_heights(height: u16) -> (u16, u16) {
-    if height < 6 {
-        let spaces = height.div_ceil(2);
-        return (spaces, height - spaces);
-    }
-    let spaces = height.div_ceil(2).clamp(3, height - 3);
-    (spaces, height - spaces)
-}
-
 /// The first row of `range` shown in `height` lines, so `anchor` (when in
 /// the range) stays in view.
 pub(super) fn scroll(
@@ -53,9 +42,10 @@ pub(super) struct Start {
 }
 
 /// The rows of `range` from the top of a `height`-line list at `top`,
-/// starting as `start` says; each row takes its line count in `heights`.
+/// starting as `start` says; each row takes its line count in `heights`,
+/// its first `gaps` of them blank.
 pub(super) fn region(
-    heights: &[u16],
+    (heights, gaps): (&[u16], &[u16]),
     range: &Range<usize>,
     start: &Start,
     (top, height): (u16, u16),
@@ -80,7 +70,13 @@ pub(super) fn region(
         if y + h > height {
             break;
         }
-        out.extend((0..h).map(|part| (top + y + part, Line::Row { row, part })));
+        out.extend((0..h).map(|at| {
+            let line = match at.checked_sub(gaps[row]) {
+                Some(part) => Line::Row { row, part },
+                None => Line::Gap(row),
+            };
+            (top + y + at, line)
+        }));
         y += h;
     }
     (out, body)
@@ -91,12 +87,12 @@ pub(super) fn region(
 /// always be read and folded.
 pub(super) fn region_under_heading(
     rows: &[NavRow],
-    heights: &[u16],
+    sizes: (&[u16], &[u16]),
     range: &Range<usize>,
     start: &Start,
     (top, height): (u16, u16),
 ) -> (Vec<(u16, Line)>, Body) {
-    let plain = region(heights, range, start, (top, height));
+    let plain = region(sizes, range, start, (top, height));
     // The heading above `first`, when `first` is a row of the list and
     // not a heading itself.
     let heading_above = |first: usize| {
@@ -114,111 +110,81 @@ pub(super) fn region_under_heading(
         anchor: start.anchor,
         scrolled: start.scrolled.or(Some(plain.1.first)),
     };
-    let (mut lines, body) = region(heights, range, &below, (top + 1, height - 1));
+    let (mut lines, body) = region(sizes, range, &below, (top + 1, height - 1));
     let Some(heading) = heading_above(range.start + body.first) else {
         return plain;
     };
-    // A heading drawn on two lines leaves its blank first line out.
-    let part = heights[heading].saturating_sub(1);
-    lines.insert(0, (top, Line::Row { row: heading, part }));
+    lines.insert(
+        0,
+        (
+            top,
+            Line::Row {
+                row: heading,
+                part: 0,
+            },
+        ),
+    );
     (lines, body)
 }
+
+/// The line of the search, a blank one under the tabs.
+const TOOLS: u16 = 2;
+
+/// The first line of the list, a blank one under the search.
+const TOP: u16 = TOOLS + 2;
 
 /// The navigator laid out in `area`.
 pub fn lines(view: &ClientView, area: Rect) -> NavLayout {
     let rows = navigator::rows(view, view.now_ms);
-    let heights: Vec<u16> = rows.iter().map(|r| row_height(view, r)).collect();
-    let split = rows
+    let gaps: Vec<u16> = rows
         .iter()
-        .position(|r| !r.is_space())
-        .unwrap_or(rows.len());
-    let (spaces, agents) = (0..split, split..rows.len());
+        .enumerate()
+        .map(|(i, r)| {
+            // A section stands further from another's chats than they do from
+            // each other; headings with nothing between stay together.
+            let after_chats = i > 0 && !matches!(rows[i - 1], NavRow::Section { .. });
+            let apart = after_chats
+                && matches!(r, NavRow::Section { .. })
+                && view.width_class != WidthClass::Phone;
+            row_gap(view, r) + u16::from(apart)
+        })
+        .collect();
+    let heights: Vec<u16> = rows
+        .iter()
+        .zip(&gaps)
+        .map(|(r, gap)| row_height(view, r) + gap)
+        .collect();
     let navigating = view.overlay == Some(Overlay::Navigator);
-    let cursor = highlight(view, &rows).filter(|_| navigating);
-    // The focused agent's row first: on a shelf it sits far below its
-    // project's.
-    let anchor = |range: &Range<usize>| {
-        let current = |session: bool| {
-            range.clone().find(|i| {
-                matches!(rows[*i], NavRow::Session { .. }) == session && current(view, &rows[*i])
-            })
-        };
-        // Its subagents' rows show with it.
-        let with_subagents = |at: usize| {
-            (at + 1..range.end)
+    let anchor = if navigating {
+        highlight(view, &rows)
+    } else {
+        // The current agent's subagents show with it.
+        current_row(view, &rows).map(|at| {
+            (at + 1..rows.len())
                 .take_while(|i| matches!(rows[*i], NavRow::Subagent { .. }))
                 .last()
                 .unwrap_or(at)
-        };
-        cursor
-            .filter(|c| range.contains(c))
-            .or_else(|| current(true).map(with_subagents))
-            .or_else(|| current(false))
+        })
     };
     // With the mouse, the last line holds the quick actions.
     let footer = view.mouse_capture && area.height >= FOOTER_FROM;
     let height = area.height - u16::from(footer);
-    // The agents heading and the search line stay at the top in every
-    // order. Under them the spaces list takes the lines it needs, up to
-    // half; the agents list gets the rest.
-    let top = 3;
-    let (half, _) = section_heights(height.saturating_sub(top));
-    let needed: u16 = heights[spaces.clone()].iter().sum::<u16>() + 2;
-    let spaces_height = needed.clamp(4.min(half), half);
-    let agents_height = height.saturating_sub(top + spaces_height);
-    let start = |range: &Range<usize>, which: usize| Start {
-        anchor: anchor(range),
-        scrolled: view.nav.list_top[which],
+    let start = Start {
+        anchor,
+        scrolled: view.nav.list_top,
     };
-    if spaces.is_empty() {
-        // No workspaces to list: one list under the agents heading.
-        let mut out = vec![(0, Line::Rule), (1, Line::Tools)];
-        let (empty, spaces_body) = region(&heights, &spaces, &start(&spaces, 0), (2, 0));
-        let (list, agents_body) = region_under_heading(
-            &rows,
-            &heights,
-            &agents,
-            &start(&agents, 1),
-            (3, height.saturating_sub(3)),
-        );
-        out.extend(empty);
-        out.extend(list);
-        if footer {
-            out.push((height, Line::Footer));
-        }
-        out.retain(|(y, _)| *y < area.height);
-        return NavLayout {
-            rows,
-            lines: out,
-            bodies: [spaces_body, agents_body],
-        };
-    }
-    let mut out = vec![(0, Line::Rule), (1, Line::Tools), (top, Line::SpacesHead)];
-    let (list, spaces_body) = region_under_heading(
+    let (list, body) = region_under_heading(
         &rows,
-        &heights,
-        &spaces,
-        &start(&spaces, 0),
-        (top + 1, spaces_height.saturating_sub(2)),
+        (&heights, &gaps),
+        &(0..rows.len()),
+        &start,
+        (TOP, height.saturating_sub(TOP)),
     );
-    out.extend(list);
-    let (list, agents_body) = region_under_heading(
-        &rows,
-        &heights,
-        &agents,
-        &start(&agents, 1),
-        (top + spaces_height, agents_height),
-    );
-    out.extend(list);
-    if footer {
-        out.push((height, Line::Footer));
-    }
-    out.retain(|(y, _)| *y < area.height);
-    NavLayout {
-        rows,
-        lines: out,
-        bodies: [spaces_body, agents_body],
-    }
+    let mut lines = vec![(0, Line::Tabs), (TOOLS, Line::Tools)];
+    lines.extend(list);
+    lines.extend(footer.then_some((height, Line::Footer)));
+    lines.retain(|(y, _)| *y < area.height);
+    NavLayout { rows, lines, body }
 }
 
 /// The row under screen line `y` of the navigator at `area`, if any.
@@ -228,26 +194,23 @@ pub fn row_at(view: &ClientView, area: Rect, y: u16) -> Option<usize> {
         .lines
         .into_iter()
         .find_map(|(at, l)| match l {
-            Line::Row { row, .. } if at == line => Some(row),
+            Line::Row { row, .. } | Line::Gap(row) if at == line => Some(row),
             _ => None,
         })
 }
 
-/// The list under screen line `y` of the navigator at `area` (0 for the
-/// spaces, 1 for the agents), and the row it starts at once scrolled
-/// `by` rows, down when positive.
-pub fn scroll_by(view: &ClientView, area: Rect, y: u16, by: i32) -> Option<(usize, usize)> {
+/// The row the list starts at once scrolled `by` rows, down when positive,
+/// with the pointer on screen line `y` of the navigator at `area`; `None`
+/// off the list.
+pub fn scroll_by(view: &ClientView, area: Rect, y: u16, by: i32) -> Option<usize> {
     let line = y.checked_sub(area.y)?;
-    let layout = lines(view, area);
-    let (which, body) = layout.bodies.iter().enumerate().find(|(_, b)| {
-        let top = b.top.saturating_sub(u16::from(b.offset > 0));
-        (top..b.top + b.height).contains(&line)
-    })?;
+    let body = lines(view, area).body;
+    let top = body.top.saturating_sub(u16::from(body.offset > 0));
+    if !(top..body.top + body.height).contains(&line) {
+        return None;
+    }
     let by = isize::try_from(by).unwrap_or(0);
-    Some((
-        which,
-        body.first.saturating_add_signed(by).min(body.last_first),
-    ))
+    Some(body.first.saturating_add_signed(by).min(body.last_first))
 }
 
 /// The screen line row `row` starts on in the navigator at `area`, when
