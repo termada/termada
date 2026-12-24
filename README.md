@@ -8,7 +8,7 @@
 
 [Install](#install) · [Why Termada](#why-termada) · [Agent Skill & MCP](#agent-skill--mcp) · [Guide](guide/README.md) · [Changelog](CHANGELOG.md) · [termada.dev](https://termada.dev)
 
-![Termada on two paired machines, workstation and build-box: the sidebar lists their projects, then Claude Code agents waiting on a plan, an approval and a question, one done, one working on build-box and one settled; beside it, two Claude Code panes, one done and one asking to run the tests](assets/desktop.png)
+![The Termada window: the Inbox lists chats from five projects on two machines, two groups of them named Checkout and Release 3.2; beside it, a Claude Code chat asking to run the checkout tests, and the diff of its latest turn](assets/desktop.png)
 
 Termada is a single native Rust binary built on Ghostty's `libghostty-vt` terminal engine. It runs on **Linux** (static `musl` binaries across every distro), **macOS** (Apple Silicon & Intel), and **Windows**, and adapts down to **46 columns** over SSH or mosh on a phone.
 
@@ -54,25 +54,25 @@ Desktop Terminal · Phone (SSH/mosh) · CLI (`--json`) · 28-Tool MCP · Plugins
 
 ## A look around
 
-Every picture below is Termada running real Claude Code and Codex agents across two machines paired over Termada Link (`workstation` and `build-box`), drawn in the host terminal's own palette (TokyoNight on desktop, Moshi on phone).
+Every picture below is what Termada draws, in a demo with made-up projects on two paired machines (`workstation` and `build-box`) and the terminal's own colours.
 
-**Review.** `prefix d` opens what the agent's latest turn changed, file by file, beside live chats. Drag its edge to widen it.
+**Review.** `prefix d` opens what the agent's latest turn changed, file by file, beside the chat. Full screen, it can show both sides of a change.
 
-![The review panel on the guest-checkout agent's latest turn: its two files with added and removed lines, beside the cart-badge and guest-checkout chats](assets/review.png)
+![The review panel in full screen: three changed files, each with the old code on the left and the new code on the right](assets/review.png)
 
-**Chat menu.** Right-click a chat, or tap `⋯` on a phone, to rename, split, move, pin, settle, snooze, undo a turn, or archive it.
+**Hand off.** Right-click a chat, or tap `⋯` on a phone, for its menu: rename, group, pin, settle, snooze, undo a turn, archive, or hand it to another agent with its whole conversation.
 
-![A chat's menu open over the window, on Settle](assets/actions.png)
+![Choosing which agent takes over the cart badge chat, from a list of the agents installed](assets/hand-off.png)
 
-**Keys & settings.** `prefix ?` searches every key and setting live; press Enter to rebind.
+**Settings & keys.** `prefix ?` searches every key and setting live; press Enter to change one in place.
 
-![The keys panel: General, Chats and projects, and each key with its prefix](assets/keys.png)
+![The settings panel open on Look: theme, icons, borders and scrollbars, each with its value](assets/settings.png)
 
 **Phone over SSH or mosh.** Full-width panes under a compact header counting who needs you, with **switch** for every agent on every paired machine.
 
 <p align="center">
-  <img src="assets/phone.png" width="300" alt="The phone layout through mosh: the guest-checkout agent asking to run its tests, under a header saying three agents need you">
-  <img src="assets/phone-agents.png" width="300" alt="The phone's agent list: workstation and build-box, then the agents that need you and those done">
+  <img src="assets/phone.png" width="300" alt="A chat on a phone: Claude Code asking to run the checkout tests, under a header saying three chats need you">
+  <img src="assets/phone-agents.png" width="300" alt="The Inbox on a phone: a pinned chat, two groups, then the rest, each with what it needs">
 </p>
 
 ---
