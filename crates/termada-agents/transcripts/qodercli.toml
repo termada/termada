@@ -1,0 +1,14 @@
+home = "QODER_CONFIG_DIR"
+folder = ".qoder"
+file = "projects/*/{id}.jsonl"
+context = ["<system-reminder>"]
+
+[store.lines]
+role = "/type"
+content = "/message/content"
+skip_if = [
+  "/isMeta",
+  "/isSidechain",
+  "/isCompactSummary",
+  "/isVisibleInTranscriptOnly",
+]

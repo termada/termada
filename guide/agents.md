@@ -387,6 +387,8 @@ when you ask it to.
   just like the sidebar. If it asks you to answer in the pane, use the
   agent's own prompt.
 - `submit_result` gives the result a message asked for.
+- `handoff_session`, `read_handoff` and `accept_handoff` pass a chat to another
+  agent ([Handing a chat to another agent](#handing-a-chat-to-another-agent)).
 - `list_sessions` lists agents' sessions, one conversation each, newest
   first, on this machine and then on each paired one: those running in a
   pane, archived ones, and ended ones whose transcript is still there. Each
@@ -490,6 +492,35 @@ termada schedule add standup --agent <name> --in 1h 'Sum up what changed today'
 `termada agent message` queues the message as `send_message` does; from a
 shell, the prompt has no sender line. `termada agent prompt` types a prompt
 at once, word for word.
+
+### Handing a chat to another agent
+
+Tell your agent which one should take over and what comes next, such as
+"hand this to Codex to finish the review". It calls `handoff_session` with a
+short brief and ends its turn. The other agent opens in a tab of its own, in
+the same folder with the same uncommitted files, reads the whole chat with
+`read_handoff`, and takes over with `accept_handoff`. Only then does the
+original settle. Its pane stays open.
+
+The new chat gets the old one's name, pin, pull requests, workers and
+schedules. The old one keeps its turns and their diffs. A chat can change
+hands again: each new agent reads what every agent before it wrote.
+
+What you and the agents said is passed on. Tool output, private reasoning,
+attachments and subagents' conversations are not. Reading it grants the new
+agent no permissions.
+
+A prompt to the original before the other agent takes over takes the offer
+back. While the original still works, the other agent waits. If the new agent
+does not start, or the conversation cannot be read, nothing changes.
+
+Any agent Termada can start can take over. Claude Code, Codex, OMP, Pi, Droid,
+Qwen Code, OpenCode 2, Kilo, Hermes, Antigravity, Copilot, Qoder and Mastra
+Code can hand a chat off; Termada cannot read the others' whole conversations.
+
+An agent without the tools runs `termada agent handoff <agent> --brief <text>`,
+and the new one `termada agent read-handoff`, again with `--cursor <next>` for
+each page, then `termada agent accept-handoff`.
 
 ### Leads and workers
 

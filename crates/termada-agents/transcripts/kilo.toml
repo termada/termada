@@ -1,0 +1,18 @@
+home = "XDG_DATA_HOME"
+folder = ".local/share"
+file = "kilo/kilo.db"
+
+[store]
+query = """
+SELECT json_extract(m.data, '$.role'), (
+  SELECT group_concat(t, char(10)) FROM (
+    SELECT json_extract(p.data, '$.text') AS t FROM part p
+    WHERE p.message_id = m.id
+      AND json_extract(p.data, '$.type') = 'text'
+      AND NOT coalesce(json_extract(p.data, '$.synthetic'), 0)
+      AND NOT coalesce(json_extract(p.data, '$.ignored'), 0)
+    ORDER BY p.id))
+FROM message m
+WHERE m.session_id = ?1
+ORDER BY m.time_created, m.id
+"""

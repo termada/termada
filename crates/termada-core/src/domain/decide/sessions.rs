@@ -67,6 +67,13 @@ pub(in crate::domain) fn decide(
             Ok(done(events))
         }
         Command::PaneRestart { pane } => pane_restart(model, *pane),
+        Command::HandoffOffer {
+            from,
+            to,
+            handoff,
+            brief,
+        } => handoff::offer(model, (*from, *to), handoff, brief, now_ms),
+        Command::HandoffAccept { pane } => handoff::accept(model, *pane, now_ms),
         Command::PaneSleep { pane } => pane_sleep(model, *pane),
         Command::AgentStart {
             pane,

@@ -1,0 +1,19 @@
+# Codex: messages are `response_item` records. Events repeat the same text for
+# its window, and Codex sends its own context as the user.
+home = "CODEX_HOME"
+folder = ".codex"
+file = "sessions/*/*/*/*-{id}.jsonl"
+context = [
+  "# AGENTS.md instructions for ",
+  "<environment_context>",
+  "<permissions instructions>",
+  "<turn_aborted>",
+]
+
+[store.lines]
+role = "/payload/role"
+content = "/payload/content"
+
+[store.lines.only]
+"/type" = ["response_item"]
+"/payload/type" = ["message"]

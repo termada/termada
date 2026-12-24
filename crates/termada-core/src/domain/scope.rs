@@ -209,9 +209,11 @@ fn acts_on(model: &Model, command: &Command) -> Acts {
         | Command::PaneSleep { pane }
         | Command::AgentSplit { pane, .. }
         | Command::SessionSave { pane }
+        | Command::HandoffAccept { pane }
         | Command::MessageSend { to: pane, .. }
         | Command::MessagesAck { pane, .. }
         | Command::MessageResult { pane, .. } => panes(&[*pane]),
+        Command::HandoffOffer { from, to, .. } => panes(&[*from, *to]),
         Command::PaneMove { pane, to } => match to {
             MoveTarget::Beside { pane: beside, .. } => panes(&[*pane, *beside]),
             MoveTarget::NewTab

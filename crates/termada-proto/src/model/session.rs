@@ -115,6 +115,9 @@ pub struct Session {
     /// Canonical URLs excluded from automatic discovery until explicitly reported.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_prs: Vec<String>,
+    /// The chat before this conversation took it over, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<crate::HandoffPart>,
 }
 
 /// A subagent a session's agent started. It has no pane or session of its
@@ -182,6 +185,7 @@ impl Session {
             reports_turns: false,
             prs: Vec::new(),
             removed_prs: Vec::new(),
+            history: Vec::new(),
         }
     }
 

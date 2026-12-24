@@ -432,6 +432,18 @@ pub enum Command {
         scopes: Vec<crate::scope::ScopeRoot>,
         command: Box<Command>,
     },
+    /// Offer the chat in `from` to the idle agent in `to`, which reads it
+    /// before it takes over. Daemons from [`crate::HANDOFF_MINOR`] take it.
+    HandoffOffer {
+        from: PaneId,
+        to: PaneId,
+        handoff: Box<crate::Handoff>,
+        /// What to do next, in the words of whoever hands it over.
+        brief: String,
+    },
+    /// Take over the chat last offered to the agent in `pane`, and settle the
+    /// original. Refused when the original did anything since.
+    HandoffAccept { pane: PaneId },
     /// Start a pane's program again: an agent resumes its own conversation.
     /// Refused while the agent is busy.
     PaneRestart { pane: PaneId },

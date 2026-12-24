@@ -42,6 +42,7 @@ impl Model {
                     if s.agent_session_id.is_some() && s.agent_session_id != *agent_session_id {
                         s.plan = None;
                         s.subagents.clear();
+                        s.history.clear();
                     }
                     s.agent_session_id.clone_from(agent_session_id);
                     s.agent_session_path.clone_from(agent_session_path);
