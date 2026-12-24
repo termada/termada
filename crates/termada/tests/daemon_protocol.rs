@@ -5,8 +5,11 @@
 
 mod common;
 
-use common::{Client, Daemon, sleeper_workspace};
-use termada_proto::{ClientKind, ClientMsg, Command, Event, Hello, ReplyBody, ServerMsg};
+use common::{Client, Daemon, claude_hook, open, sleeper_workspace, termada};
+use serde_json::json;
+use termada_proto::{
+    ClientKind, ClientMsg, Command, Event, Hello, MAX_FRAME, ReplyBody, ServerMsg,
+};
 
 #[test]
 fn second_daemon_refuses_to_start() {
@@ -57,6 +60,35 @@ fn reply_arrives_after_event_is_durable() {
     d.restart();
     let (_, model) = Client::ready(&d.sock()).snapshot();
     assert_eq!(model.workspaces[&workspace].label, "durable");
+}
+
+#[test]
+fn opening_a_folder_again_adds_a_tab_to_its_workspace() {
+    let d = Daemon::start();
+    let dir = tempfile::tempdir().unwrap();
+    let (folder, link) = (dir.path().join("api"), dir.path().join("link"));
+    std::fs::create_dir(&folder).unwrap();
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    let mut c = Client::ready(&d.sock());
+    let mut open = |cwd: &std::path::Path, label: Option<&str>| {
+        let new = Command::WorkspaceNew {
+            label: label.map(str::to_owned),
+            cwd: cwd.to_path_buf(),
+            argv: vec!["sleep".into(), "60".into()],
+        };
+        match c.command(new).unwrap() {
+            ReplyBody::Workspace { workspace, .. } => workspace,
+            other => panic!("workspace reply expected, got {other:?}"),
+        }
+    };
+    let first = open(&folder, None);
+    assert_eq!(open(&link, None), first, "the same folder by another path");
+    assert_eq!(open(&folder, Some("api")), first, "under the name it has");
+    let second = open(&folder, Some("api review"));
+    assert_ne!(second, first, "another name is another workspace");
+    let (_, model) = Client::ready(&d.sock()).snapshot();
+    assert_eq!(model.workspaces[&first].tabs.len(), 3);
+    assert_eq!(model.workspaces.len(), 2);
 }
 
 #[test]
@@ -235,4 +267,34 @@ fn script_prompt_round_trips_through_attached_window() {
         } => {}
         other => panic!("expected confirmed prompt answer, got {other:?}"),
     }
+}
+
+#[test]
+fn a_model_too_large_to_send_says_so() {
+    let d = Daemon::start();
+    let mut c = Client::ready(&d.sock());
+    let said = "a long answer ".repeat(MAX_FRAME / 14 / 4);
+    for session in ["s1", "s2", "s3", "s4", "s5"] {
+        let pane = open(&mut c, d.path(), common::STAND_IN);
+        for payload in [
+            json!({"hook_event_name": "UserPromptSubmit", "session_id": session, "prompt": "Why does checkout time out?"}),
+            json!({"hook_event_name": "Stop", "session_id": session, "last_assistant_message": said}),
+        ] {
+            claude_hook(&d, pane, &payload);
+        }
+    }
+    let mut late = Client::ready(&d.sock());
+    late.send(&ClientMsg::Subscribe { from_seq: None });
+    match late.recv() {
+        ServerMsg::Refused { reason } => {
+            assert!(reason.contains("chats are still running"), "{reason}");
+        }
+        other => panic!("a reason expected, got {other:?}"),
+    }
+    let doctor = termada(d.path(), &["doctor", "--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    assert_eq!(report["daemon"]["running"], true);
+    let problem = report["daemon"]["problem"].as_str().unwrap();
+    assert!(problem.contains("more than one message"), "{problem}");
+    assert!(!doctor.status.success());
 }

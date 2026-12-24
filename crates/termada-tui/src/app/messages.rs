@@ -336,6 +336,10 @@ impl App {
                 if reason.contains("took the pairing back") {
                     self.machines[index].ended = Some(reason.clone());
                 }
+                let machine = &mut self.machines[index];
+                if !machine.answered {
+                    machine.status = Some(Trouble::Error(format!("{}: {reason}", machine.name())));
+                }
                 self.view.message = Some(reason);
             }
             ServerMsg::Hello(_)

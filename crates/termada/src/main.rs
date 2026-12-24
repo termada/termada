@@ -252,7 +252,17 @@ enum Cmd {
     ///
     /// Installs the latest release over this binary, once its signature and
     /// checksum check; then `termada upgrade` moves the daemon onto it.
-    Update,
+    /// With `--fleet` it installs on this machine and every paired one, and
+    /// moves each daemon onto it.
+    Update {
+        /// Update this machine and every paired one, and switch their daemons.
+        #[arg(long)]
+        fleet: bool,
+        /// Install the binaries in this folder in place of the latest
+        /// release, without a signature check.
+        #[arg(long, value_name = "DIR", requires = "fleet")]
+        from: Option<PathBuf>,
+    },
     /// Answer what agents are asking.
     Request {
         #[command(subcommand)]
@@ -479,7 +489,8 @@ fn main() -> anyhow::Result<()> {
             completions::print(shell, &<Cli as clap::CommandFactory>::command())
         }
         Some(Cmd::Upgrade) => upgrade::run(),
-        Some(Cmd::Update) => update::run(),
+        Some(Cmd::Update { fleet: false, .. }) => update::run(),
+        Some(Cmd::Update { fleet: true, from }) => update::fleet::run(from.as_deref()),
         Some(Cmd::Request { cmd }) => requests::run(cmd),
         Some(Cmd::Turn { cmd }) => turn::run(cmd),
         Some(Cmd::Schedule { cmd }) => schedule::run(cmd),

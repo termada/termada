@@ -618,7 +618,7 @@ Target one turn, by its ID or a unique prefix of it.
 - `cwd` (string or null, optional)
 - `env` (object, optional)
 - `focus` (boolean, optional)
-- `label` (string or null, optional)
+- `label` (string or null, optional): A folder that already has a workspace gets a tab there, unless this is another name.
 - `source_workspace_id` (string or null, optional): Workspace whose focused pane supplies the `follow` cwd policy.
 
 ### `workspace.list`

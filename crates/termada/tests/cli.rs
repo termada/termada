@@ -198,7 +198,7 @@ fn pane_move_from_the_cli() {
         made["workspace"].as_str().unwrap(),
         made["pane"].as_str().unwrap(),
     );
-    let other = json(home, &["workspace", "new", "--json"]);
+    let other = json(home, &["workspace", "new", "--label", "other", "--json"]);
     let target = format!("workspace:{}", other["workspace"].as_str().unwrap());
     ok(termada(home, &["pane", "move", pane, "--to", &target]));
     let panes = json(home, &["pane", "list", "--json"]);
@@ -734,7 +734,7 @@ fn search_finds_lines_in_every_pane() {
     let d = Daemon::start();
     let home = d.path();
     let first = json(home, &["workspace", "new", "--json"]);
-    let second = json(home, &["workspace", "new", "--json"]);
+    let second = json(home, &["workspace", "new", "--label", "second", "--json"]);
     let (one, two) = (
         first["pane"].as_str().unwrap().to_owned(),
         second["pane"].as_str().unwrap().to_owned(),

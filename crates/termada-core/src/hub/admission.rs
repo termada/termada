@@ -63,7 +63,7 @@ pub(super) async fn watch_revoke(
 }
 
 /// The answer sent in place of a reply of `len` bytes, too large for one
-/// message; none for a message that answers nothing.
+/// message; none for a message no client waits for.
 pub(super) fn too_large(msg: &ServerMsg, len: usize) -> Option<ServerMsg> {
     let error = CommandError::Invalid {
         reason: format!(
@@ -72,6 +72,12 @@ pub(super) fn too_large(msg: &ServerMsg, len: usize) -> Option<ServerMsg> {
         ),
     };
     match msg {
+        ServerMsg::Snapshot { .. } => Some(ServerMsg::Refused {
+            reason: format!(
+                "projects too large to load ({} MiB); chats are still running",
+                len >> 20
+            ),
+        }),
         ServerMsg::Reply { id, .. } => Some(ServerMsg::Reply {
             id: *id,
             result: Err(error),
