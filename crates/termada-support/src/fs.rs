@@ -217,6 +217,22 @@ pub fn file_id(path: &Path) -> Option<FileId> {
     }
 }
 
+/// Whether `a` and `b` are one folder, however each is spelled: through a
+/// link, or where the folder is mounted twice.
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |path| fs::metadata(path).map(|meta| (meta.dev(), meta.ino()));
+        matches!((id(a), id(b)), (Ok(a), Ok(b)) if a == b)
+    }
+    #[cfg(windows)]
+    matches!((canonical(a), canonical(b)), (Ok(a), Ok(b)) if a == b)
+}
+
 /// The bytes this user can still write on the disk holding `dir`.
 #[cfg(unix)]
 pub fn free_bytes(dir: &Path) -> io::Result<u64> {

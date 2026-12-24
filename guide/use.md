@@ -195,7 +195,9 @@ share, else the highlighted folder. A
 folder that is missing is made first, and one that is already a project
 opens that project. A folder that becomes a project asks its name first;
 Enter on an empty name keeps the folder's (**Name new projects** in
-Settings turns the question off). Paste a git URL instead and Enter clones it into
+Settings turns the question off). Each folder is one project, however its
+path is written: opening it again adds a chat there. To keep two projects
+on one folder, give the second another name. Paste a git URL instead and Enter clones it into
 that machine's projects folder and starts
 the chat in the clone; `→` or Tab on the clone asks for another folder
 to clone into. Git never asks for a password there; a clone that needs

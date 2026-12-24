@@ -9,29 +9,40 @@ use termada_proto::{
     MoveTarget, Pane, PaneId, PaneStatus, ReplyBody, Session, SessionId, SplitDirection, Tab,
     TabId, Workspace, WorkspaceId,
 };
+use termada_support::fs::same_folder;
 
 use super::turns::resume_for;
 use super::{decision, done, invalid, non_empty, optional_label, pane, tab, workspace};
 
-/// A workspace with one tab running `argv` in `cwd`.
+/// A workspace with one tab running `argv` in `cwd`. A folder that already
+/// has a workspace gets the tab there, unless `label` names another one.
 pub(super) fn new_workspace(
+    model: &Model,
     label: Option<&String>,
     cwd: &Path,
     argv: &[String],
     now_ms: i64,
 ) -> Result<Decision, CommandError> {
-    let workspace = WorkspaceId::new();
-    let label = label.cloned().unwrap_or_else(|| label_from_cwd(cwd));
+    let open = model
+        .workspace_order
+        .iter()
+        .filter_map(|id| model.workspaces.get(id))
+        .filter(|ws| label.is_none_or(|label| *label == ws.label))
+        .find(|ws| same_folder(&ws.cwd, cwd));
+    let workspace = open.map_or_else(WorkspaceId::new, |ws| ws.id);
     let new = new_tab(workspace, cwd, argv, now_ms);
     let reply = ReplyBody::Workspace {
         workspace,
         tab: new.tab.id,
         pane: new.pane.id,
     };
+    if open.is_some() {
+        return Ok(decision(reply, new.events()));
+    }
     let created = Event::WorkspaceCreated {
         workspace: Workspace {
             id: workspace,
-            label,
+            label: label.cloned().unwrap_or_else(|| label_from_cwd(cwd)),
             cwd: cwd.to_path_buf(),
             tabs: Vec::new(),
             tokens: Default::default(),

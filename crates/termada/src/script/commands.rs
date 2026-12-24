@@ -11,9 +11,11 @@ pub enum WorkspaceCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Open a workspace running the login shell.
+    /// Open a workspace running the login shell. A folder that already has a
+    /// workspace gets a new tab in it instead.
     New {
-        /// Its name; defaults to the folder's name.
+        /// Its name; defaults to the folder's name. Another name than the
+        /// folder's workspace has opens a second one.
         #[arg(long)]
         label: Option<String>,
         /// Its folder; defaults to the current one, or with `--machine`

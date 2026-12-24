@@ -10,7 +10,7 @@ pub(in crate::domain) fn decide(
 ) -> Result<Decision, CommandError> {
     match command {
         Command::WorkspaceNew { label, cwd, argv } => {
-            new_workspace(label.as_ref(), cwd, argv, now_ms)
+            new_workspace(model, label.as_ref(), cwd, argv, now_ms)
         }
         Command::WorkspaceImport { label, cwd, tabs } => {
             import_workspace(model, label, cwd, tabs, now_ms)
