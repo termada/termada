@@ -66,12 +66,12 @@ fn reply_arrives_after_event_is_durable() {
 fn a_model_too_large_to_send_says_so() {
     let d = Daemon::start();
     let mut c = Client::ready(&d.sock());
-    let pane = open(&mut c, d.path(), common::STAND_IN);
     let said = "a long answer ".repeat(MAX_FRAME / 14 / 4);
-    for _ in 0..5 {
+    for session in ["s1", "s2", "s3", "s4", "s5"] {
+        let pane = open(&mut c, d.path(), common::STAND_IN);
         for payload in [
-            json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "Why does checkout time out?"}),
-            json!({"hook_event_name": "Stop", "session_id": "s1", "last_assistant_message": said}),
+            json!({"hook_event_name": "UserPromptSubmit", "session_id": session, "prompt": "Why does checkout time out?"}),
+            json!({"hook_event_name": "Stop", "session_id": session, "last_assistant_message": said}),
         ] {
             claude_hook(&d, pane, &payload);
         }
