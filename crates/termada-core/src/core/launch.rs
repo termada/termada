@@ -102,10 +102,12 @@ impl Core {
             .and_then(|handle| handle.agent_pid())
             .and_then(termada_agents::environ);
         let model = self.store.model().await.ok();
-        let session = model
-            .as_ref()
-            .filter(|m| !m.panes.get(&pane).is_some_and(Pane::waits_to_resume))
-            .and_then(|m| m.session_in(pane));
+        let session = model.as_ref().and_then(|m| m.session_in(pane));
+        let waits =
+            |m: &Arc<termada_proto::Model>| m.panes.get(&pane).is_some_and(Pane::waits_to_resume);
+        if model.as_ref().is_some_and(waits) {
+            return Ok(crate::restart::agent_env(None, session));
+        }
         crate::restart::start_env(read, session)
     }
 
@@ -118,6 +120,9 @@ impl Core {
             return;
         };
         if model.panes.get(&pane).is_some_and(Pane::waits_to_resume) {
+            if let Some(env) = env {
+                self.runtime.carried.keep(pane, env);
+            }
             self.resume(model, &[pane]);
             return;
         }
