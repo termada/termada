@@ -63,6 +63,10 @@ impl Actor {
         if !self.dirty || self.last_publish.elapsed() < FRAME_INTERVAL {
             return;
         }
+        if self.redraw.is_some_and(|r| Instant::now() < r.ends()) {
+            return;
+        }
+        self.redraw = None;
         // Apps that draw in one synchronized batch are shown when it ends.
         if self
             .term

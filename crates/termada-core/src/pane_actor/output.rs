@@ -106,6 +106,39 @@ impl Actor {
         self.read_buf = buf;
     }
 
+    /// Notes a program that clears what it showed after a resize and draws it
+    /// again. Output at the scrollback limit also drops rows, but never half
+    /// of them at once.
+    fn watch_redraw(&mut self, history_before: usize) {
+        let asked = self
+            .redraw_asked
+            .is_some_and(|at| at.elapsed() < REDRAW_WITHIN);
+        if self.redraw.is_none() && !asked {
+            return;
+        }
+        let now = Instant::now();
+        let blank = screen_text(&self.term, 0).trim().is_empty();
+        let since = match self.redraw {
+            Some(redraw) => redraw.since,
+            None if blank && !self.shows_nothing() => now,
+            None if self.term.scrollback_rows().unwrap_or(0) < history_before / 2 => now,
+            None => return,
+        };
+        self.redraw = Some(Redraw {
+            since,
+            last_output: now,
+            blank,
+        });
+    }
+
+    /// Whether the screen last sent to the windows is empty.
+    fn shows_nothing(&self) -> bool {
+        self.screen
+            .rows
+            .iter()
+            .all(|row| termada_proto::screen_row_text(row).0.trim().is_empty())
+    }
+
     /// Feeds program output to the terminal and collects what it produced.
     pub(super) fn feed(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
@@ -118,7 +151,9 @@ impl Actor {
         }
         let listened = self.listens_for_focus();
         let alt_before = self.in_alt_screen();
+        let history_before = self.term.scrollback_rows().unwrap_or(0);
         self.term.write(bytes);
+        self.watch_redraw(history_before);
         if self.in_alt_screen() != alt_before
             && let Some(want) = self.desired_size()
         {

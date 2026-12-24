@@ -54,6 +54,13 @@ const IMAGE_BYTES: usize = 12 * 1024 * 1024;
 const RESIZE_DEBOUNCE: Duration = Duration::from_millis(150);
 /// Longest an app may hold synchronized output before the screen is shown anyway.
 const SYNC_HOLD_LIMIT: Duration = Duration::from_millis(500);
+/// How long after a resize a program may start drawing itself again. One
+/// whose memory was swapped out takes many seconds.
+const REDRAW_WITHIN: Duration = Duration::from_secs(30);
+/// A redraw is over once the program has printed nothing for this long.
+const REDRAW_QUIET: Duration = Duration::from_millis(50);
+/// Longest a redraw is kept off the screen.
+const REDRAW_HOLD_LIMIT: Duration = Duration::from_secs(2);
 /// Most output read before the screen is published once.
 const READ_BUDGET: usize = 1 << 20;
 /// Most input queued for a program that is not reading it: one largest
@@ -264,6 +271,26 @@ struct Grid {
     resume: Option<resume::Resume>,
 }
 
+/// A program that cleared its screen after a resize and is drawing it again.
+#[derive(Clone, Copy)]
+struct Redraw {
+    since: Instant,
+    last_output: Instant,
+    /// Nothing is drawn yet.
+    blank: bool,
+}
+
+impl Redraw {
+    /// When to show the screen, whatever is on it by then.
+    fn ends(self) -> Instant {
+        let limit = self.since + REDRAW_HOLD_LIMIT;
+        if self.blank {
+            return limit;
+        }
+        limit.min(self.last_output + REDRAW_QUIET)
+    }
+}
+
 struct Actor {
     keeper_pid: u32,
     pane: PaneId,
@@ -300,6 +327,9 @@ struct Actor {
     full: bool,
     last_publish: Instant,
     sync_since: Option<Instant>,
+    /// When the program was last given a size to draw itself at.
+    redraw_asked: Option<Instant>,
+    redraw: Option<Redraw>,
     /// The pane is wider than every window showing it, until one is typed in.
     width_kept: bool,
     nudge_until: Option<Instant>,
@@ -417,6 +447,8 @@ impl Actor {
             full: true,
             last_publish: Instant::now(),
             sync_since: None,
+            redraw_asked: None,
+            redraw: None,
             width_kept: false,
             nudge_until: None,
             exit: None,
@@ -552,7 +584,8 @@ impl Actor {
         let mut due: Option<Instant> = None;
         let mut at = |t: Instant| due = Some(due.map_or(t, |d| d.min(t)));
         if self.dirty {
-            at(self.last_publish + FRAME_INTERVAL);
+            let frame = self.last_publish + FRAME_INTERVAL;
+            at(self.redraw.map_or(frame, |r| frame.max(r.ends())));
         }
         if self.pending_resize.is_some() {
             at(self.last_resize + RESIZE_DEBOUNCE);

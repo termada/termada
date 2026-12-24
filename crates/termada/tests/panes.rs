@@ -548,6 +548,32 @@ fn the_first_key_after_attaching_uses_the_new_windows_size() {
 }
 
 #[test]
+fn a_program_that_clears_and_reprints_after_a_resize_is_shown_once_done() {
+    let d = Daemon::start();
+    let mut c = Client::ready(&d.sock());
+    let program = "seq -f 'line %g' 1 900; \
+        trap 'printf \"\\033[2J\\033[3J\\033[H\"; sleep 0.3; \
+              for n in 0 1 2 3 4 5 6 7 8; do \
+                  seq -f \"line %g\" $((n*100+1)) $((n*100+100)); sleep 0.02; \
+              done; echo done' WINCH; \
+        echo ready; while true; do sleep 0.05; done";
+    let pane = open(&mut c, d.path(), &["bash", "-c", program]);
+    c.attach(pane, SMALL);
+    c.wait_screen(pane, 5 * SECOND, |s| s.has_line("ready"));
+
+    c.send(&ClientMsg::ViewSize { pane, view: BIG });
+    let partial = std::cell::RefCell::new(Vec::new());
+    c.wait_screen(pane, 5 * SECOND, |s| {
+        let done = s.has_line("done");
+        if !done && !s.has_line("ready") {
+            partial.borrow_mut().push(s.lines().join("|"));
+        }
+        done
+    });
+    assert_eq!(partial.take(), Vec::<String>::new());
+}
+
+#[test]
 fn typing_in_a_full_screen_chat_keeps_the_desktop_wide() {
     use std::os::unix::fs::PermissionsExt;
 

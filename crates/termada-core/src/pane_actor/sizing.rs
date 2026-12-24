@@ -49,6 +49,7 @@ impl Actor {
             return;
         }
         let _ = termada_keeper::resize(self.master_fd, self.link.as_ref(), view.cols, view.rows);
+        self.redraw_asked = Some(self.last_resize);
         self.size = view;
         self.full = true;
         self.dirty = true;
@@ -124,7 +125,9 @@ impl Actor {
                 self.size.cols - 1,
                 self.size.rows,
             );
-            self.nudge_until = Some(Instant::now() + REDRAW_NUDGE);
+            let now = Instant::now();
+            self.redraw_asked = Some(now);
+            self.nudge_until = Some(now + REDRAW_NUDGE);
         }
     }
 
