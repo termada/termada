@@ -103,13 +103,11 @@ project's tabs. Windows under 110 columns (`ui.mobile_width_threshold`)
 always show the header, so an agent keeps its full width. Drag
 the sidebar's right edge to widen it, up to half the screen; the window
 keeps that width, and a double-click on the edge goes back to
-`ui.sidebar_width`. The
-bell in the top-right corner, at every width and on a phone, takes the
-colour of the most urgent thing waiting, with a small count beside it,
-and lists them most urgent first: agents waiting on you, failed turns,
-agents to connect, finished turns not yet read, and machines that
-stopped answering; a click opens one.
-`prefix i` opens it and `prefix o` jumps to the next one that needs you. States come from the
+`ui.sidebar_width`. `prefix o` jumps to the next one that needs you. A bell
+appears in the top-right corner, on a phone too, only while something other
+than an agent's turn wants a look: a chat that could lose work, a machine that
+stopped answering, or agents to connect or update. A small count says how many
+are wrong. A click or `prefix i` lists them. States come from the
 agent's own hooks once it is connected, and otherwise from
 detection rules that read the screen, marked `~` as a best guess. A
 working agent with no output and no reports for 10 minutes says

@@ -1,5 +1,5 @@
  ● a…  tab Refactor the session st… │
- ◉ 2 needs you · ● 1 failed …   ⁵  │ × close
+ ◉ 2 needs you · ● 1 failed …       │ × close
  Inbox  Projects
 
    Search agents…                      󰈶   +

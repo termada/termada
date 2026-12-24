@@ -1,4 +1,4 @@
- Inbox  Projects             │  Refactor the session st…    +                                                         ⁵  │  Diff   Files   Processes                                                ×
+ Inbox  Projects             │  Refactor the session st…    +                                                             │  Diff   Files   Processes                                                ×
                              │  claude  Working                     ⤢ ⋯ ×  │  claude  Approval                           │  ⌂ api ▾   Turn 3 ▾  4 files · +5 −2 · 3 min · finished    ▸ Collapse all
    Search agents…     󰈶   + │$ claude                                      │                                              │src/                       │▾ M src/store.rs ──────────────────────── +2 −1
                              │                                              │                                              │  M store.rs          +2 −1│      ⋯ 9 lines · impl Store { ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌

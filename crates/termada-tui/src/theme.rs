@@ -120,7 +120,7 @@ impl Status {
 }
 
 /// How long an agent reads as done after its last turn finished: a day,
-/// seen or not, so the sidebar's Done and the bell's DONE keep it listed.
+/// seen or not, so the sidebar's Done keeps it listed.
 pub const FINISHED_KEPT_MS: i64 = 86_400_000;
 
 /// A session's state: what it waits on when it needs the user, failed,

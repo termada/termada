@@ -1,5 +1,5 @@
  ● api               tab Refactor the session st… │
- ◉ 2 needs you · ● 1 failed · ● 2 done …     ⁵  │ switch
+ ◉ 2 needs you · ● 1 failed · ● 2 done …         │ switch
   Diff   Files   Processes                                ×
   ⌂ api ▾   Uncommitted ▾  4 files · +5 −2  ▸ Collapse all
 ▾ M src/store.rs ──────────────────────────────────── +2 −1

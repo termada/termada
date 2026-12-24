@@ -1,4 +1,4 @@
- Inbox  Projects             │  Refactor the session st…    +                                                                                                                                   •  ⁵
+ Inbox  Projects             │  Refactor the session st…    +                                                                                                                                   •
                              │  claude  Working                                                           ⤢ ⋯ ×  │  claude  Approval      ╭────────────────────────────────────────────────────╮
    Search agents…     󰈶   + │$ claude                                                                            │                         │                                                    │
                              │                                                                                    │                         │  Changes                                 Review ›  │

@@ -247,9 +247,6 @@ pub struct ClientView {
     pub config_source: Option<Source>,
     /// The pane of the latest notice shown, for `OpenNotificationTarget`.
     pub last_notice: Option<PaneId>,
-    /// Failed turns the user has already seen or acknowledged in this window,
-    /// keyed by the session's `last_change_ms` so a later failure re-alerts.
-    pub seen_failed: HashMap<SessionId, i64>,
     /// Each tab's review panel, while it is open; the one shown is the
     /// current tab's.
     pub panels: HashMap<TabId, Panel>,
@@ -456,7 +453,6 @@ impl ClientView {
             shell: "/bin/sh".into(),
             config_source: None,
             last_notice: None,
-            seen_failed: HashMap::new(),
             panels: HashMap::new(),
             facts: HashMap::new(),
             marks: HashMap::new(),
@@ -615,11 +611,6 @@ impl ClientView {
         self.workspace = Some(ws);
         self.active_tab.insert(ws, tab);
         self.set_focus(tab, pane);
-        if let Some(session) = self.model.session_in(pane)
-            && session.activity == termada_proto::AgentState::Failed
-        {
-            self.seen_failed.insert(session.id, session.last_change_ms);
-        }
     }
 
     /// Focuses `pane` in `tab`, remembering the pane it replaces.
