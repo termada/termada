@@ -272,12 +272,12 @@ and `w` shows any other repository the turn changed.
 the worktree on screen, shell edits included, to how they were before the
 turn. The question lists the files and warns when `HEAD` moved or a file
 changed since the agent finished. When another agent worked in the same
-worktree, only the files this agent's edit tools wrote are restored. Files
-git ignores have no saved copy and stay as they are. Other worktrees the
-turn changed are named, and `w` switches to them to restore them too. The
-worktree is saved first, so `U` undoes the restore, and a Claude agent is
-told which files changed with its next prompt. Restoring waits while the
-agent is in a turn.
+worktree, only the files this agent's edit tools wrote are restored, and
+not those the other agent wrote too. Files git ignores have no saved copy
+and stay as they are. Other worktrees the turn changed are named, and `w`
+switches to them to restore them too. The worktree is saved first, so `U`
+undoes the restore, and a Claude agent is told which files changed with its
+next prompt. Restoring waits while the agent is in a turn.
 
 `E` does the same and puts the turn's prompt back in the agent's input,
 unsent, to edit and send. The conversation stays as it was: agents have no
