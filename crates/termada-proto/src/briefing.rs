@@ -512,6 +512,7 @@ mod tests {
                         added: 3,
                         removed: 1,
                     }]),
+                    counts: None,
                 }],
                 authored: Vec::new(),
                 checks: Vec::new(),

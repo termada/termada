@@ -201,6 +201,7 @@ mod tests {
                     added: 2,
                     removed: 1,
                 }]),
+                counts: None,
             }],
             authored: vec![],
             checks: vec![Check {

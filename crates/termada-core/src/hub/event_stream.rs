@@ -7,9 +7,10 @@ pub(super) async fn stream_events(
     store: Store,
     mut live: broadcast::Receiver<EventEnvelope>,
     from_seq: Option<u64>,
+    minor: u16,
     out: mpsc::Sender<ServerMsg>,
 ) {
-    let Some(mut last) = catch_up(&store, from_seq, &out).await else {
+    let Some(mut last) = catch_up(&store, from_seq, minor, &out).await else {
         return;
     };
     loop {
@@ -19,7 +20,7 @@ pub(super) async fn stream_events(
                 .await
                 .then_some(last),
             Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {
-                catch_up(&store, Some(last), &out).await
+                catch_up(&store, Some(last), minor, &out).await
             }
             Err(broadcast::error::RecvError::Closed) => return,
         };
@@ -37,6 +38,7 @@ pub(super) async fn stream_events(
 pub(super) async fn catch_up(
     store: &Store,
     from: Option<u64>,
+    minor: u16,
     out: &mpsc::Sender<ServerMsg>,
 ) -> Option<u64> {
     let (model, head) = match store.model_at().await {
@@ -52,9 +54,18 @@ pub(super) async fn catch_up(
     }
     let snapshot = ServerMsg::Snapshot {
         seq: head,
-        model: Arc::unwrap_or_clone(model),
+        model: model_for(minor, model),
     };
     out.send(snapshot).await.is_ok().then_some(head)
+}
+
+/// The model as a client of protocol `minor` reads it.
+pub(super) fn model_for(minor: u16, model: Arc<termada_proto::Model>) -> termada_proto::Model {
+    let model = Arc::unwrap_or_clone(model);
+    if minor < termada_proto::TURN_FILES_MINOR {
+        return model;
+    }
+    model.without_file_lists()
 }
 
 /// Ends a client's event stream on a store error, telling it why.

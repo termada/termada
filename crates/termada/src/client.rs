@@ -1,6 +1,7 @@
 //! The daemon connection every command-line command uses, and the
 //! helpers they share to print and to find what they name.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::OnceLock;
@@ -180,6 +181,24 @@ impl Client {
                 return Ok(result?);
             }
         }
+    }
+
+    /// Asks every one of `queries` at once and returns the answers in the
+    /// same order, so a far daemon costs one round trip.
+    pub(crate) fn query_all(&mut self, queries: Vec<Query>) -> anyhow::Result<Vec<QueryReply>> {
+        let mut ids = Vec::with_capacity(queries.len());
+        for query in queries {
+            let id = CommandId::new();
+            self.conn.send(&ClientMsg::Query { id, query })?;
+            ids.push(id);
+        }
+        let mut answers = HashMap::with_capacity(ids.len());
+        while answers.len() < ids.len() {
+            if let ServerMsg::QueryResult { id, result } = self.next()? {
+                answers.insert(id, result?);
+            }
+        }
+        Ok(ids.iter().filter_map(|id| answers.remove(id)).collect())
     }
 
     /// Asks the attached terminal client to show something, or to detach.

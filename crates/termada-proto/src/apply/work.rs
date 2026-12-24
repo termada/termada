@@ -111,6 +111,7 @@ impl Model {
                                 start: None,
                                 end: None,
                                 files: None,
+                                counts: None,
                             });
                             let last = t.places.len() - 1;
                             &mut t.places[last]
@@ -131,6 +132,7 @@ impl Model {
                     };
                     if let Some(place) = place {
                         place.files = Some(files.clone());
+                        place.counts = None;
                     }
                 }
             }

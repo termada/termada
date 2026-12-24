@@ -331,6 +331,7 @@ mod tests {
                     start: None,
                     end: None,
                     files: None,
+                    counts: None,
                 }],
                 authored: Vec::new(),
                 checks: Vec::new(),

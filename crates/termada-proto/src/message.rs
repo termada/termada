@@ -24,7 +24,7 @@ use crate::search::TextMatch;
 /// Protocol major version. A different major is refused.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// Protocol minor version. Adding a field or message raises it.
-pub const PROTOCOL_MINOR: u16 = 39;
+pub const PROTOCOL_MINOR: u16 = 40;
 
 /// What kind of program is connecting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,8 +165,12 @@ impl Hello {
 /// A read that changes nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Query {
-    /// The current model.
+    /// The current model. A client of [`TURN_FILES_MINOR`] or later gets
+    /// each turn's changed files as counts.
     Model,
+    /// One turn with the files it changed. Daemons from
+    /// [`TURN_FILES_MINOR`] take it.
+    Turn(TurnId),
     /// What the window that reported last shows. Answered by
     /// `QueryReply::Shown`.
     Shown,
@@ -336,6 +340,8 @@ pub struct ChatMessage {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueryReply {
+    /// See [`Query::Turn`].
+    Turn(Box<crate::Turn>),
     /// The model as of `seq`.
     Model {
         /// Last event applied.
@@ -593,6 +599,10 @@ pub const PR_PREVIEW_MINOR: u16 = 38;
 /// The first protocol minor whose daemon takes `MessageMode` steering on
 /// `Command::MessageSend` and `Command::MessagesAck`.
 pub const STEER_MINOR: u16 = 39;
+
+/// The first protocol minor whose clients read a turn's changed files as
+/// counts, and whose daemons answer [`Query::Turn`].
+pub const TURN_FILES_MINOR: u16 = 40;
 
 /// From a client to the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
