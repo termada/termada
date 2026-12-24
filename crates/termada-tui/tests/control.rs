@@ -168,7 +168,7 @@ fn a_renamed_worktree_shows_its_new_name_on_its_chats() {
             behind: 0,
             ahead: 0,
             remote: None,
-            main: Some("/home/me/shop".into()),
+            main: Some("/srv/shop".into()),
             linked: true,
         }),
     });
