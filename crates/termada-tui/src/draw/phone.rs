@@ -11,6 +11,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Clear, Widget};
+use termada_config::StatusIndicators;
 use termada_proto::WorkspaceId;
 use unicode_width::UnicodeWidthStr;
 
@@ -210,9 +211,12 @@ pub fn header(buf: &mut Buffer, area: Rect, view: &ClientView) {
         }
     }
     if area.height > 1 {
-        // The bell sits left of the button on this line.
+        // The chat's card button and the bell sit left of `switch` on this line.
+        let end = super::card::button_in_header(view, area)
+            .or_else(|| super::bell::button_in_header(view, area))
+            .map_or(status.right(), |button| button.x);
         let line = Rect {
-            width: status.width.saturating_sub(super::bell::WIDTH),
+            width: end.saturating_sub(area.x),
             ..row(1, status)
         };
         summary(buf, line, view);
@@ -257,13 +261,14 @@ pub fn header(buf: &mut Buffer, area: Rect, view: &ClientView) {
     );
 }
 
-fn indicators(view: &ClientView) -> termada_config::StatusIndicators {
+fn indicators(view: &ClientView) -> StatusIndicators {
     view.config.config.ui.status_indicators
 }
 
 /// The agent summary: `no agents`, `all idle`, or the counts of
 /// agents that need you, failed, finished, and work, the first in its
-/// state's colour.
+/// state's colour. Without room for every label, the last ones
+/// are a symbol and a number.
 fn summary(buf: &mut Buffer, line: Rect, view: &ClientView) {
     let p = view.palette;
     let panel = Style::new().bg(p.panel_bg);
@@ -296,38 +301,61 @@ fn summary(buf: &mut Buffer, line: Rect, view: &ClientView) {
         put(buf, line, 0, " all idle", panel.fg(p.overlay1));
         return;
     }
-    let dots = indicators(view) == termada_config::StatusIndicators::Dots;
+    let dots = indicators(view) == StatusIndicators::Dots;
+    let texts = |labels: usize| -> Vec<(Status, String)> {
+        counts
+            .into_iter()
+            .filter(|(_, _, n)| *n > 0)
+            .enumerate()
+            .map(|(i, (status, label, n))| {
+                let text = match (dots, status) {
+                    _ if i >= labels => {
+                        let symbol = status_icon(status, StatusIndicators::Symbols);
+                        format!("{symbol} {n}")
+                    }
+                    (true, Status::NeedsYou) => format!("◉ {n} {label}"),
+                    (true, Status::Working) => format!("{n} {label}"),
+                    (true, _) => format!("● {n} {label}"),
+                    (false, _) => {
+                        format!("{} {n} {label}", status_icon(status, indicators(view)))
+                    }
+                };
+                (status, text)
+            })
+            .collect()
+    };
+    let sep = " · ";
+    let room = line.width.saturating_sub(1);
+    let fits = |texts: &[(Status, String)]| {
+        let gaps = sep.width() * texts.len().saturating_sub(1);
+        layout::cells(gaps + texts.iter().map(|(_, t)| t.width()).sum::<usize>()) <= room
+    };
+    let texts = (1..=counts.len())
+        .rev()
+        .map(texts)
+        .find(|t| fits(t))
+        .unwrap_or_else(|| texts(1));
+    // Room for the mark that says some are left out.
+    let more = " …";
+    let end = if fits(&texts) {
+        line.width
+    } else {
+        line.width.saturating_sub(layout::cols(more))
+    };
     let mut col = 1;
-    let mut shown = 0;
-    for (status, label, n) in counts {
-        if n == 0 {
-            continue;
-        }
-        let symbol = match (dots, status) {
-            (true, Status::NeedsYou) => Some("◉"),
-            (true, Status::Working) => None,
-            (true, _) => Some("●"),
-            (false, _) => Some(status_icon(status, indicators(view))),
-        };
-        let text = symbol.map_or_else(
-            || format!("{n} {label}"),
-            |symbol| format!("{symbol} {n} {label}"),
-        );
-        let sep = if shown == 0 { "" } else { " · " };
-        if line.width.saturating_sub(col) < layout::cells(sep.width() + text.width()) {
-            if line.width.saturating_sub(col) >= 2 {
-                put(buf, line, col, " …", panel.fg(p.overlay0));
-            }
+    for (i, (status, text)) in texts.iter().enumerate() {
+        let sep = if i == 0 { "" } else { sep };
+        if end.saturating_sub(col) < layout::cells(sep.width() + text.width()) {
+            put(buf, line, col, more, panel.fg(p.overlay0));
             break;
         }
         col = put(buf, line, col, sep, panel.fg(p.overlay0));
-        let style = if shown == 0 {
-            panel.fg(p.status(status)).add_modifier(Modifier::BOLD)
+        let style = if i == 0 {
+            panel.fg(p.status(*status)).add_modifier(Modifier::BOLD)
         } else {
             panel.fg(p.overlay1)
         };
-        col = put(buf, line, col, &text, style);
-        shown += 1;
+        col = put(buf, line, col, text, style);
     }
 }
 
