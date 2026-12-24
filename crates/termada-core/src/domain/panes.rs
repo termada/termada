@@ -88,10 +88,14 @@ pub fn close_exited_temporary(model: &Model, events: Vec<Event>, now_ms: i64) ->
     out
 }
 
-/// Accepts a restart of a running pane whose agent is not busy; the core
-/// ends the program and starts it again.
+/// Accepts a restart of a running pane whose agent is not busy, and of one
+/// waiting to resume; the core ends the program, if any, and starts it
+/// again.
 pub(super) fn pane_restart(model: &Model, target: PaneId) -> Result<Decision, CommandError> {
     let p = pane(model, target)?;
+    if p.waits_to_resume() {
+        return Ok(done(Vec::new()));
+    }
     if !matches!(p.status, PaneStatus::Running { .. }) {
         return Err(invalid("this pane is not running"));
     }
@@ -244,10 +248,11 @@ pub fn open_shell(model: &Model, pane: PaneId, why: ShellWhy, now_ms: i64) -> Ve
         ShellWhy::Quit => !p.argv.is_empty() && !p.status.ended_unexpectedly(),
         ShellWhy::Enter => true,
     };
-    if !wanted || p.temporary || !matches!(p.status, PaneStatus::Exited { .. }) {
+    let ended = matches!(p.status, PaneStatus::Exited { .. }) && !p.waits_to_resume();
+    if !wanted || p.temporary || !ended {
         return Vec::new();
     }
-    let ended = model
+    let forgets = model
         .sessions
         .get(&p.session)
         .filter(|s| s.agent.is_some())
@@ -256,7 +261,7 @@ pub fn open_shell(model: &Model, pane: PaneId, why: ShellWhy, now_ms: i64) -> Ve
             agent: None,
             at_ms: now_ms,
         });
-    ended
+    forgets
         .into_iter()
         .chain([Event::PaneRestarted {
             pane,

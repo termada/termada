@@ -152,8 +152,11 @@ A pane made while no window shows it, as by a script, starts at
 `[server]` `headless_cols` by `headless_rows` (80 by 24 by default) and
 takes a window's size once one shows it. After the machine restarts,
 agents resume their conversations one at a time,
-`[session]` `startup_per_agent_delay_ms` apart (3000 by default);
-`resume_agents_on_restore = false` gives their panes a shell instead.
+`[session]` `startup_per_agent_delay_ms` apart (3000 by default).
+With `resume_agents_on_restore = "on_demand"` they wait instead: press
+Enter in a pane, or run `termada pane restart <pane>`, to resume its agent.
+`"shell"` gives their panes a shell. `true` and `false` still work, for
+`"auto"` (the default) and `"shell"`.
 `resume_programs_on_restore = false` stops programs from resuming
 themselves ([Programs that say how they resume](agents.md#programs-that-say-how-they-resume)).
 

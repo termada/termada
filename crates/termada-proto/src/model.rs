@@ -385,12 +385,27 @@ pub enum PaneStatus {
 
 impl PaneStatus {
     /// The program ended with a failing code, lost its terminal, or never
-    /// started.
+    /// started. One waiting to resume did not end on its own.
     pub fn ended_unexpectedly(&self) -> bool {
         matches!(
             self,
             Self::Exited { code, reason }
-                if *code != Some(0) || *reason != ExitReason::ProcessEnded
+                if *reason != ExitReason::WaitingToResume
+                    && (*code != Some(0) || *reason != ExitReason::ProcessEnded)
+        )
+    }
+}
+
+impl Pane {
+    /// Its agent or program is to start again (see
+    /// [`ExitReason::WaitingToResume`]).
+    pub fn waits_to_resume(&self) -> bool {
+        matches!(
+            self.status,
+            PaneStatus::Exited {
+                reason: ExitReason::WaitingToResume,
+                ..
+            }
         )
     }
 }
@@ -405,7 +420,9 @@ pub enum ExitReason {
     /// The keeper could not start the program.
     SpawnFailed,
     /// The machine restarted and the pane waits its turn to resume its
-    /// agent; a daemon that starts while it waits resumes it.
+    /// agent, or, with `[session] resume_agents_on_restore = "on_demand"`,
+    /// until the user starts it. Without that setting, a daemon that starts
+    /// while it waits resumes it.
     WaitingToResume,
 }
 

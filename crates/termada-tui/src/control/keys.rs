@@ -62,7 +62,16 @@ pub fn key(view: &mut ClientView, area: Rect, key: KeyInput) -> Vec<Effect> {
         }
         KeyOutcome::Forward(key) => {
             view.held_selection = None;
-            vec![Effect::Forward(InputEvent::Key(key))]
+            let waiting = view
+                .focused()
+                .and_then(|p| view.model.panes.get(&p))
+                .filter(|p| p.waits_to_resume());
+            match waiting {
+                Some(p) if key.code == KeyCode::Enter => {
+                    command(Command::PaneRestart { pane: p.id }, After::Nothing)
+                }
+                _ => vec![Effect::Forward(InputEvent::Key(key))],
+            }
         }
         KeyOutcome::Pending | KeyOutcome::Swallow => Vec::new(),
     }

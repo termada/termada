@@ -13,6 +13,13 @@ pub enum Fact {
         by: CommandId,
         events: Vec<Event>,
     },
+    /// Starts a pane that waits to resume, unless it was closed or started
+    /// meanwhile.
+    Resume {
+        pane: PaneId,
+        /// The pane's [`Event::PaneRestarted`].
+        event: Box<Event>,
+    },
     /// What detection saw; the core turns it into events against the model.
     Observed(Observation),
     /// The background shells the agent's footer counts changed.
