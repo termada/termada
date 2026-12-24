@@ -63,36 +63,6 @@ fn reply_arrives_after_event_is_durable() {
 }
 
 #[test]
-fn a_model_too_large_to_send_says_so() {
-    let d = Daemon::start();
-    let mut c = Client::ready(&d.sock());
-    let said = "a long answer ".repeat(MAX_FRAME / 14 / 4);
-    for session in ["s1", "s2", "s3", "s4", "s5"] {
-        let pane = open(&mut c, d.path(), common::STAND_IN);
-        for payload in [
-            json!({"hook_event_name": "UserPromptSubmit", "session_id": session, "prompt": "Why does checkout time out?"}),
-            json!({"hook_event_name": "Stop", "session_id": session, "last_assistant_message": said}),
-        ] {
-            claude_hook(&d, pane, &payload);
-        }
-    }
-    let mut late = Client::ready(&d.sock());
-    late.send(&ClientMsg::Subscribe { from_seq: None });
-    match late.recv() {
-        ServerMsg::Refused { reason } => {
-            assert!(reason.contains("chats are still running"), "{reason}");
-        }
-        other => panic!("a reason expected, got {other:?}"),
-    }
-    let doctor = termada(d.path(), &["doctor", "--json"]);
-    let report: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
-    assert_eq!(report["daemon"]["running"], true);
-    let problem = report["daemon"]["problem"].as_str().unwrap();
-    assert!(problem.contains("more than one message"), "{problem}");
-    assert!(!doctor.status.success());
-}
-
-#[test]
 fn resubscribe_from_seq_has_no_gap() {
     let d = Daemon::start();
     let mut b = Client::ready(&d.sock());
@@ -268,4 +238,34 @@ fn script_prompt_round_trips_through_attached_window() {
         } => {}
         other => panic!("expected confirmed prompt answer, got {other:?}"),
     }
+}
+
+#[test]
+fn a_model_too_large_to_send_says_so() {
+    let d = Daemon::start();
+    let mut c = Client::ready(&d.sock());
+    let said = "a long answer ".repeat(MAX_FRAME / 14 / 4);
+    for session in ["s1", "s2", "s3", "s4", "s5"] {
+        let pane = open(&mut c, d.path(), common::STAND_IN);
+        for payload in [
+            json!({"hook_event_name": "UserPromptSubmit", "session_id": session, "prompt": "Why does checkout time out?"}),
+            json!({"hook_event_name": "Stop", "session_id": session, "last_assistant_message": said}),
+        ] {
+            claude_hook(&d, pane, &payload);
+        }
+    }
+    let mut late = Client::ready(&d.sock());
+    late.send(&ClientMsg::Subscribe { from_seq: None });
+    match late.recv() {
+        ServerMsg::Refused { reason } => {
+            assert!(reason.contains("chats are still running"), "{reason}");
+        }
+        other => panic!("a reason expected, got {other:?}"),
+    }
+    let doctor = termada(d.path(), &["doctor", "--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    assert_eq!(report["daemon"]["running"], true);
+    let problem = report["daemon"]["problem"].as_str().unwrap();
+    assert!(problem.contains("more than one message"), "{problem}");
+    assert!(!doctor.status.success());
 }
