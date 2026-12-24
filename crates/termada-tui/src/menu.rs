@@ -494,6 +494,9 @@ fn pane_items(view: &ClientView, pane: PaneId) -> Vec<MenuItem> {
             ]),
         )
     });
+    let hand_off = session
+        .filter(|s| crate::new_chat::can_hand_off(view, s))
+        .map(|_| leaf(view, "Hand off to…", Action::HandOff));
     // The last turn's files back as they were, or again as it left them.
     let undo = session
         .and_then(|s| view.model.turns_of(s.id).first().copied())
@@ -575,6 +578,7 @@ fn pane_items(view: &ClientView, pane: PaneId) -> Vec<MenuItem> {
             .is_some()
             .then(|| leaf(view, "Detach from lead", Action::DetachWorker)),
         undo,
+        hand_off,
         agent,
         terminal,
         plugins,

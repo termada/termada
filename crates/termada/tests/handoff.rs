@@ -11,6 +11,17 @@ use std::time::{Duration, Instant};
 
 use common::{Daemon, open};
 use serde_json::{Value, json};
+use termada_proto::{ClientMsg, CommandId, Job, JobDone, PaneId, ServerMsg};
+
+/// How the agent that takes over starts: it waits for a prompt, then works.
+const TAKER: &str = r#"--agent-session-id destination
+printf '\033[?2004h'
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> prompt
+    case "$line" in *'[201~'*) break;; esac
+done
+mv prompt received
+"$TERMADA_BIN_PATH" pane report-agent --agent codex --state working --source test"#;
 
 /// The stand-in runs each request in its own pane, including after a new
 /// MCP connection. Only the receiving pane waits for an actual prompt.
@@ -102,18 +113,7 @@ fn the_new_agent_reads_the_whole_chat_and_takes_it_over() {
         "claude",
         r#"--agent-session-id source --agent-session-path "$HOME/projects/example/source.jsonl""#,
     );
-    install(
-        home,
-        "codex",
-        r#"--agent-session-id destination
-printf '\033[?2004h'
-while IFS= read -r line; do
-    printf '%s\n' "$line" >> prompt
-    case "$line" in *'[201~'*) break;; esac
-done
-mv prompt received
-"$TERMADA_BIN_PATH" pane report-agent --agent codex --state working --source test"#,
-    );
+    install(home, "codex", TAKER);
     let mut c = common::Client::ready(&d.sock());
     let source = open(&mut c, home, &[tools.join("claude").to_str().unwrap()]);
     c.wait_model(Duration::from_secs(5), |m| {
@@ -169,4 +169,58 @@ mv prompt received
     assert!(!m.session_in(dest).unwrap().settled);
     assert_eq!(m.panes[&dest].label.as_deref(), Some("login page"));
     assert_eq!(m.panes[&source].label, None);
+}
+
+/// Asks for the handoff as the chat's menu does.
+fn hand_off(c: &mut common::Client, pane: PaneId) -> Result<JobDone, String> {
+    let (id, agent) = (CommandId::new(), "codex".to_owned());
+    let job = Job::Handoff { pane, agent };
+    c.send(&ClientMsg::Run { id, job });
+    loop {
+        match c.recv() {
+            ServerMsg::Ran { id: ran, result } if ran == id => return result,
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn the_menu_hands_off_a_chat_whose_agent_stopped_at_a_limit() {
+    let d = Daemon::start();
+    let home = d.path();
+    let tools = put_tools_on_path(home);
+    let said = json!({"type": "assistant", "message": {"content": "The plan is ready."}});
+    fs::write(home.join("limited.jsonl"), format!("{said}\n")).unwrap();
+    install(
+        home,
+        "claude",
+        r#"--agent-session-id limited --agent-session-path "$HOME/limited.jsonl""#,
+    );
+    install(home, "codex", TAKER);
+    let mut c = common::Client::ready(&d.sock());
+    let source = open(&mut c, home, &[tools.join("claude").to_str().unwrap()]);
+    c.wait_model(Duration::from_secs(5), |m| {
+        m.session_in(source)
+            .is_some_and(|s| s.agent_session_id.is_some())
+    });
+    let event = |name: &str| {
+        let event = json!({"hook_event_name": name, "session_id": "limited",
+            "prompt": "Ship it.", "error": "rate_limit"});
+        common::claude_hook(&d, source, &event);
+    };
+
+    event("UserPromptSubmit");
+    let refused = hand_off(&mut c, source).unwrap_err();
+    assert!(refused.contains("still working"), "{refused}");
+    assert_eq!(c.snapshot().1.panes.len(), 1);
+
+    event("StopFailure");
+    let done = hand_off(&mut c, source);
+    let Ok(JobDone::Handed(taker)) = done else {
+        panic!("{done:?}");
+    };
+    let m = c.snapshot().1;
+    assert_eq!(m.workspace_of(taker), m.workspace_of(source));
+    let page = call(home, "codex", "read_handoff", json!({}), false);
+    assert!(page.contains("The plan is ready."), "{page}");
 }

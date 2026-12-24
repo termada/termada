@@ -775,8 +775,13 @@ pub fn run(cmd: AgentCmd) -> anyhow::Result<()> {
         }
         AgentCmd::Handoff(_) | AgentCmd::ReadHandoff(_) | AgentCmd::AcceptHandoff => {
             use crate::mcp::handoff;
-            let pane =
-                own_pane(&paths).ok_or_else(|| anyhow!("run this in the agent's own pane"))?;
+            let asked = match &cmd {
+                AgentCmd::Handoff(asked) => asked.pane,
+                _ => None,
+            };
+            let pane = asked
+                .or_else(|| own_pane(&paths))
+                .ok_or_else(|| anyhow!("run this in the agent's own pane"))?;
             println!(
                 "{}",
                 match cmd {

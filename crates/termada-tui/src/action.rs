@@ -356,6 +356,8 @@ pub enum Action {
     ForkSession,
     /// Start the focused session's agent fresh in a new tab, same folder.
     StartFresh,
+    /// Pick the agent that takes the focused chat over, in its own tab.
+    HandOff,
     /// Delete an archived session's record, after asking; its bundle files
     /// stay.
     DeleteArchived(SessionId),
@@ -424,6 +426,7 @@ impl Action {
             Self::UndoTurn,
             Self::ForkSession,
             Self::StartFresh,
+            Self::HandOff,
             Self::AddProject,
             Self::CloneProject,
             Self::AddMachine,
@@ -521,6 +524,7 @@ impl Action {
             Self::UndoTurn => "Undo the chat's last turn".into(),
             Self::ForkSession => "Fork session".into(),
             Self::StartFresh => "Start fresh like this".into(),
+            Self::HandOff => "Hand this chat to another agent".into(),
             Self::CommandPalette => "Command palette".into(),
             Self::GlobalMenu => "Menu".into(),
             Self::RunCommand(n) => format!("Custom command {}", n + 1),

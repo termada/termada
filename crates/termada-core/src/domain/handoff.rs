@@ -94,10 +94,7 @@ pub(super) fn accept(
             "the original chat went on since; ask the user to hand it off again",
         ));
     }
-    let at_rest = matches!(source.activity, AgentState::Idle | AgentState::Failed)
-        && source.pending.is_none()
-        && !source.awaits_background();
-    if !at_rest {
+    if !model.at_rest(source) {
         return Err(invalid(
             "the original agent is still finishing its turn; try again shortly",
         ));

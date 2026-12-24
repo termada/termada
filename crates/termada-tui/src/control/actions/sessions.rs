@@ -14,6 +14,7 @@ pub(in crate::control) fn run(view: &mut ClientView, area: Rect, action: Action)
             view.tell("Starting triage beside it…".to_owned());
             return vec![Effect::Triage(pane)];
         }
+        Action::HandOff => return new_chat::open_hand_off(view),
         Action::Forget => {
             let mut effects = undo::flush(view);
             effects.push(Effect::Forget);

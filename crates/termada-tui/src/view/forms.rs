@@ -36,6 +36,9 @@ pub struct NewChat {
     pub run_on: RunOn,
     /// The agent picker, while its page shows.
     pub picker: Picker,
+    /// The chat the picked agent takes over, by its pane, when it opened to
+    /// hand one off: Esc on the agent page closes it.
+    pub hand_off: Option<PaneId>,
 }
 
 impl NewChat {
@@ -54,6 +57,7 @@ impl NewChat {
             problem: None,
             run_on: RunOn::default(),
             picker: Picker::default(),
+            hand_off: None,
         }
     }
 }

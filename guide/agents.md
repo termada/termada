@@ -495,7 +495,12 @@ at once, word for word.
 
 ### Handing a chat to another agent
 
-Tell your agent which one should take over and what comes next, such as
+Right-click a chat, pick **Hand off to…**, then the agent. It works once the
+chat's agent is idle, and also when that agent stopped at a usage limit. The
+new agent carries on with what you last asked for. While it reads, the sidebar
+shows one row for the chat, marked "Taking over".
+
+Or tell your agent which one should take over and what comes next, such as
 "hand this to Codex to finish the review". It calls `handoff_session` with a
 short brief and ends its turn. The other agent opens in a tab of its own, in
 the same folder with the same uncommitted files, reads the whole chat with
@@ -518,8 +523,8 @@ Any agent Termada can start can take over. Claude Code, Codex, OMP, Pi, Droid,
 Qwen Code, OpenCode 2, Kilo, Hermes, Antigravity, Copilot, Qoder and Mastra
 Code can hand a chat off; Termada cannot read the others' whole conversations.
 
-An agent without the tools runs `termada agent handoff <agent> --brief <text>`,
-and the new one `termada agent read-handoff`, again with `--cursor <next>` for
+An agent without the tools runs `termada agent handoff <agent> --brief <text>`
+(`--pane <pane>` hands off another idle chat), and the new one `termada agent read-handoff`, again with `--cursor <next>` for
 each page, then `termada agent accept-handoff`.
 
 ### Leads and workers

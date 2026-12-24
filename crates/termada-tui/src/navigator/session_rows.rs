@@ -21,7 +21,13 @@ pub(super) fn session_row(
         pane,
         status,
         aged: wakes.is_none(),
-        word: wakes.unwrap_or_else(|| state_word(session, status)),
+        word: wakes.unwrap_or_else(|| {
+            if status == Status::Working && taking_over(view, session).is_some() {
+                "Taking over".into()
+            } else {
+                state_word(session, status)
+            }
+        }),
         title,
         at_ms: changed_at(session),
         unread: matches!(
@@ -120,7 +126,8 @@ pub fn clock(ms: i64, zone: &TimeZone) -> Option<String> {
 
 /// A session's title: its pane's name, the agent's task title, its first
 /// prompt, the program's window title, the agent, then the folder. A shell, listed
-/// for the screen it opens, takes that screen's name first.
+/// for the screen it opens, takes that screen's name first, and an agent
+/// taking over a chat, that chat's title.
 pub fn title(view: &ClientView, pane: PaneId, session: &Session) -> String {
     let tab_name = view
         .model
@@ -131,7 +138,11 @@ pub fn title(view: &ClientView, pane: PaneId, session: &Session) -> String {
     if let Some(name) = tab_name {
         return name;
     }
-    let screen = view.screens.get(&pane).and_then(|s| s.title.as_deref());
+    let session = taking_over(view, session).unwrap_or(session);
+    let screen = view
+        .screens
+        .get(&session.pane)
+        .and_then(|s| s.title.as_deref());
     view.model.row_title(session, screen)
 }
 

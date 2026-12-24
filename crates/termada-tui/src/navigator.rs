@@ -392,12 +392,30 @@ pub fn spaces(view: &ClientView, now_ms: i64) -> Vec<NavRow> {
         .collect()
 }
 
+/// The agent reading `source`'s chat to take it over, until it has or stops.
+fn taker<'a>(view: &'a ClientView, source: &Session) -> Option<&'a Session> {
+    let offer = view.model.handoff_from(source)?;
+    let taker = view.model.sessions.get(&offer.to)?;
+    (offer.result.is_none() && !view.model.at_rest(taker)).then_some(taker)
+}
+
+/// The chat `session`'s agent is reading to take over.
+fn taking_over<'a>(view: &'a ClientView, session: &Session) -> Option<&'a Session> {
+    let offer = view.model.handoff_to(session)?;
+    let source = view.model.sessions.get(&offer.from.as_ref()?.session)?;
+    (taker(view, source)?.id == session.id).then_some(source)
+}
+
 /// True when the list shows `pane`: it runs an agent, or, while the tab
 /// line is hidden, it is the first pane of a screen with no agent, which
 /// would have no other way to be opened.
+/// A chat another agent is reading to take over shows as that agent's row,
+/// unless you are looking at it or it needs you.
 fn listed(view: &ClientView, pane: PaneId, session: &Session) -> bool {
     if session.agent.is_some() {
-        return true;
+        return taker(view, session).is_none()
+            || view.focused() == Some(pane)
+            || session_status(session, view.now_ms).needs_you();
     }
     !view.tab_bar
         && view

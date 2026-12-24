@@ -295,6 +295,7 @@ pub fn dispatch(view: &mut ClientView, area: Rect, action: Action) -> Vec<Effect
         | Action::UndoTurn
         | Action::ForkSession
         | Action::StartFresh
+        | Action::HandOff
         | Action::Bell
         | Action::ChatCard
         | Action::OpenNotificationTarget
