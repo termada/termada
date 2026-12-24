@@ -179,6 +179,49 @@ fn checkpoints_over_the_size_cap_are_pruned_oldest_first() {
 }
 
 #[test]
+fn restore_leaves_a_file_both_sessions_wrote_alone() {
+    let mut a = Agent::start("");
+    let other = common::open(&mut a.c, &a.repo, common::STAND_IN);
+    let edit = |file: &str| json!({"tool_name":"Edit","tool_input":{"file_path":file}});
+    let hook = |event: &str, mut body: serde_json::Value| {
+        body["cwd"] = json!(a.repo);
+        body["session_id"] = json!("other");
+        body["hook_event_name"] = json!(event);
+        common::claude_hook(&a.d, other, &body);
+    };
+    a.hook("UserPromptSubmit", json!({"prompt":"write"}));
+    hook("UserPromptSubmit", json!({"prompt":"write"}));
+    std::fs::write(a.repo.join("own.txt"), "first").unwrap();
+    a.hook("PostToolUse", edit("own.txt"));
+    std::fs::write(a.repo.join("a.txt"), "first").unwrap();
+    a.hook("PostToolUse", edit("a.txt"));
+    std::fs::write(a.repo.join("a.txt"), "second").unwrap();
+    hook("PostToolUse", edit("a.txt"));
+    hook("Stop", json!({}));
+    a.hook("Stop", json!({}));
+    let model = a.c.wait_model(Duration::from_secs(5), |m| {
+        m.turns.len() == 2 && m.turns.values().all(|t| t.changed().is_some())
+    });
+
+    let turn = model
+        .turns
+        .values()
+        .find(|t| t.session == a.session)
+        .unwrap()
+        .id;
+    let restore = plan(&mut a, turn);
+    assert_eq!(restore.files, paths(&["own.txt"]));
+    assert_eq!(restore.shared, paths(&["a.txt"]));
+    let forced = a.c.command(Command::TurnRestore {
+        turn,
+        files: paths(&["a.txt"]),
+        place: None,
+    });
+    assert!(forced.is_err(), "{forced:?}");
+    assert_eq!(a.read("a.txt").as_deref(), Some("second"));
+}
+
+#[test]
 fn a_shell_edit_in_a_linked_worktree_restores_the_preexisting_changes() {
     let mut a = Agent::start("");
     let parent = tempfile::tempdir().unwrap();
