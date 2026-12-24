@@ -496,7 +496,7 @@ fn wrap_cell<'a>(cell: &[Glyph<'a>], col_w: u16) -> Vec<Vec<Glyph<'a>>> {
     }
     let mut rows = Vec::new();
     let mut cursor = None;
-    wrap_line(cell, None, col_w.max(1), None, &mut rows, &mut cursor);
+    wrap_line(cell, None, col_w.max(1), 0, None, &mut rows, &mut cursor);
     rows
 }
 
@@ -535,7 +535,7 @@ fn render_cards<'a>(table: &ParsedTable<'a>, width: u16, out: &mut Vec<Vec<Glyph
             }
             combined.extend_from_slice(cell);
             let mut cursor = None;
-            wrap_line(&combined, None, width, None, out, &mut cursor);
+            wrap_line(&combined, None, width, 0, None, out, &mut cursor);
         }
     }
     push_rule(out);

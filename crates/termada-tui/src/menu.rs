@@ -2,9 +2,9 @@
 //! item or a drop does exactly what its key does. Pure.
 
 use termada_proto::attention::{Attention, rank};
-use termada_proto::{Direction, MoveTarget, PaneId, SessionId, TabId, WorkspaceId};
+use termada_proto::{Direction, MoveTarget, PaneId, Session, SessionId, TabId, WorkspaceId};
 
-use crate::action::{Action, Snooze};
+use crate::action::{Action, GroupAction, Snooze};
 use crate::navigator::Section;
 use crate::view::ClientView;
 
@@ -19,6 +19,8 @@ pub enum MenuTarget {
     Pane(PaneId),
     /// An archived session's row.
     Archived(SessionId),
+    /// A group's heading in the inbox.
+    Group(termada_proto::GroupId),
     /// Actions that need no pane: the sidebar's ⋯, or the palette.
     Global,
     /// A machine's heading, by its place in the window's machines.
@@ -192,7 +194,6 @@ pub fn items(view: &ClientView, target: MenuTarget) -> Vec<MenuItem> {
             // A machine the window has not reached shows no projects yet:
             // its menu still offers to try it now.
             let ws = crate::navigator::machine_workspace(view, &machine.name);
-            let folded = crate::navigator::machine_folded(view, &machine.name);
             let trying = machine.state.retryable();
             tidy([
                 trying.then(|| leaf(view, "Try now", Action::TryMachine(index))),
@@ -201,16 +202,9 @@ pub fn items(view: &ClientView, target: MenuTarget) -> Vec<MenuItem> {
                 ws.map(|_| leaf(view, "Clone repository…", Action::CloneProject)),
                 view.can_add_machines
                     .then(|| leaf(view, "Add machine…", Action::AddMachine)),
-                Some(SEPARATOR),
-                ws.map(|ws| {
-                    leaf(
-                        view,
-                        if folded { "Expand" } else { "Collapse" },
-                        Action::FoldMachine(ws),
-                    )
-                }),
             ])
         }
+        MenuTarget::Group(id) => group_items(view, id),
         MenuTarget::Workspace(ws) => {
             // From the daemon the workspace is on, as its folder may not be
             // on this machine.
@@ -362,19 +356,15 @@ fn filter_items(view: &ClientView) -> Vec<MenuItem> {
         "All projects".into(),
         Narrow::Project(None),
     ))
-    .chain(
-        view.model
-            .workspace_order
-            .iter()
-            .filter_map(|ws| view.model.workspaces.get(ws))
-            .map(|w| {
-                let label = match view.machine_of.get(&w.id) {
-                    Some(m) => format!("{} · {m}", w.label),
-                    None => w.label.clone(),
-                };
-                pick(project == Some(w.id), label, Narrow::Project(Some(w.id)))
-            }),
-    )
+    .chain(crate::projects::families(view).iter().filter_map(|family| {
+        let w = view.model.workspaces.get(family.first()?)?;
+        let label = match view.machine_of.get(&w.id) {
+            Some(m) => format!("{} · {m}", w.label),
+            None => w.label.clone(),
+        };
+        let on = project.is_some_and(|p| family.contains(&p));
+        Some(pick(on, label, Narrow::Project(Some(w.id))))
+    }))
     .collect();
     let project_label = project
         .and_then(|p| view.model.workspaces.get(&p))
@@ -436,6 +426,56 @@ fn move_items(view: &ClientView, pane: PaneId) -> Vec<MenuItem> {
     tidy(out)
 }
 
+/// The groups chat `session` can go in, and the way out of its own.
+fn join_items(view: &ClientView, session: &Session) -> Vec<MenuItem> {
+    let own = session.group.as_ref().map(|g| g.id);
+    let mut out = vec![Some(leaf(
+        view,
+        "New group…",
+        Action::Group(GroupAction::New),
+    ))];
+    out.extend(
+        crate::navigator::groups(view)
+            .into_iter()
+            .filter(|g| Some(g.id) != own)
+            .map(|g| Some(leaf(view, &g.name, Action::Group(GroupAction::Join(g.id))))),
+    );
+    out.push(Some(SEPARATOR));
+    out.push(own.map(|_| leaf(view, "Take out of group", Action::Group(GroupAction::Leave))));
+    tidy(out)
+}
+
+/// What a group's heading offers: each acts on all its chats.
+fn group_items(view: &ClientView, id: termada_proto::GroupId) -> Vec<MenuItem> {
+    let act = |label: &str, change| Some(leaf(view, label, Action::Group(change)));
+    let all = |of: fn(&Session) -> bool| crate::navigator::group_chats(view, id).all(of);
+    let snoozed =
+        crate::navigator::group_chats(view, id).all(|s| rank(s, view.now_ms) == Attention::Snoozed);
+    tidy([
+        act("Rename group…", GroupAction::Rename(id)),
+        Some(SEPARATOR),
+        act(
+            if all(|s| s.pinned) {
+                "Unpin all"
+            } else {
+                "Pin all to top"
+            },
+            GroupAction::Pin(id),
+        ),
+        act("Settle all", GroupAction::Settle(id)),
+        if snoozed {
+            act("End snooze", GroupAction::Snooze(id, Snooze::Off))
+        } else {
+            act(
+                "Snooze all until needed",
+                GroupAction::Snooze(id, Snooze::UntilNeeded),
+            )
+        },
+        Some(SEPARATOR),
+        act("Ungroup", GroupAction::Ungroup(id)),
+    ])
+}
+
 fn pane_items(view: &ClientView, pane: PaneId) -> Vec<MenuItem> {
     let Some(p) = view.model.panes.get(&pane) else {
         return Vec::new();
@@ -494,6 +534,9 @@ fn pane_items(view: &ClientView, pane: PaneId) -> Vec<MenuItem> {
             ]),
         )
     });
+    let hand_off = session
+        .filter(|s| crate::new_chat::can_hand_off(view, s))
+        .map(|_| leaf(view, "Hand off to…", Action::HandOff));
     // The last turn's files back as they were, or again as it left them.
     let undo = session
         .and_then(|s| view.model.turns_of(s.id).first().copied())
@@ -540,6 +583,23 @@ fn pane_items(view: &ClientView, pane: PaneId) -> Vec<MenuItem> {
             })
             .collect(),
     );
+    // The sidebar lists a worktree's chats under its project, so what is
+    // done to the worktree itself is here.
+    let worktree = view
+        .model
+        .workspace_of(pane)
+        .filter(|ws| view.model.git.get(ws).is_some_and(|git| git.linked))
+        .and_then(|ws| {
+            submenu(
+                "Worktree",
+                vec![
+                    leaf(view, "New chat", Action::NewChatIn(ws)),
+                    leaf(view, "Copy path", Action::CopyPath),
+                    risky(view, "Remove worktree", Action::RemoveWorktree),
+                    risky(view, "Close worktree", Action::CloseWorkspace),
+                ],
+            )
+        });
     tidy([
         Some(leaf(view, "Rename…", Action::RenamePane)),
         Some(leaf(view, "Rename project…", Action::RenameWorkspace)),
@@ -555,6 +615,7 @@ fn pane_items(view: &ClientView, pane: PaneId) -> Vec<MenuItem> {
             Action::Zoom,
         )),
         submenu("Move to", move_items(view, pane)),
+        worktree,
         Some(SEPARATOR),
         session.map(|_| {
             leaf(
@@ -571,10 +632,12 @@ fn pane_items(view: &ClientView, pane: PaneId) -> Vec<MenuItem> {
             )
         }),
         snooze,
+        session.and_then(|s| submenu("Group", join_items(view, s))),
         p.lead
             .is_some()
             .then(|| leaf(view, "Detach from lead", Action::DetachWorker)),
         undo,
+        hand_off,
         agent,
         terminal,
         plugins,
@@ -609,6 +672,7 @@ pub fn point_at(view: &mut ClientView, target: MenuTarget) {
             }
         }
         MenuTarget::Archived(_)
+        | MenuTarget::Group(_)
         | MenuTarget::Global
         | MenuTarget::TabBar
         | MenuTarget::Filter
@@ -746,8 +810,10 @@ pub enum DropTarget {
     Workspace(WorkspaceId),
     /// The `+` at the end of the tab line.
     NewTab,
-    /// A section heading of the agents list.
+    /// A section's heading.
     Section(Section),
+    /// A group's heading, or one of its chats.
+    Group(termada_proto::GroupId),
     /// A shown pane, and the edge whose fifth of it the mouse is in;
     /// `None` is the middle. See [`pane_drop`].
     Pane {
@@ -809,10 +875,14 @@ pub fn drop_action(view: &ClientView, from: DragSource, onto: DropTarget) -> Opt
             let settled = view.model.session_in(pane)?.settled;
             let wanted = match section {
                 Section::Settled => true,
-                Section::Resting => false,
+                Section::Active => false,
                 _ => return None,
             };
             (settled != wanted).then_some(Action::SettleSession)
+        }
+        (DragSource::Session(pane), DropTarget::Group(id)) => {
+            let own = view.model.session_in(pane)?.group.as_ref().map(|g| g.id);
+            (own != Some(id)).then_some(Action::Group(GroupAction::Join(id)))
         }
         (DragSource::Tab(tab), DropTarget::Tab(other)) if tab != other => {
             let ws = view.model.tabs.get(&tab)?.workspace;

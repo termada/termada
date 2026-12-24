@@ -184,6 +184,9 @@ fn span(
 /// worktree, a turn that did not moves to where it did in the repository
 /// of the pane's folder `cwd`.
 fn turn_span(turn: &Turn, dir: &Path, cwd: &Path, chosen: bool) -> Result<Span, String> {
+    if let Some(problem) = turn.review_problem() {
+        return Err(problem.to_owned());
+    }
     let top = termada_review::git::top_of(dir);
     let here = top.as_deref().and_then(|top| turn.place(top));
     let idle = turn.main_place().is_none();
@@ -243,6 +246,13 @@ fn session_span(model: &Model, session: SessionId, dir: &Path) -> Result<Span, S
         .rev()
         .filter_map(|t| t.place(&top).map(|p| (*t, p)))
         .collect();
+    // The span ends at the newest turn's last snapshot.
+    if let Some((turn, place)) = places.last()
+        && place.files.is_none()
+        && let Some(problem) = turn.review_problem()
+    {
+        return Err(problem.to_owned());
+    }
     let start = places
         .iter()
         .find_map(|(_, p)| p.start.clone())

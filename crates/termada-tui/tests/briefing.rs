@@ -29,6 +29,7 @@ fn turn(turn: TurnId) -> BriefWhat {
         turn,
         number: 14,
         turns: 1,
+        changes_unavailable: false,
         files: 6,
         added: 120,
         removed: 34,

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::agent_message::AgentMessage;
+use crate::agent_message::{AgentMessage, MessageStatus};
 use crate::archive::ArchivedSession;
 use crate::comment::Comment;
 use crate::ids::{CommentId, MessageId, PaneId, RequestId, SessionId, TabId, TurnId, WorkspaceId};
@@ -20,7 +20,7 @@ use crate::request::Request;
 use crate::screen::Size;
 use crate::turn::Turn;
 pub use layout::{Direction, Layout, SplitDirection, split_permille};
-pub use session::{Session, Subagent, Usage, task_title};
+pub use session::{Group, Session, Subagent, Usage, task_title};
 
 /// Everything the daemon knows about layout and sessions.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -122,6 +122,42 @@ impl Model {
             })
             .map(|other| other.id)
             .collect()
+    }
+
+    /// The offer of `source`'s chat to another agent whose pane still runs,
+    /// unless `source` did anything since.
+    pub fn handoff_from(&self, source: &Session) -> Option<&AgentMessage> {
+        self.messages.values().find(|m| {
+            m.status != MessageStatus::Failed
+                && m.from
+                    .as_ref()
+                    .is_some_and(|from| from.session == source.id)
+                && m.handoff.as_ref().is_some_and(|h| h.current(self, source))
+                && self
+                    .sessions
+                    .get(&m.to)
+                    .and_then(|s| self.panes.get(&s.pane))
+                    .is_some_and(|p| matches!(p.status, PaneStatus::Running { .. }))
+        })
+    }
+
+    /// True when nothing of the agent's turn is left to run or to answer, so
+    /// another agent can take the chat over. A turn that failed, such as at a
+    /// usage limit, is over too.
+    pub fn at_rest(&self, session: &Session) -> bool {
+        matches!(session.activity, AgentState::Idle | AgentState::Failed)
+            && session.pending.is_none()
+            && !session.awaits_background()
+    }
+
+    /// The newest chat offered to the agent now in `session`.
+    pub fn handoff_to(&self, session: &Session) -> Option<&AgentMessage> {
+        self.messages_to(session.id).into_iter().rfind(|m| {
+            m.status != MessageStatus::Failed
+                && m.handoff
+                    .as_ref()
+                    .is_some_and(|h| session.agent.as_ref() == Some(&h.agent))
+        })
     }
 
     /// The session shown in a pane.
@@ -385,12 +421,27 @@ pub enum PaneStatus {
 
 impl PaneStatus {
     /// The program ended with a failing code, lost its terminal, or never
-    /// started.
+    /// started. One waiting to resume did not end on its own.
     pub fn ended_unexpectedly(&self) -> bool {
         matches!(
             self,
             Self::Exited { code, reason }
-                if *code != Some(0) || *reason != ExitReason::ProcessEnded
+                if *reason != ExitReason::WaitingToResume
+                    && (*code != Some(0) || *reason != ExitReason::ProcessEnded)
+        )
+    }
+}
+
+impl Pane {
+    /// Its agent or program is to start again (see
+    /// [`ExitReason::WaitingToResume`]).
+    pub fn waits_to_resume(&self) -> bool {
+        matches!(
+            self.status,
+            PaneStatus::Exited {
+                reason: ExitReason::WaitingToResume,
+                ..
+            }
         )
     }
 }
@@ -405,7 +456,9 @@ pub enum ExitReason {
     /// The keeper could not start the program.
     SpawnFailed,
     /// The machine restarted and the pane waits its turn to resume its
-    /// agent; a daemon that starts while it waits resumes it.
+    /// agent, or, with `[session] resume_agents_on_restore = "on_demand"`,
+    /// until the user starts it. Without that setting, a daemon that starts
+    /// while it waits resumes it.
     WaitingToResume,
 }
 
@@ -518,6 +571,7 @@ mod tests {
             places: Vec::new(),
             authored: Vec::new(),
             checks: Vec::new(),
+            changes_unavailable: false,
             restored: None,
             source: crate::TurnSource::Report,
         };

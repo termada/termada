@@ -244,7 +244,6 @@ pub fn dispatch(view: &mut ClientView, area: Rect, action: Action) -> Vec<Effect
         | Action::CopyPath
         | Action::Narrow(..)
         | Action::TryMachine(..)
-        | Action::FoldMachine(..)
         | Action::NewWorktree
         | Action::RemoveWorktree
         | Action::WorkspacePicker
@@ -295,6 +294,7 @@ pub fn dispatch(view: &mut ClientView, area: Rect, action: Action) -> Vec<Effect
         | Action::UndoTurn
         | Action::ForkSession
         | Action::StartFresh
+        | Action::HandOff
         | Action::Bell
         | Action::ChatCard
         | Action::OpenNotificationTarget
@@ -304,6 +304,7 @@ pub fn dispatch(view: &mut ClientView, area: Rect, action: Action) -> Vec<Effect
         | Action::PinSession
         | Action::SettleSession
         | Action::SnoozeSession(..)
+        | Action::Group(..)
         | Action::OpenNavigator
         | Action::SearchAgents
         | Action::ShowChat(..)

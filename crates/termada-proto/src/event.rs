@@ -258,6 +258,15 @@ pub enum Event {
         /// Pinned or not.
         pinned: bool,
     },
+    /// A session went into a group, or out of one.
+    SessionGrouped {
+        session: SessionId,
+        group: Option<crate::Group>,
+    },
+    /// A session's idle agent was ended to free memory.
+    SessionSlept { session: SessionId },
+    /// Whether a session's agent starts again by itself.
+    SessionWakesItself { session: SessionId, wakes: bool },
     /// A session's review base was chosen, or cleared.
     SessionBaseChosen {
         session: SessionId,
@@ -366,6 +375,8 @@ pub enum Event {
         #[serde(default)]
         top: Option<PathBuf>,
     },
+    /// A turn's worktrees could not all be compared with their start.
+    TurnChangesUnavailable { turn: TurnId },
     /// A turn's files were put back to how they were before it.
     TurnRestored { turn: TurnId, restore: Restore },
     /// A turn's restore was undone.
@@ -675,6 +686,9 @@ impl Event {
             | Self::SessionTitled { session, .. }
             | Self::SessionTokens { session, .. }
             | Self::SessionPinned { session, .. }
+            | Self::SessionGrouped { session, .. }
+            | Self::SessionSlept { session }
+            | Self::SessionWakesItself { session, .. }
             | Self::SessionBaseChosen { session, .. }
             | Self::SessionSnoozed { session, .. }
             | Self::SessionSettled { session, .. }
@@ -718,6 +732,7 @@ impl Event {
             | Self::TurnEnded { turn, .. }
             | Self::TurnCheckpointed { turn, .. }
             | Self::TurnSummarized { turn, .. }
+            | Self::TurnChangesUnavailable { turn }
             | Self::TurnChecked { turn, .. }
             | Self::TurnRestored { turn, .. }
             | Self::TurnRestoreUndone { turn, .. } => turn.to_string(),
@@ -797,6 +812,9 @@ impl Event {
             Self::SessionTokens { .. } => "session.tokens",
             Self::WorkspaceTokens { .. } => "workspace.tokens",
             Self::SessionPinned { .. } => "session.pinned",
+            Self::SessionGrouped { .. } => "session.grouped",
+            Self::SessionSlept { .. } => "session.slept",
+            Self::SessionWakesItself { .. } => "session.wakes_itself",
             Self::SessionSnoozed { .. } => "session.snoozed",
             Self::SessionSettled { .. } => "session.settled",
             Self::SessionQuiet { .. } => "session.quiet",
@@ -814,6 +832,7 @@ impl Event {
             Self::TurnEnded { .. } => "turn.ended",
             Self::TurnCheckpointed { .. } => "turn.checkpointed",
             Self::TurnSummarized { .. } => "turn.summarized",
+            Self::TurnChangesUnavailable { .. } => "turn.changes_unavailable",
             Self::TurnChecked { .. } => "turn.checked",
             Self::TurnRestored { .. } => "turn.restored",
             Self::CheckpointsPruned { .. } => "turn.checkpoints_pruned",

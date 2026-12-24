@@ -44,6 +44,8 @@ struct LinkCheck {
 #[derive(Serialize)]
 struct DaemonCheck {
     running: bool,
+    /// Why the daemon could not say what it holds, when it runs but failed to.
+    problem: Option<String>,
     pid: Option<String>,
     workspaces: Option<usize>,
     panes: Option<usize>,
@@ -119,8 +121,9 @@ fn count_entries(dir: &Path) -> usize {
 pub fn doctor(json: bool, fix: bool, dry_run: bool) -> anyhow::Result<()> {
     let paths = Paths::resolve()?;
     let mut client = running_daemon(&paths, "termada doctor");
-    let model = client.as_mut().and_then(|c| c.model().ok());
-    let report = doctor_report(&paths, client.as_mut(), model.as_ref());
+    let read = client.as_mut().map(Client::model);
+    let report = doctor_report(&paths, client.as_mut(), read.as_ref());
+    let model = read.and_then(Result::ok);
     let mut repaired = false;
     if json {
         print_json(&report)?;
@@ -140,12 +143,14 @@ pub fn doctor(json: bool, fix: bool, dry_run: bool) -> anyhow::Result<()> {
     }
 }
 
-/// What `termada doctor` finds, with the daemon's `model` when it runs.
+/// What `termada doctor` finds, with what the daemon answered when asked for
+/// its model; `read` is `None` when it does not run.
 pub(crate) fn doctor_report(
     paths: &Paths,
     client: Option<&mut Client>,
-    model: Option<&Model>,
+    read: Option<&anyhow::Result<Model>>,
 ) -> Doctor {
+    let model = read.and_then(|read| read.as_ref().ok());
     let rules = client
         .filter(|_| model.is_some())
         .and_then(|c| crate::rules::rules_from(c, false).ok());
@@ -155,8 +160,11 @@ pub(crate) fn doctor_report(
         .filter(|p| !p.is_empty());
     Doctor {
         daemon: DaemonCheck {
-            running: model.is_some(),
-            pid: model.and(pid),
+            running: read.is_some(),
+            problem: read
+                .and_then(|read| read.as_ref().err())
+                .map(ToString::to_string),
+            pid: read.and(pid),
             workspaces: model.map(|m| m.workspaces.len()),
             panes: model.map(|m| m.panes.len()),
         },
@@ -201,9 +209,9 @@ pub(crate) fn doctor_report(
 
 /// Prints `report`, but for the sessions.
 impl Doctor {
-    /// How many things the report shows to fix: sockets others can open,
-    /// broken agent connections and troubled panes, less those `--fix`
-    /// just `repaired`.
+    /// How many things the report shows to fix: a daemon that cannot say
+    /// what it holds, sockets others can open, broken agent connections and
+    /// troubled panes, less those `--fix` just `repaired`.
     fn problems(&self, repaired: bool) -> usize {
         let sockets = [&self.sockets.daemon, &self.sockets.pane]
             .into_iter()
@@ -215,13 +223,18 @@ impl Doctor {
             .iter()
             .filter(|f| !(repaired && f.safe))
             .count();
-        sockets + agents + panes
+        usize::from(self.daemon.problem.is_some()) + sockets + agents + panes
     }
 }
 
 fn print_doctor(report: &Doctor) {
     let d = &report.daemon;
-    if d.running {
+    if let Some(problem) = &d.problem {
+        println!(
+            "daemon      running, pid {}, but its projects cannot be read: {problem}",
+            d.pid.as_deref().unwrap_or("?")
+        );
+    } else if d.running {
         println!(
             "daemon      running, pid {}, {} workspaces, {} panes",
             d.pid.as_deref().unwrap_or("?"),

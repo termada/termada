@@ -23,6 +23,7 @@ use crate::view::{ClientView, CommentTarget, Overlay};
 mod diff;
 pub use diff::*;
 
+pub(crate) mod checks;
 pub mod pr;
 mod pr_code;
 mod pr_format;

@@ -39,7 +39,7 @@ fn golden_renders() {
 }
 
 #[test]
-fn navigator_renders_folded_machines_and_phone_switcher() {
+fn navigator_renders_folded_projects_machines_and_phone_switcher() {
     let mut view = view_at(140);
     for label in ["web", "auth"] {
         let id = view
@@ -53,10 +53,10 @@ fn navigator_renders_folded_machines_and_phone_switcher() {
     }
     let area = ratatui::layout::Rect::new(0, 0, 140, 40);
     control::dispatch(&mut view, area, Action::OpenNavigator);
-    let shown = render(&view, 140, 40);
+    let shown = render(&view, 140, 60);
     assert!(shown.contains("web") && shown.contains("auth"), "{shown}");
 
-    // Three machines: this one, one being reached again, and one folded.
+    // Three machines: this one, one being reached again, and one online.
     let mut view = view_at(140);
     let order = view.model.workspace_order.clone();
     for (i, ws) in order.iter().enumerate() {
@@ -71,8 +71,7 @@ fn navigator_renders_folded_machines_and_phone_switcher() {
         .insert("laptop".into(), MachineState::Reconnecting);
     view.machine_state
         .insert("buildbox".into(), MachineState::Online);
-    view.nav.machines_toggled.insert("buildbox".into());
-    let machines = render(&view, 140, 40);
+    let machines = render(&view, 140, 60);
     for name in ["devbox", "laptop", "buildbox"] {
         assert!(machines.contains(name), "{name} missing:\n{machines}");
     }
@@ -83,7 +82,11 @@ fn navigator_renders_folded_machines_and_phone_switcher() {
     control::dispatch(&mut view, area, Action::OpenNavigator);
     golden("switcher_spaces_46x30", &render(&view, 46, 30));
 
-    // With several machines, workspaces sit under their machine's name.
+    let mut view = view_at(46);
+    view.nav.sort = Sort::Attention;
+    control::dispatch(&mut view, area, Action::OpenNavigator);
+
+    // A card names its machine only when most chats are on another.
     let order = view.model.workspace_order.clone();
     for (i, ws) in order.iter().enumerate() {
         view.machine_of
@@ -91,40 +94,9 @@ fn navigator_renders_folded_machines_and_phone_switcher() {
     }
     let phone_machines = render(&view, 46, 30);
     assert!(
-        phone_machines.contains("devbox") && phone_machines.contains("laptop"),
+        phone_machines.contains("devbox") && !phone_machines.contains("laptop"),
         "{phone_machines}"
     );
-}
-
-#[test]
-fn on_a_phone_machines_start_folded_and_a_tap_on_one_opens_it() {
-    let mut view = view_at(46);
-    view.nav.sort = Sort::Attention;
-    let area = ratatui::layout::Rect::new(0, 0, 46, 30);
-    control::dispatch(&mut view, area, Action::OpenNavigator);
-    for (i, ws) in view.model.workspace_order.clone().iter().enumerate() {
-        view.machine_of
-            .insert(*ws, if i < 4 { "devbox" } else { "laptop" }.into());
-    }
-    let screen = render(&view, 46, 30);
-    let line = screen
-        .lines()
-        .position(|l| l.contains("▸ devbox"))
-        .unwrap_or_else(|| panic!("devbox does not start folded:\n{screen}"));
-    assert!(screen.contains("▸ laptop"), "{screen}");
-    // A tap on the name, well right of the mark, opens it.
-    let text = screen.lines().nth(line).unwrap();
-    let col = text[..text.find("devbox").unwrap()].chars().count() + 4;
-    let tap = termada_proto::MouseInput {
-        kind: termada_proto::MouseKind::Down(termada_proto::MouseButton::Left),
-        col: u16::try_from(col).unwrap(),
-        row: u16::try_from(line).unwrap(),
-        mods: termada_proto::Mods::NONE,
-    };
-    control::mouse(&mut view, area, tap);
-    let screen = render(&view, 46, 30);
-    assert!(screen.contains("▾ devbox"), "{screen}");
-    assert!(screen.contains("▸ laptop"), "{screen}");
 }
 
 #[test]
@@ -149,7 +121,7 @@ fn on_a_phone_a_tapped_heading_does_not_keep_the_highlight() {
     };
     // Folded, then opened again: the highlight never lands on the heading.
     for _ in 0..2 {
-        tap(&mut view, " Done");
+        tap(&mut view, " Active");
         let rows = termada_tui::navigator::rows(&view, view.now_ms);
         let at = termada_tui::draw::navigator::highlight(&view, &rows);
         assert!(
@@ -158,6 +130,48 @@ fn on_a_phone_a_tapped_heading_does_not_keep_the_highlight() {
             at.map(|i| &rows[i])
         );
     }
+}
+
+#[test]
+fn a_worktrees_chats_are_listed_under_its_repositorys_heading() {
+    use termada_tui::navigator::NavRow;
+    let mut view = view_at(140);
+    let [worktree, main] = view.model.workspace_order[..2] else {
+        panic!("two workspaces");
+    };
+    for (ws, linked) in [(worktree, true), (main, false)] {
+        view.model.git.insert(
+            ws,
+            termada_proto::WorkspaceGit {
+                branch: if linked { "fix-login" } else { "main" }.into(),
+                behind: 0,
+                ahead: 0,
+                remote: Some("https://example.com/demo/shop.git".into()),
+                main: None,
+                linked,
+            },
+        );
+    }
+    // Narrowed to the project, the worktree's chats stay.
+    view.nav.project = Some(main);
+    let rows = termada_tui::navigator::rows(&view, view.now_ms);
+    let heading = |ws| {
+        rows.iter()
+            .position(|r| matches!(r, NavRow::Project { id, .. } if *id == ws))
+    };
+    assert_eq!(heading(worktree), None, "{rows:?}");
+    let from = heading(main).unwrap();
+    let chats: Vec<_> = rows[from + 1..]
+        .iter()
+        .map_while(|r| match r {
+            NavRow::Session { pane, branch, .. } => {
+                Some((view.model.workspace_of(*pane)?, branch.as_deref()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(chats.contains(&(main, None)), "{chats:?}");
+    assert!(chats.contains(&(worktree, Some("fix-login"))), "{chats:?}");
 }
 
 #[test]
@@ -178,14 +192,14 @@ fn a_machine_with_no_workspaces_is_listed() {
         .into();
     view.machine_state
         .insert("idlebox".into(), MachineState::Online);
-    let machines: Vec<String> = termada_tui::navigator::spaces(&view, 0)
+    let machines: Vec<String> = termada_tui::navigator::rows(&view, 0)
         .into_iter()
         .filter_map(|row| match row {
             termada_tui::navigator::NavRow::Machine { name, .. } => Some(name),
             _ => None,
         })
         .collect();
-    assert_eq!(machines, ["devbox", "idlebox"]);
+    assert_eq!(machines, ["idlebox"], "the others head no row of their own");
 }
 
 #[test]
@@ -507,23 +521,20 @@ fn agent_rows_show_title_state_and_place() {
         .collect();
     let working = side.iter().position(|l| l.starts_with(" Working "));
     let working = working.unwrap_or_else(|| panic!("no Working section:\n{screen}"));
-    // Two lines: the mark and title, then where it
-    // runs with the state and age on the right. A screen guess puts `~`
-    // before the mark.
-    let guessed = (working..side.len())
-        .find(|i| side[*i].starts_with('~') && side[*i].ends_with("Stripe webhook retries"))
-        .unwrap_or_else(|| panic!("no guessed billing row:\n{screen}"));
-    let place = &side[guessed + 1];
-    assert!(place.trim_start().starts_with("billing"), "{place}");
-    assert!(place.ends_with("Working 2m"), "{place}");
+    // Two lines: its project with the state and age on the right, then its
+    // title. A screen guess puts `~` before the age.
+    let title = (working..side.len())
+        .find(|i| side[*i].ends_with("Stripe webhook retries"))
+        .unwrap_or_else(|| panic!("no billing row:\n{screen}"));
+    let place = &side[title - 1];
+    assert!(place.starts_with(" billing "), "{place}");
+    assert!(place.ends_with(" ~2m"), "{place}");
 }
 
-/// The Projects order is the tree alone: no workspaces list above it,
-/// each project on one line (its folder only when another project has its
-/// name), and each agent that is not on a shelf on one line, its title
-/// and then its age.
+/// Each project is one line (its folder only when another project has its
+/// name), and each agent under it one line, its title and then its state.
 #[test]
-fn the_projects_order_lists_only_the_tree() {
+fn projects_list_each_agent_on_one_line() {
     let mut view = view_at(140);
     view.nav.sort = Sort::Manual;
     let screen = render(&view, 140, 40);
@@ -534,16 +545,15 @@ fn the_projects_order_lists_only_the_tree() {
             side.trim_end().trim_end_matches('▕').trim_end().to_owned()
         })
         .collect();
-    assert!(!screen.contains(" Workspaces"), "{screen}");
     let billing = side
         .iter()
-        .position(|l| l.trim_start().starts_with("▾ billing"))
+        .position(|l| l.starts_with(" billing "))
         .unwrap_or_else(|| panic!("no billing project:\n{screen}"));
     assert!(!screen.contains("/srv/billing"), "{screen}");
     let row = (billing..side.len())
         .find(|i| side[*i].contains("Invoice export"))
         .unwrap_or_else(|| panic!("no billing agent:\n{screen}"));
-    assert!(side[row].ends_with(" 4m"), "{}", side[row]);
+    assert!(side[row].ends_with(" Done"), "{}", side[row]);
 }
 
 /// Regression: a tab nobody named showed only its number, a new tab's
@@ -721,96 +731,84 @@ fn a_phone_keeps_the_update_in_reach() {
 }
 
 #[test]
-fn bell_renders_at_desktop_phone_and_empty_states() {
-    for (cols, rows) in [(140, 40), (46, 30)] {
+fn a_phones_header_shortens_its_counts_to_the_room_beside_its_buttons() {
+    for (cols, shown) in [
+        (46, "◉ 2 needs you · × 1 …"),
+        (56, "◉ 2 needs you · × 1 · ✓ 2 · ◐ 6 "),
+        (64, "◉ 2 needs you · ● 1 failed · ● 2 done · ◐ 6 "),
+    ] {
+        let view = view_at(cols);
+        let screen = render(&view, cols, 30);
+        let counts = screen.lines().nth(1).unwrap();
+        assert!(counts.contains(shown), "{cols} columns: {counts}");
+        let header = ratatui::layout::Rect::new(0, 0, cols, 2);
+        let button = draw::card::button_in_header(&view, header).unwrap();
+        let icon = counts.chars().skip(usize::from(button.x)).take(4);
+        assert!(icon.collect::<String>().contains('\u{f0ca}'), "{counts}");
+    }
+}
+
+#[test]
+fn the_bell_counts_only_what_the_sidebar_does_not_show() {
+    use termada_tui::view::MachineState;
+
+    for cols in [140, 46] {
         let mut view = view_at(cols);
-        let area = ratatui::layout::Rect::new(0, 0, cols, rows);
+        let area = ratatui::layout::Rect::new(0, 0, cols, 30);
+        let count = |view: &_| termada_tui::bell::wrong(&termada_tui::bell::items(view));
+        // Agents that need the user are the sidebar's to show.
+        assert!(view.model.sessions.values().any(|s| s.pending.is_some()));
+        assert_eq!(count(&view), 0);
         control::dispatch(&mut view, area, Action::Bell);
-        let shown = render(&view, cols, rows);
-        assert!(shown.contains("NEEDS YOU"), "{cols}x{rows}:\n{shown}");
+        let shown = render(&view, cols, area.height);
+        assert!(shown.contains("nothing to look into"), "{shown}");
+        let name = "devbox".to_owned();
+        view.machine_state.insert(name, MachineState::Attention);
+        assert_eq!(count(&view), 1);
+        let shown = render(&view, cols, area.height);
+        assert!(shown.contains("not answering"), "{shown}");
+        assert!(!shown.contains("NEEDS YOU"), "{shown}");
     }
-    // Nothing waiting: a dim bell with no count, and the list says so.
-    let mut view = view_at(140);
-    for s in view.model.sessions.values_mut() {
-        s.pending = None;
-        s.activity = termada_proto::AgentState::Idle;
-        s.finished_unseen = false;
-    }
-    let area = ratatui::layout::Rect::new(0, 0, 140, 40);
-    control::dispatch(&mut view, area, Action::Bell);
-    let empty = render(&view, 140, 40);
-    assert!(
-        !empty.contains("NEEDS YOU") && empty.contains("nothing needs you"),
-        "{empty}"
-    );
 }
 
 #[test]
-fn bell_hides_settled_acknowledges_failed_and_shows_live_updates() {
-    let mut view = view_at(140);
-    let area = ratatui::layout::Rect::new(0, 0, 140, 40);
+fn the_sidebars_foot_offers_an_update_and_shows_its_progress() {
+    use termada_tui::view::{UpdateNotice, UpdateStage};
 
-    // Settled sessions never linger in DONE.
-    for s in view.model.sessions.values_mut() {
-        if s.finished_unseen {
-            s.finished_unseen = false;
-            s.settled = true;
-            s.last_finished_ms = Some(view.now_ms - 60_000);
+    for cols in [46, 140] {
+        let mut view = view_at(cols);
+        let area = ratatui::layout::Rect::new(0, 0, cols, 30);
+        if cols == 46 {
+            control::dispatch(&mut view, area, Action::OpenNavigator);
         }
+        let mut shown = |stage, text: &str| {
+            view.update = Some(UpdateNotice {
+                stage,
+                text: text.into(),
+            });
+            render(&view, cols, area.height)
+        };
+        let updating = shown(UpdateStage::Updating, "Updating worker to Termada abc1234…");
+        assert!(updating.contains("Updating worker"), "{updating}");
+        assert!(!updating.contains("Update now"), "{updating}");
+        let offered = shown(UpdateStage::Available, "Termada abc1234 is available");
+        let (row, line) = offered
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains("Update now"))
+            .unwrap_or_else(|| panic!("no button: {offered}"));
+        let at = line.find("Update now").unwrap();
+        let click = termada_proto::MouseInput {
+            kind: termada_proto::MouseKind::Down(termada_proto::MouseButton::Left),
+            col: u16::try_from(line[..at].chars().count()).unwrap(),
+            row: u16::try_from(row).unwrap(),
+            mods: termada_proto::Mods::NONE,
+        };
+        assert_eq!(
+            control::mouse(&mut view, area, click),
+            vec![control::Effect::Update]
+        );
     }
-    let items = termada_tui::bell::items(&view);
-    assert!(
-        !items
-            .iter()
-            .any(|i| i.kind == termada_tui::bell::BellKind::Finished),
-        "settled sessions leaked into DONE: {items:?}"
-    );
-
-    // Termada live update status shows inside the bell and Enter starts it.
-    view.update = Some(termada_tui::view::UpdateNotice {
-        stage: termada_tui::view::UpdateStage::Available,
-        text: "Termada 10488aa is available".into(),
-    });
-    control::dispatch(&mut view, area, Action::Bell);
-    let rendered = render(&view, 140, 40);
-    assert!(rendered.contains("TERMADA UPDATE"), "{rendered}");
-    assert!(rendered.contains("[ Update now ]"), "{rendered}");
-
-    // Pressing `r` marks failed items seen so they stop keeping the bell unread.
-    let before_unread = termada_tui::bell::unread(&termada_tui::bell::items(&view));
-    control::key(
-        &mut view,
-        area,
-        termada_proto::KeyInput::press(termada_proto::KeyCode::Char('r')),
-    );
-    let after_unread = termada_tui::bell::unread(&termada_tui::bell::items(&view));
-    assert!(
-        after_unread < before_unread,
-        "mark all read should acknowledge unread failed turns ({before_unread} -> {after_unread})"
-    );
-}
-
-#[test]
-fn bell_enter_on_system_update_triggers_update() {
-    let mut view = view_at(60);
-    let area = ratatui::layout::Rect::new(0, 0, 60, 30);
-    for s in view.model.sessions.values_mut() {
-        s.pending = None;
-        s.activity = termada_proto::AgentState::Idle;
-        s.finished_unseen = false;
-        s.last_finished_ms = None;
-    }
-    view.update = Some(termada_tui::view::UpdateNotice {
-        stage: termada_tui::view::UpdateStage::Available,
-        text: "Termada 10488aa is available".into(),
-    });
-    control::dispatch(&mut view, area, Action::Bell);
-    let effects = control::key(
-        &mut view,
-        area,
-        termada_proto::KeyInput::press(termada_proto::KeyCode::Enter),
-    );
-    assert_eq!(effects, vec![termada_tui::control::Effect::Update]);
 }
 
 /// Regression: a click on the search box, then anywhere else, left an
@@ -855,7 +853,7 @@ fn leaving_an_empty_search_keeps_sections_folding() {
 fn the_wheel_scrolls_the_sidebar_and_an_opened_group_shows() {
     let mut view = view_at(140);
     view.nav.sort = Sort::Attention;
-    let area = ratatui::layout::Rect::new(0, 0, 140, 40);
+    let area = ratatui::layout::Rect::new(0, 0, 140, 24);
     let mouse = |kind, row: usize| termada_proto::MouseInput {
         kind,
         col: 3,
@@ -863,22 +861,22 @@ fn the_wheel_scrolls_the_sidebar_and_an_opened_group_shows() {
         mods: termada_proto::Mods::NONE,
     };
     let settled_heading = |screen: &str| screen.lines().position(|l| l.starts_with(" Settled"));
-    let screen = render(&view, 140, 40);
+    let screen = render(&view, 140, 24);
     assert!(settled_heading(&screen).is_none(), "{screen}");
     for _ in 0..20 {
         control::mouse(
             &mut view,
             area,
-            mouse(termada_proto::MouseKind::ScrollDown, 30),
+            mouse(termada_proto::MouseKind::ScrollDown, 15),
         );
     }
-    let screen = render(&view, 140, 40);
+    let screen = render(&view, 140, 24);
     let heading =
         settled_heading(&screen).unwrap_or_else(|| panic!("no Settled heading:\n{screen}"));
     assert!(!screen.contains("Passkeys"), "{screen}");
     let click = termada_proto::MouseKind::Down(termada_proto::MouseButton::Left);
     control::mouse(&mut view, area, mouse(click, heading));
-    let screen = render(&view, 140, 40);
+    let screen = render(&view, 140, 24);
     assert!(screen.contains("Passkeys"), "{screen}");
 }
 
@@ -922,7 +920,7 @@ fn phone_switcher_scrolls_past_the_active_row_and_shows_an_opened_section() {
         area,
         termada_proto::KeyInput::press(termada_proto::KeyCode::Down),
     );
-    assert_eq!(view.nav.list_top[1], None);
+    assert_eq!(view.nav.list_top, None);
 }
 
 #[test]
@@ -1037,7 +1035,7 @@ fn phone_chat_switcher_lists_messages_and_jumps() {
     let (tab, _) = s
         .hits
         .iter()
-        .find(|(_, t)| *t == draw::phone::SwitchTarget::Chat(true))
+        .find(|(_, t)| *t == draw::phone::SwitchTarget::Tab(draw::navigator::Tab::ThisChat))
         .unwrap();
     control::mouse(
         &mut view,
@@ -1289,6 +1287,7 @@ fn a_long_question_keeps_its_buttons_in_the_box() {
 #[test]
 fn a_heading_folds_after_the_search_box_on_a_phone() {
     let mut view = view_at(46);
+    view.nav.sort = Sort::Attention;
     let area = ratatui::layout::Rect::new(0, 0, 46, 30);
     control::dispatch(&mut view, area, Action::OpenNavigator);
     let tap = |view: &mut ClientView, word: &str| {
@@ -1312,10 +1311,13 @@ fn a_heading_folds_after_the_search_box_on_a_phone() {
         row
     };
     tap(&mut view, "Search agents");
-    let row = tap(&mut view, "Working 6");
+    let row = tap(&mut view, " Working ");
     let screen = render(&view, 46, 30);
     let heading = screen.lines().nth(row).unwrap();
-    assert!(heading.contains('▸'), "Working did not fold:\n{screen}");
+    assert!(
+        heading.contains('\u{eab6}'),
+        "Working did not fold:\n{screen}"
+    );
 }
 
 #[test]

@@ -1,40 +1,40 @@
- Agents ───────── Projects  │  Refactor the session st…    +                                                                                                                                   •  ⁵
-   Search agents…       +  │  claude  Working                                                           ⤢ ⋯ ×  │  claude  Approval      ╭────────────────────────────────────────────────────╮
-                             │$ claude                                                                            │                         │                                                    │
- ▾ api   ma… ↑1 ↓2   1m +  │                                                                                    │                         │  Changes                                 Review ›  │
-     Rate limiter for … 10d │> Refactor the session store                                                        │                         │    work                                           │
- ▾ billing            2m +  │                                                                                    │                         │  2 files changed                                   │
-     Invoice export      4m │  Working…                                                                          │                         │    Commit & push                                  │
-   infra              6m +  │                                                                                    │                         │    More git steps                                 │
- ▾ mobile             9m +  │                                                                                    │                         │                                                    │
-     Offline cache      10h │                                                                                    │                         │  ────────────────────────────────────────────────  │
-   ops               12m +  │                                                                                    │                         │                                                    │
- ▾ search            15m +  │                                                                                    │                         │  Pull request                                      │
-     Reindex job        15m │                                                                                    │                         │    #12 Raise the store limit                   ↗  │
- ▾ data              30m +  │                                                                                    │                         │  Open · ✗ 1 of 4 checks failing · changes reques…  │
-     Backfill events    30m │                                                                                    │                         │    Review feedback (3)                         ›  │
-   research          45m +  │                                                                                    │                         │                                                    │
- ▾ web   landing-copy 2h +  │                                                                                    │                         │  ────────────────────────────────────────────────  │
-     Landing page copy   2h │                                                                                    │                         │                                                    │
- ▾ docs               3h +  │                                                                                    │                         │  Running                                           │
-     Release notes      10d │                                                                                    │                         │  Looking…                                          │
-     Analytics, UI, Ema… 3h │                                                                                    │                         │                                                    │
-   design              1d +  │                                                                                    │                         ╰────────────────────────────────────────────────────╯
-   auth                3d +  │                                                                                    │
-                             │                                                                                    │
- Working 6 ─────────────── ▾ │                                                                                    │
-▎  Refactor the session st… │                                                                                    │
-▎   api           Working 1m │                                                                                    │
-~  Stripe webhook retries   │                                                                                    │
-    billing       Working 2m │                                                                                    │
-   Terraform plan review    │                                                                                    │
-    infra         Working 6m │                                                                                    │
-   Push notifications       │                                                                                    │
-    mobile        Working 9m │                                                                                    │
-   Pager rotation           │                                                                                    │
-    ops          Working 12m │                                                                                    │
-   Vector index benchmarks  │                                                                                    │
-    research     Working 45m │                                                                                    │
-                             │                                                                                    │
- Settled 3 ─────────────── ▸ │                                                                                    │
+ Inbox  Projects             │  Refactor the session st…    +                                                                                                                                   • 
+                             │  claude  Working                                                           ⤢ ⋯ ×  │  claude  Approval      ╭────────────────────────────────────────────────────╮
+   Search agents…     󰈶   + │$ claude                                                                            │                         │                                                    │
+                             │                                                                                    │                         │  Changes                                 Review ›  │
+ api                    +  ▕│> Refactor the session store                                                        │                         │    work                                           │
+   Rate limiter for the…   ▕│                                                                                    │                         │  2 files changed                                   │
+▎  Refactor the sess…   1m ▕│  Working…                                                                          │                         │    Commit & push                                  │
+                            ▕│                                                                                    │                         │    More git steps                                 │
+ billing                +  ▕│                                                                                    │                         │                                                    │
+   Stripe webhook r…   ~2m ▕│                                                                                    │                         │  ────────────────────────────────────────────────  │
+   Invoice export     Done ▕│                                                                                    │                         │                                                    │
+                            ▕│                                                                                    │                         │  Pull request                                      │
+ infra                  +  ▕│                                                                                    │                         │    #12 Raise the store limit                   ↗  │
+   Terraform plan re…   6m ▕│                                                                                    │                         │  Open · ✗ 1 of 4 checks failing · changes reques…  │
+                            ▕│                                                                                    │                         │    Review feedback (3)                         ›  │
+ mobile                 +  ▕│                                                                                    │                         │                                                    │
+   Push notifications   9m ▕│                                                                                    │                         │  ────────────────────────────────────────────────  │
+   Offline cache        10h ▕│                                                                                    │                         │                                                    │
+                            ▕│                                                                                    │                         │  Running                                           │
+ ops                    +  ▕│                                                                                    │                         │  Looking…                                          │
+   Pager rotation      12m ▕│                                                                                    │                         │                                                    │
+                            ▕│                                                                                    │                         ╰────────────────────────────────────────────────────╯
+ search                 +  ▕│                                                                                    │
+   Reindex job      Failed ▕│                                                                                    │
+   1 settled               ▕│                                                                                    │
+                            ▕│                                                                                    │
+ data                   +  ▕│                                                                                    │
+   Backfill events    Done ▕│                                                                                    │
+                            ▕│                                                                                    │
+ research               +  ▕│                                                                                    │
+   Vector index ben…   45m ▕│                                                                                    │
+                            ▕│                                                                                    │
+ web                    +  ▕│                                                                                    │
+   Landing page copy     2h ▕│                                                                                    │
+                            ▕│                                                                                    │
+ docs                   +  ▕│                                                                                    │
+   Release notes           ▕│                                                                                    │
+   Analytics, UI, Email  3h ▕│                                                                                    │
+                            ▕│                                                                                    │
  settings  keys  menu       «│                                                                                    │

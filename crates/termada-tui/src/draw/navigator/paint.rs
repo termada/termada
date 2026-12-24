@@ -139,91 +139,54 @@ pub fn draw(buf: &mut Buffer, area: Rect, view: &ClientView) {
     let layout = lines(view, area);
     let navigating = view.overlay == Some(Overlay::Navigator);
     let cursor = highlight(view, &layout.rows).filter(|_| navigating);
-    let machines = layout
-        .rows
-        .iter()
-        .any(|r| matches!(r, NavRow::Machine { .. }));
-    let heading = Style::new().fg(p.subtext0).add_modifier(Modifier::BOLD);
-    let [spaces, agents] = layout.bodies;
+    let body = layout.body;
+    let here = current_row(view, &layout.rows);
     for (y, line) in &layout.lines {
         let at = line_at(*y);
+        if let Line::Gap(row) | Line::Row { row, .. } = line
+            && let Some(colour) = rows::group_rail(view, &layout.rows[*row])
+        {
+            put(buf, at, 1, "│", Style::new().fg(colour));
+        }
         match line {
-            Line::SpacesHead => {
-                put(
-                    buf,
-                    at,
-                    0,
-                    if machines { " Machines" } else { " Projects" },
-                    heading,
-                );
-            }
-            Line::Rule => {
-                // On a phone with a chat on screen, the heading is a tab
-                // beside `This chat`.
-                let col = if !docked(view) && super::super::phone::chat(view).is_some() {
-                    super::super::phone::chat_tabs(buf, at, view, false) + 1
-                } else {
-                    put(buf, at, 0, " Agents ", heading)
-                };
-                put(
-                    buf,
-                    at,
-                    col,
-                    &"─".repeat(usize::from(at.width.saturating_sub(col))),
-                    Style::new().fg(p.surface_dim),
-                );
-            }
-            Line::Tools | Line::Footer => {}
+            Line::Tabs => draw_tabs(buf, at, view),
+            Line::Update { part } => super::update::draw(buf, at, view, *part),
+            Line::Tools | Line::Footer | Line::UpdateButton | Line::Gap(_) => {}
             Line::Row { row, part } => {
-                let body = if layout.rows[*row].is_space() {
-                    spaces
-                } else {
-                    agents
-                };
                 let width = at.width.saturating_sub(u16::from(body.scrolls()));
                 let at = Rect { width, ..at };
                 let selected = cursor == Some(*row);
-                draw_row(
-                    buf,
-                    at,
-                    view,
-                    &layout.rows[*row],
-                    *part,
-                    (selected, machines),
-                );
+                let lit = (selected, here == Some(*row));
+                draw_row(buf, at, view, &layout.rows[*row], *part, lit);
             }
         }
     }
-    for body in [spaces, agents] {
-        scrollbar(buf, content, body, &p);
+    end_rails(buf, content, view, &layout);
+    if let Some(row) = cursor.or(here) {
+        pad_card(buf, content, view, &layout, row, cursor.is_some());
     }
+    scrollbar(buf, content, body, &p);
     for (y, chip) in buttons(view, (area.width, area.height), &layout) {
-        // The search box and its buttons sit on a lighter fill.
-        let field = Style::new().bg(if p.surface0 == Color::Reset {
-            p.active_row_bg
-        } else {
-            p.surface0
-        });
         let style = match chip.target {
-            NavTarget::Search if view.nav.search.is_some() => field.fg(p.text),
-            NavTarget::Search => field.fg(p.overlay0),
+            NavTarget::Search if view.nav.search.is_some() => Style::new().fg(p.text),
+            NavTarget::Search => Style::new().fg(p.overlay1),
             NavTarget::FilterMenu if navigator::narrowed(view) => {
-                field.fg(p.accent).add_modifier(Modifier::BOLD)
+                Style::new().fg(p.accent).add_modifier(Modifier::BOLD)
             }
-            NavTarget::FilterMenu | NavTarget::NewChat => field.fg(p.subtext0),
-            NavTarget::NewChatIn(_) | NavTarget::NewChatOn(_) | NavTarget::AddMachine => {
+            NavTarget::FilterMenu | NavTarget::NewChat => Style::new().fg(p.subtext0),
+            NavTarget::NewChatIn(_) | NavTarget::NewChatOn(_) => Style::new().fg(p.overlay1),
+            NavTarget::Tab(_) => continue,
+            NavTarget::Settings | NavTarget::Keys | NavTarget::Menu | NavTarget::RowMenu(_) => {
                 Style::new().fg(p.overlay1)
             }
-            NavTarget::Sort
-            | NavTarget::Settings
-            | NavTarget::Keys
-            | NavTarget::Menu
-            | NavTarget::ThisChat
-            | NavTarget::RowMenu(_) => Style::new().fg(p.overlay1),
             NavTarget::TryMachine(i) => {
                 let state = view.machines.get(i).map(|m| m.state);
                 Style::new().fg(machine_signal(state, &p).1)
             }
+            NavTarget::Update => Style::new()
+                .fg(p.on_accent())
+                .bg(p.green)
+                .add_modifier(Modifier::BOLD),
             NavTarget::NotSaving => Style::new().fg(p.red).add_modifier(Modifier::BOLD),
             _ => Style::new().fg(p.overlay0),
         };
@@ -233,6 +196,104 @@ pub fn draw(buf: &mut Buffer, area: Rect, view: &ClientView) {
             ..area
         };
         put(buf, line, chip.start, &chip.text, style);
+    }
+}
+
+/// Draws the tabs on `line`, the open one bright.
+pub fn draw_tabs(buf: &mut Buffer, line: Rect, view: &ClientView) {
+    let p = view.palette;
+    let open = Tab::open(view);
+    for tab in tabs(view) {
+        let style = if tab.target == open {
+            Style::new().fg(p.text).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().fg(p.overlay0)
+        };
+        put(buf, line, tab.start, &tab.text, style);
+    }
+}
+
+/// Ends each group's line where its last chat's highlight ends: half a line
+/// into the blank one below.
+fn end_rails(buf: &mut Buffer, content: Rect, view: &ClientView, layout: &NavLayout) {
+    if view.width_class == WidthClass::Phone {
+        return;
+    }
+    let rail = |line: &Line| match line {
+        Line::Gap(row) | Line::Row { row, .. } => rows::group_rail(view, &layout.rows[*row]),
+        _ => None,
+    };
+    for (y, line) in &layout.lines {
+        let below = y + 1;
+        let ends = is_blank(layout, below)
+            && !layout
+                .lines
+                .iter()
+                .any(|(at, l)| *at == below && rail(l).is_some());
+        if ends && let Some(colour) = rail(line) {
+            let at = Rect {
+                y: content.y + below,
+                height: 1,
+                ..content
+            };
+            put(buf, at, 1, "╵", Style::new().fg(colour));
+        }
+    }
+}
+
+/// True when nothing is drawn on line `y` of the list.
+fn is_blank(layout: &NavLayout, y: u16) -> bool {
+    (layout.body.top..layout.body.top + layout.body.height).contains(&y)
+        && layout
+            .lines
+            .iter()
+            .all(|(at, l)| *at != y || matches!(l, Line::Gap(_)))
+}
+
+/// Extends the lit background of card `row` half a line into the blank
+/// lines around it. A phone's cards stand together, with none between.
+fn pad_card(
+    buf: &mut Buffer,
+    content: Rect,
+    view: &ClientView,
+    layout: &NavLayout,
+    row: usize,
+    selected: bool,
+) {
+    if view.width_class == WidthClass::Phone {
+        return;
+    }
+    let card = matches!(
+        layout.rows[row],
+        NavRow::Session {
+            shape: Shape::Card,
+            ..
+        }
+    );
+    let bg = row_background(&view.palette, selected, true, selected);
+    let Some(bg) = bg.filter(|bg| card && *bg != Color::Reset) else {
+        return;
+    };
+    let lines: Vec<u16> = layout
+        .lines
+        .iter()
+        .filter(|(_, l)| matches!(l, Line::Row { row: r, .. } if *r == row))
+        .map(|(y, _)| *y)
+        .collect();
+    let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+        return;
+    };
+    let width = content
+        .width
+        .saturating_sub(u16::from(layout.body.scrolls()));
+    for (y, half) in [(first.checked_sub(1), "▄"), (last.checked_add(1), "▀")] {
+        if let Some(y) = y.filter(|y| is_blank(layout, *y)) {
+            for x in rows::fill_from(view, &layout.rows[row])..width {
+                buf[(content.x + x, content.y + y)]
+                    .set_symbol(half)
+                    .set_fg(bg);
+            }
+        }
     }
 }
 
@@ -298,75 +359,33 @@ pub(super) fn row_background(
     }
 }
 
-/// Draws an agent's state `word`, when not empty, in its colour and how
-/// long ago it changed (when given) at the right of `line`, or that it
-/// saves no transcript. Returns the column it starts at.
-pub(super) fn state_and_age(
-    buf: &mut Buffer,
-    line: Rect,
-    view: &ClientView,
-    (pane, status, word, at_ms): (termada_proto::PaneId, Status, &str, Option<i64>),
-) -> u16 {
-    let p = view.palette;
-    let mark = super::super::saving::mark(view, pane);
-    if let Some((mark, colour)) = mark {
-        let at = line.width.saturating_sub(layout::cols(&mark) + 1);
-        put(buf, line, at, &mark, Style::new().fg(colour));
-        return at;
-    }
-    let when = at_ms
-        .map(|at| navigator::age(view.now_ms, at))
-        .unwrap_or_default();
-    let right = match (word.is_empty(), when.is_empty()) {
-        (true, _) => when.clone(),
-        (false, true) => word.to_owned(),
-        (false, false) => format!("{word} {when}"),
-    };
-    let right_at = line.width.saturating_sub(layout::cols(&right) + 1);
-    let col = put(buf, line, right_at, word, Style::new().fg(p.status(status)));
-    put(
-        buf,
-        line,
-        if word.is_empty() { col } else { col + 1 },
-        &when,
-        Style::new().fg(p.overlay0),
-    );
-    right_at
-}
-
 pub(super) fn draw_row(
     buf: &mut Buffer,
     line: Rect,
     view: &ClientView,
     row: &NavRow,
     part: u16,
-    (selected, machines): (bool, bool),
+    (selected, here): (bool, bool),
 ) {
     let p = view.palette;
     let indicators = view.config.config.ui.status_indicators;
-    let is_current = current(view, row);
+    // A project is lit only while no chat of its own is.
+    let is_current = match row {
+        NavRow::Project { .. } => here,
+        _ => current(view, row),
+    };
     let navigating = view.overlay == Some(Overlay::Navigator);
     let secondary = Style::new().fg(p.overlay0);
-    // Workspaces and projects sit two columns in under their machine's
-    // heading; in the Projects order agents sit two more in under theirs.
-    let nest = if machines {
-        match row {
-            NavRow::Workspace { .. } | NavRow::Project { .. } => 2,
-            _ => 0,
-        }
-    } else {
-        0
+    // Two columns in for each heading it is under.
+    let under = 2 * match row {
+        NavRow::Session { level, .. } | NavRow::Subagent { level, .. } => *level,
+        NavRow::Project { nested, .. } => u16::from(*nested),
+        _ => 0,
     };
-    // Under a project in the Projects order; a shelf's rows are not.
-    let tree = match row {
-        NavRow::Session { tree, .. } | NavRow::Subagent { tree, .. } => *tree,
-        _ => view.nav.sort == Sort::Manual,
-    };
-    let under = if tree { 2 + 2 * u16::from(machines) } else { 0 };
     // The highlight spans the row, however far in its text starts, and
     // under its `⋯`, whose room the text leaves.
     if let Some(bg) = row_background(&p, selected, is_current, navigating) {
-        for x in line.left()..line.right() {
+        for x in line.left() + rows::fill_from(view, row)..line.right() {
             buf[(x, line.y)].set_bg(bg);
         }
     }
@@ -377,23 +396,21 @@ pub(super) fn draw_row(
         },
         _ => line,
     };
-    let name_style = if is_current {
-        Style::new().fg(p.text).add_modifier(Modifier::BOLD)
-    } else {
-        Style::new().fg(p.subtext0)
-    };
     if let Some((lines, _)) = laid_out(view, row) {
         // The blank lines of `row_gap` keep no text.
         if let Some(tokens) = lines.get(usize::from(part)) {
-            let at = if matches!(row, NavRow::Workspace { .. }) {
-                nest + 1
-            } else {
-                1 + under
+            // A project keeps its fold mark and the room of its `+`.
+            let (at, kept) = match row {
+                NavRow::Project { .. } if part == 0 => (1 + under, new_chat_cols(view)),
+                _ => (1 + under, 1),
             };
+            if part == 0 {
+                rows::fold_mark(buf, line, view, row, secondary);
+            }
             put_tokens(
                 buf,
                 line,
-                (at, line.width.saturating_sub(1)),
+                (at, line.width.saturating_sub(kept)),
                 tokens,
                 secondary,
             );
@@ -408,23 +425,20 @@ pub(super) fn draw_row(
         indicators,
         is_current,
         secondary,
-        nest,
         under,
         line,
-        name_style,
     };
     match (row, part) {
         (NavRow::Machine { .. }, _) => rows::machine(look, buf, view, row, part),
-        (NavRow::Workspace { .. }, 0) => rows::workspace_title(look, buf, view, row, part),
-        (NavRow::Workspace { .. }, _) => rows::workspace_detail(look, buf, view, row, part),
-        (NavRow::Section { .. }, part) => rows::section(look, buf, row, part),
+        (NavRow::Section { .. }, _) => rows::section(look, buf, view, row),
+        (NavRow::Group { .. }, _) => rows::group(look, buf, view, row),
         (NavRow::Project { .. }, 1) => rows::project_detail(look, buf, row, part),
         (NavRow::Project { .. }, _) => rows::project_title(look, buf, view, row, part),
-        (NavRow::More { .. }, _) => rows::more(look, buf, row, part),
-        (NavRow::Session { .. }, 0) => rows::session_title(look, buf, view, row, part),
-        (NavRow::Session { .. }, _) => rows::session_detail(look, buf, view, row, part),
+        (NavRow::Settled { .. }, _) => rows::settled(look, buf, view, row),
+        (NavRow::More { .. }, _) => rows::more(look, buf, row),
+        (NavRow::Session { .. }, _) => rows::session(look, buf, view, row, part),
         (NavRow::Subagent { .. }, _) => rows::subagent(look, buf, row, part),
-        (NavRow::ArchivedHeading { .. }, _) => rows::archived_heading(look, buf, row, part),
+        (NavRow::ArchivedHeading { .. }, _) => rows::archived_heading(look, buf, view, row),
         (NavRow::Archived { .. }, _) => rows::archived(look, buf, row, part),
     }
 }

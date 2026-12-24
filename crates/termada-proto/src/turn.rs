@@ -3,6 +3,7 @@
 //! agent whose integration reports its turns says where each begins and
 //! ends; for any other, a turn is one stretch of work between idles.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,9 @@ use crate::restore::Restore;
 
 /// Turns kept per session; older ones drop as new ones start.
 pub const TURNS_KEPT: usize = 100;
+
+/// How much of a long text in a session's older turns a client gets.
+const OPENING_CHARS: usize = 200;
 
 /// One agent turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +43,9 @@ pub struct Turn {
     /// The worktrees the turn worked in, in the order it reached them:
     /// none outside a repository.
     pub places: Vec<TurnPlace>,
+    /// A worktree could not be compared with its start, so `places` may
+    /// miss changes.
+    pub changes_unavailable: bool,
     /// Files the agent's own edit tools wrote, absolute, sorted, unique.
     pub authored: Vec<PathBuf>,
     /// Test and lint runs, oldest first, the newest `CHECKS_KEPT`.
@@ -74,8 +81,25 @@ pub struct TurnPlace {
     /// dropped.
     pub end: Option<Checkpoint>,
     /// Files changed between the checkpoints, relative to `top`; `None`
-    /// until counted.
+    /// until counted, and where `counts` stands in for them.
     pub files: Option<Vec<FileChange>>,
+    /// What `files` adds up to, in a model sent to a client. The daemon
+    /// keeps the list, which [`crate::Query::Turn`] reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<FileCounts>,
+}
+
+/// What a worktree's changed files add up to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileCounts {
+    /// Files changed.
+    pub changed: usize,
+    /// How many of them count as the turn's work ([`Turn::work_in`]).
+    pub work: usize,
+    /// Lines added.
+    pub added: u32,
+    /// Lines removed.
+    pub removed: u32,
 }
 
 impl TurnPlace {
@@ -86,12 +110,34 @@ impl TurnPlace {
             start: Some(start),
             end: None,
             files: None,
+            counts: None,
         }
     }
 
     /// Files changed there, once counted.
     pub fn changed(&self) -> usize {
-        self.files.as_ref().map_or(0, Vec::len)
+        match (&self.counts, &self.files) {
+            (Some(counts), _) => counts.changed,
+            (None, files) => files.as_ref().map_or(0, Vec::len),
+        }
+    }
+
+    /// Lines added and removed there; `None` until counted.
+    pub fn lines(&self) -> Option<(u32, u32)> {
+        if let Some(counts) = &self.counts {
+            return Some((counts.added, counts.removed));
+        }
+        let files = self.files.as_ref()?;
+        Some(files.iter().fold((0u32, 0u32), |(added, removed), f| {
+            (
+                added.saturating_add(f.added),
+                removed.saturating_add(f.removed),
+            )
+        }))
+    }
+
+    fn counted(&self) -> bool {
+        self.files.is_some() || self.counts.is_some()
     }
 
     /// The repository its checkpoints name.
@@ -103,7 +149,56 @@ impl TurnPlace {
     }
 }
 
+impl crate::Model {
+    /// This model for a client, which reads the rest of a turn with
+    /// [`crate::Query::Turn`]: each turn's changed files as counts, without
+    /// the files its checkpoints skipped, and only the opening of the last
+    /// message and the check commands of a session's older turns. The two
+    /// newest keep theirs: the one before a turn just started may have
+    /// ended unseen.
+    pub fn for_client(mut self) -> Self {
+        let mut newest: HashMap<SessionId, u32> = HashMap::new();
+        for turn in self.turns.values() {
+            let number = newest.entry(turn.session).or_default();
+            *number = turn.number.max(*number);
+        }
+        for turn in self.turns.values_mut() {
+            let counts: Vec<Option<FileCounts>> =
+                turn.places.iter().map(|p| turn.counts_in(p)).collect();
+            for (place, counts) in turn.places.iter_mut().zip(counts) {
+                if counts.is_some() {
+                    place.counts = counts;
+                    place.files = None;
+                }
+                for point in [&mut place.start, &mut place.end].into_iter().flatten() {
+                    point.skipped.clear();
+                }
+            }
+            if turn.number + 1 < newest[&turn.session] {
+                let commands = turn.checks.iter_mut().map(|c| &mut c.command);
+                for text in turn.summary.iter_mut().chain(commands) {
+                    if let Some((end, _)) = text.char_indices().nth(OPENING_CHARS) {
+                        text.truncate(end);
+                    }
+                }
+            }
+        }
+        self
+    }
+}
+
 impl Turn {
+    /// `place` in numbers, once it is counted.
+    fn counts_in(&self, place: &TurnPlace) -> Option<FileCounts> {
+        let (added, removed) = place.lines()?;
+        Some(FileCounts {
+            changed: place.changed(),
+            work: self.work_in(place),
+            added,
+            removed,
+        })
+    }
+
     /// Its agent's integration reported it, so `authored` holds every file
     /// the agent wrote; an activity turn knows no author.
     pub fn reported(&self) -> bool {
@@ -136,6 +231,9 @@ impl Turn {
     /// they keep busy, such as an agent's own settings folder, does not
     /// draw the review away from the agent's work.
     pub fn work_in(&self, place: &TurnPlace) -> usize {
+        if let Some(counts) = &place.counts {
+            return counts.work;
+        }
         match &place.files {
             Some(files) if self.reported() => files
                 .iter()
@@ -188,14 +286,36 @@ impl Turn {
             .or_else(|| self.places.iter().filter(own).find(|p| p.changed() > 0))
     }
 
+    /// The turn ended and a place with a start checkpoint has no count yet.
+    pub fn counting(&self) -> bool {
+        self.ended_ms.is_some()
+            && !self.changes_unavailable
+            && self
+                .places
+                .iter()
+                .any(|p| p.start.is_some() && !p.counted())
+    }
+
+    /// Why the turn's changes cannot be shown now; `None` when they can, or
+    /// when it has no checkpoint at all.
+    pub fn review_problem(&self) -> Option<&'static str> {
+        if self.places.is_empty() {
+            None
+        } else if self.changes_unavailable {
+            Some("changes unavailable: its snapshots are incomplete (see the daemon log)")
+        } else {
+            self.counting().then_some("counting changes…")
+        }
+    }
+
     /// Files changed in every place, once each place with a start
-    /// checkpoint is counted; `None` before.
+    /// checkpoint is counted; `None` before, or when one cannot be.
     pub fn changed(&self) -> Option<usize> {
-        let counted = self
-            .places
-            .iter()
-            .all(|p| p.files.is_some() || p.start.is_none());
-        (counted && self.places.iter().any(|p| p.files.is_some()))
+        if self.changes_unavailable {
+            return None;
+        }
+        let counted = self.places.iter().all(|p| p.counted() || p.start.is_none());
+        (counted && self.places.iter().any(TurnPlace::counted))
             .then(|| self.places.iter().map(TurnPlace::changed).sum())
     }
 
@@ -245,6 +365,8 @@ struct TurnRecord {
     #[serde(default)]
     files: Option<Vec<FileChange>>,
     #[serde(default)]
+    changes_unavailable: bool,
+    #[serde(default)]
     authored: Vec<PathBuf>,
     #[serde(default)]
     checks: Vec<Check>,
@@ -269,6 +391,7 @@ impl From<TurnRecord> for Turn {
                 start: r.start,
                 end: r.end,
                 files: r.files,
+                counts: None,
             });
         }
         Self {
@@ -282,6 +405,7 @@ impl From<TurnRecord> for Turn {
             outcome: r.outcome,
             summary: r.summary,
             places,
+            changes_unavailable: r.changes_unavailable,
             authored: r.authored,
             checks: r.checks,
             restored: r.restored,
@@ -363,6 +487,7 @@ mod tests {
                     })
                     .collect(),
             ),
+            counts: None,
         }
     }
 
@@ -390,6 +515,7 @@ mod tests {
             ],
             authored: vec![PathBuf::from("/wt/src/a.rs")],
             checks: Vec::new(),
+            changes_unavailable: false,
             restored: None,
             source: TurnSource::Report,
         };

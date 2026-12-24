@@ -46,7 +46,7 @@ No parameters.
 
 ### `agent.view.set`
 
-A view of the agents list, as `agent.view.set` gives it.
+A view of the Inbox, as `agent.view.set` gives it.
 
 - `source` (string, required): Who set it, such as `plugin:radar`; clearing names it.
 - `filter` (AgentViewFilter or null, optional): The agents shown; all of them when `None`.
@@ -618,7 +618,7 @@ Target one turn, by its ID or a unique prefix of it.
 - `cwd` (string or null, optional)
 - `env` (object, optional)
 - `focus` (boolean, optional)
-- `label` (string or null, optional)
+- `label` (string or null, optional): A folder that already has a workspace gets a tab there, unless this is another name.
 - `source_workspace_id` (string or null, optional): Workspace whose focused pane supplies the `follow` cwd policy.
 
 ### `workspace.list`

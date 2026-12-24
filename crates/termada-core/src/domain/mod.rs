@@ -14,6 +14,8 @@ mod archive;
 mod checkpoints;
 mod decide;
 mod deliveries;
+mod groups;
+mod handoff;
 mod layout;
 mod panes;
 mod reports;
@@ -32,7 +34,8 @@ pub use checkpoints::{
     restore_job, restored, turn_checkpoints,
 };
 pub use deliveries::{
-    Parcel, deliveries, interrupt_sessions, mid_turn_delivered, not_typed, typed, unconfirmed,
+    Parcel, deliveries, interrupt_sessions, mid_turn_delivered, not_typed, to_wake, typed,
+    unconfirmed,
 };
 use deliveries::{ack_messages, give_result, queued_comment, send_comments, send_message};
 use layout::{
@@ -40,9 +43,10 @@ use layout::{
     new_workspace, split_pane,
 };
 pub use panes::{
-    ShellWhy, background_shells, close_exited_temporary, not_saving, open_shell, saving,
+    ShellWhy, background_shells, close_exited_temporary, due_to_sleep, not_saving, open_shell,
+    saving,
 };
-use panes::{agent_split, agent_start, pane_restart, session_save, start_like};
+use panes::{agent_split, agent_start, pane_restart, pane_sleep, session_save, start_like};
 pub use reports::{
     Dialog, Edits, close_outside, edits, heard, named, observe, owner, quiet, report, start_dirs,
     steer_on_report,
@@ -135,12 +139,16 @@ fn decide_command(model: &Model, command: &Command, now_ms: i64) -> Result<Decis
         | Command::WorkspaceMove { .. }
         | Command::WorkspaceReorder { .. } => decide::layout::decide(model, command, now_ms),
         Command::SessionPin { .. }
+        | Command::SessionGroup { .. }
         | Command::SessionFork { .. }
         | Command::SessionStartFresh { .. }
         | Command::SessionSetBase { .. }
         | Command::SessionSnooze { .. }
         | Command::SessionSettle { .. }
         | Command::PaneRestart { .. }
+        | Command::PaneSleep { .. }
+        | Command::HandoffOffer { .. }
+        | Command::HandoffAccept { .. }
         | Command::AgentStart { .. }
         | Command::SessionSave { .. }
         | Command::AgentSplit { .. }
@@ -277,6 +285,18 @@ fn refuse_waiting(model: &Model, target: PaneId, now_ms: i64) -> Result<(), Comm
         .and_then(|p| p.message.as_deref())
         .map_or_else(|| "blocked".to_owned(), |m| format!("asking about {m}"));
     Err(CommandError::SessionBusy { state })
+}
+
+/// Whether an automatic Enter may still send what was typed for `session`:
+/// the pane still shows it, and it waits on nothing Enter would answer.
+pub fn may_submit(
+    model: &Model,
+    target: PaneId,
+    session: SessionId,
+    now_ms: i64,
+) -> Result<(), CommandError> {
+    input_accepted(model, target, Some(session), 1)?;
+    refuse_waiting(model, target, now_ms)
 }
 
 fn input_accepted(

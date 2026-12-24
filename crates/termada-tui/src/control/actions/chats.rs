@@ -56,13 +56,6 @@ pub(in crate::control) fn run(view: &mut ClientView, action: Action) -> Vec<Effe
         }
         Action::Narrow(narrow) => navigator::narrow(view, narrow),
         Action::TryMachine(index) => return vec![Effect::TryMachine(index)],
-        Action::FoldMachine(on) => {
-            if let Some(name) = view.machine_of.get(&on).cloned()
-                && !view.nav.machines_toggled.remove(&name)
-            {
-                view.nav.machines_toggled.insert(name);
-            }
-        }
         Action::NewWorktree => {
             if let Some(ws) = ws {
                 view.prompt = Some(Prompt::Text {

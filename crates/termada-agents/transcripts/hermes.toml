@@ -1,0 +1,12 @@
+# Compaction keeps the messages it summarized, inactive but marked compacted.
+# A rewound message is inactive alone.
+home = "HERMES_HOME"
+folder = ".hermes"
+file = "state.db"
+
+[store]
+query = """
+SELECT role, content FROM messages
+WHERE session_id = ?1 AND role IN ('user', 'assistant') AND (active = 1 OR compacted = 1)
+ORDER BY id
+"""

@@ -25,6 +25,32 @@ fn paths(names: &[&str]) -> Vec<PathBuf> {
 }
 
 #[test]
+fn a_turn_whose_end_was_not_captured_leaves_later_edits_out() {
+    let mut a = Agent::start("");
+    a.hook(
+        "UserPromptSubmit",
+        json!({"prompt": "Fix the login timeout"}),
+    );
+    let session = a.session;
+    let model = a.c.wait_model(Duration::from_secs(5), |m| {
+        m.open_turn(session).is_some_and(|t| !t.places.is_empty())
+    });
+    let id = model.open_turn(session).unwrap().id;
+    let (git, away) = (a.repo.join(".git"), a.repo.join("away"));
+    std::fs::rename(&git, &away).unwrap();
+    a.hook("Stop", json!({}));
+    a.c.wait_model(Duration::from_secs(5), |m| m.turns[&id].changes_unavailable);
+    std::fs::rename(&away, &git).unwrap();
+    std::fs::write(a.repo.join("a.txt"), "a later edit\n").unwrap();
+
+    let diff = common::termada(a.d.path(), &["turn", "diff", &id.to_string(), "--also"]);
+    assert!(!diff.status.success());
+    assert!(diff.stdout.is_empty());
+    let said = String::from_utf8_lossy(&diff.stderr);
+    assert!(said.contains("changes unavailable"), "{said}");
+}
+
+#[test]
 fn restore_and_undo() {
     let mut a = Agent::start("");
     let turn = a.turn(
@@ -150,6 +176,93 @@ fn checkpoints_over_the_size_cap_are_pruned_oldest_first() {
         model.turns[&first].changed().is_some(),
         "the turn record stays"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_turn_starts_while_older_checkpoints_are_packed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut a = Agent::start("");
+    a.hook("UserPromptSubmit", json!({"prompt": "first"}));
+    std::fs::write(a.repo.join("a.txt"), "two\n").unwrap();
+    a.hook("Stop", json!({}));
+    a.c.wait_model(Duration::from_secs(5), |m| {
+        m.turns.values().any(|t| t.changed().is_some())
+    });
+
+    // A daemon packs when it starts; its git takes long over that.
+    let bin = tempfile::tempdir().unwrap();
+    let packing = bin.path().join("packing");
+    let path = std::env::var("PATH").unwrap();
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *pack-objects*) touch '{}'; sleep 4;; esac\nPATH='{path}' exec git \"$@\"\n",
+        packing.display()
+    );
+    let git = bin.path().join("git");
+    std::fs::write(&git, script).unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let slow = format!("{}:{path}", bin.path().display());
+    a.d.restart_with_env(&[("PATH", &slow)]);
+    a.c = Client::ready(&a.d.sock());
+    let since = std::time::Instant::now();
+    while !packing.exists() {
+        assert!(
+            since.elapsed() < Duration::from_secs(5),
+            "nothing is packed"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    a.hook("UserPromptSubmit", json!({"prompt": "second"}));
+    a.c.wait_model(Duration::from_secs(2), |m| {
+        m.turns
+            .values()
+            .any(|t| t.number == 2 && t.places.iter().any(|p| p.start.is_some()))
+    });
+}
+
+#[test]
+fn restore_leaves_a_file_both_sessions_wrote_alone() {
+    let mut a = Agent::start("");
+    let other = common::open(&mut a.c, &a.repo, common::STAND_IN);
+    let edit = |file: &str| json!({"tool_name":"Edit","tool_input":{"file_path":file}});
+    let hook = |event: &str, mut body: serde_json::Value| {
+        body["cwd"] = json!(a.repo);
+        body["session_id"] = json!("other");
+        body["hook_event_name"] = json!(event);
+        common::claude_hook(&a.d, other, &body);
+    };
+    a.hook("UserPromptSubmit", json!({"prompt":"write"}));
+    hook("UserPromptSubmit", json!({"prompt":"write"}));
+    std::fs::write(a.repo.join("own.txt"), "first").unwrap();
+    a.hook("PostToolUse", edit("own.txt"));
+    std::fs::write(a.repo.join("a.txt"), "first").unwrap();
+    a.hook("PostToolUse", edit("a.txt"));
+    std::fs::write(a.repo.join("a.txt"), "second").unwrap();
+    hook("PostToolUse", edit("a.txt"));
+    hook("Stop", json!({}));
+    a.hook("Stop", json!({}));
+    let model = a.c.wait_model(Duration::from_secs(5), |m| {
+        m.turns.len() == 2 && m.turns.values().all(|t| t.changed().is_some())
+    });
+
+    let turn = model
+        .turns
+        .values()
+        .find(|t| t.session == a.session)
+        .unwrap()
+        .id;
+    let restore = plan(&mut a, turn);
+    assert_eq!(restore.files, paths(&["own.txt"]));
+    assert_eq!(restore.shared, paths(&["a.txt"]));
+    let forced = a.c.command(Command::TurnRestore {
+        turn,
+        files: paths(&["a.txt"]),
+        place: None,
+    });
+    assert!(forced.is_err(), "{forced:?}");
+    assert_eq!(a.read("a.txt").as_deref(), Some("second"));
 }
 
 #[test]

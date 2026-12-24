@@ -941,6 +941,9 @@ enum JobFor {
         /// What to show once it opens.
         after: After,
     },
+    /// Show the agent taking over the chat in this pane, if it still has
+    /// focus.
+    HandOff { from: PaneId },
     /// A custom command: name it if it fails.
     Command(String),
     /// An image kept for a paste: paste its path into `pane`.

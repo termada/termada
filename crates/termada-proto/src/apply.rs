@@ -59,6 +59,9 @@ impl Model {
             | Event::SessionTitled { .. }
             | Event::SessionBaseChosen { .. }
             | Event::SessionPinned { .. }
+            | Event::SessionGrouped { .. }
+            | Event::SessionSlept { .. }
+            | Event::SessionWakesItself { .. }
             | Event::SessionSnoozed { .. }
             | Event::SessionSettled { .. }
             | Event::SessionQuiet { .. }
@@ -89,6 +92,7 @@ impl Model {
             | Event::TurnEnded { .. }
             | Event::TurnCheckpointed { .. }
             | Event::TurnSummarized { .. }
+            | Event::TurnChangesUnavailable { .. }
             | Event::TurnRestored { .. }
             | Event::CheckpointsPruned { .. }
             | Event::TurnRestoreUndone { .. }

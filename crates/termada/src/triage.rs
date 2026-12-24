@@ -49,13 +49,24 @@ pub struct TriageArgs {
 pub fn run(args: TriageArgs) -> anyhow::Result<()> {
     let paths = Paths::resolve()?;
     let mut client = running_daemon(&paths, "termada triage");
-    let model = client.as_mut().and_then(|c| c.model().ok());
-    let report = doctor_report(&paths, client.as_mut(), model.as_ref());
+    let read = client.as_mut().map(Client::model);
+    let report = doctor_report(&paths, client.as_mut(), read.as_ref());
+    let model = match read {
+        Some(Ok(model)) => Some(model),
+        Some(Err(e)) => {
+            println!("The daemon is running, but its projects cannot be read: {e}");
+            None
+        }
+        None => {
+            println!("The daemon is not running.");
+            None
+        }
+    };
     let target = match (&args.target, &model) {
         (Some(target), Some(model)) => Some(crate::agent::resolve(model, target)?),
         (Some(_), None) => {
             return Err(anyhow!(
-                "the daemon is not running, so no pane can be named; \
+                "no pane can be named without the daemon's projects; \
                  `termada triage --files-only` still writes the facts"
             ));
         }
@@ -91,7 +102,7 @@ pub fn run(args: TriageArgs) -> anyhow::Result<()> {
                 .map(|kind| start(client, model, beside, kind, &ask))
         }
         (false, None, _) | (false, _, None) => {
-            println!("The daemon is not running, so no agent was started.");
+            println!("No agent was started.");
             None
         }
         (true, ..) => None,

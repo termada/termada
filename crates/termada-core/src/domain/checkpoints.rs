@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use termada_proto::{
-    Checkpoint, Command, CommandError, Event, Model, Restore, SessionId, Turn, TurnId,
+    Checkpoint, Command, CommandError, Event, Model, Restore, SessionId, Turn, TurnId, TurnPlace,
 };
 
 use super::invalid;
@@ -36,8 +36,8 @@ pub struct Restorable {
 /// The start checkpoint of a turn in the worktree `place` (absent, the one
 /// review follows) and what restoring it may write: every file it and the
 /// session's later turns changed there. With another agent in the same
-/// worktree, only those the agent's own edit tools wrote, since the rest
-/// may be the other agent's.
+/// worktree, only those the agent's own edit tools wrote and the other did
+/// not, since the rest may be the other agent's.
 pub fn restorable(
     model: &Model,
     turn: TurnId,
@@ -96,17 +96,22 @@ pub fn restorable(
         .collect();
     counted.sort();
     counted.dedup();
-    let shared = shares_worktree(model, t, &start.top);
-    let mut files = authored.clone();
-    if !shared {
+    let others: Vec<(&Turn, &TurnPlace)> = sharing_turns(model, t, &start.top).collect();
+    let (mut files, mut shared): (Vec<PathBuf>, Vec<PathBuf>) = authored
+        .iter()
+        .cloned()
+        .partition(|path| !others.iter().any(|(o, place)| may_write(o, place, path)));
+    let mut unreported = Vec::new();
+    if others.is_empty() {
         files.extend(counted.iter().cloned());
         files.sort();
+        if t.reported() {
+            unreported = counted;
+        }
+    } else {
+        shared.extend(counted);
+        shared.sort();
     }
-    let (unreported, shared) = match (shared, t.reported()) {
-        (true, _) => (Vec::new(), counted),
-        (false, true) => (counted, Vec::new()),
-        (false, false) => (Vec::new(), Vec::new()),
-    };
     Ok(Restorable {
         start,
         files,
@@ -116,15 +121,32 @@ pub fn restorable(
     })
 }
 
-/// Whether an agent of another session changed files in the worktree at
-/// `top`, or is at work there, since `t` started.
-fn shares_worktree(model: &Model, t: &Turn, top: &Path) -> bool {
-    model.turns.values().any(|o| {
-        o.session != t.session
-            && o.ended_ms.is_none_or(|end| end >= t.started_ms)
-            && o.place(top)
-                .is_some_and(|p| p.files.is_none() || p.changed() > 0)
-    })
+/// Turns of other sessions that changed files in the worktree at `top`, or
+/// are at work there, since `t` started, each with its place there.
+fn sharing_turns<'a>(
+    model: &'a Model,
+    t: &'a Turn,
+    top: &'a Path,
+) -> impl Iterator<Item = (&'a Turn, &'a TurnPlace)> {
+    model
+        .turns
+        .values()
+        .filter(|o| o.session != t.session && o.ended_ms.is_none_or(|end| end >= t.started_ms))
+        .filter_map(move |o| Some((o, o.place(top)?)))
+        .filter(|(_, place)| place.files.is_none() || place.changed() > 0)
+}
+
+/// Whether `turn` may have written `path` in its `place`. Its counted files
+/// include what others wrote there meanwhile, so they decide only when its
+/// agent does not report its own edits.
+fn may_write(turn: &Turn, place: &TurnPlace, path: &Path) -> bool {
+    if turn.reported() {
+        return turn.authored.binary_search(&place.top.join(path)).is_ok();
+    }
+    place
+        .files
+        .as_ref()
+        .is_none_or(|files| files.iter().any(|f| f.path == path))
 }
 
 /// The newest end checkpoint of `turn` and its session's later turns in

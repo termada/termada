@@ -479,14 +479,17 @@ impl Screen {
         })
     }
 
-    /// The sidebar's current workspace: the row that carries its close
-    /// mark `×`, read as the state mark and then the label.
+    /// The project the sidebar marks as on screen: the marked row, or the
+    /// project heading above it.
     pub fn current_workspace(&self) -> Option<String> {
-        self.lines().iter().find_map(|l| {
-            let row = l.split('│').next()?.trim_end().strip_suffix('×')?.trim();
-            row.split_once(' ')
-                .map(|(_, label)| label.trim().to_owned())
-        })
+        let lines = self.lines();
+        let rows: Vec<&str> = lines.iter().filter_map(|l| l.split('│').next()).collect();
+        let marked = rows.iter().position(|r| r.starts_with('▎'))?;
+        // A heading ends in its `+`, after its name.
+        let heading = rows[..=marked].iter().rev().find(|r| r.contains(" + "))?;
+        let label = heading.trim_start_matches('▎').trim_start();
+        let name = label.split("  ").next()?;
+        Some(name.trim().to_owned())
     }
 
     pub fn has_line(&self, text: &str) -> bool {
@@ -844,18 +847,6 @@ pub fn claude_hook(d: &Daemon, pane: PaneId, payload: &serde_json::Value) -> Str
 pub struct InnerHome(pub tempfile::TempDir);
 
 impl InnerHome {
-    /// A home whose windows start on the Attention order, which lists
-    /// workspaces in their own section, for tests that read that list.
-    pub fn listing_workspaces() -> Self {
-        let home = Self(home());
-        std::fs::write(
-            home.path().join("config.toml"),
-            "[ui]\nagent_panel_sort = \"priority\"\n",
-        )
-        .unwrap();
-        home
-    }
-
     pub fn path(&self) -> &Path {
         self.0.path()
     }

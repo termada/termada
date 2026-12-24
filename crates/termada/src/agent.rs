@@ -25,7 +25,7 @@ use termada_proto::{
     now_ms,
 };
 
-use crate::client::{Client, by_prefix, print_json};
+use crate::client::{Client, by_prefix, matching_id, print_json};
 use crate::script;
 pub(crate) use output::show;
 use output::{
@@ -34,8 +34,8 @@ use output::{
 pub(crate) use search::find;
 use search::print_found;
 pub(crate) use workers::{
-    Inbox, POLL, SETTLED, START_MS, WaitResult, format_inbox, limit, message, poll_inbox, prompt,
-    read_inbox, start, wait_for, wait_for_or_inbox, words,
+    Inbox, POLL, SETTLED, SHOWN_MS, START_MS, WaitResult, delivery, format_inbox, limit, message,
+    poll_inbox, prompt, read_inbox, start, wait_for, wait_for_or_inbox, words,
 };
 
 /// Delivery mode for `termada agent message` when the target is working.
@@ -224,6 +224,13 @@ pub enum AgentCmd {
         /// The result.
         json: String,
     },
+    /// Hand this pane's chat to another agent, in a tab of its own.
+    Handoff(crate::mcp::handoff::Offer),
+    /// Read a page of the chat another agent handed to this pane's, as JSON.
+    ReadHandoff(crate::mcp::handoff::Read),
+    /// Take over the chat handed to this pane's agent, once it read all of
+    /// it, and settle the original.
+    AcceptHandoff,
     /// Start an agent in a pane at its shell prompt, named NAME, and wait
     /// until it is ready for a prompt. The pane takes the name. Refused when
     /// a program is in front of the shell.
@@ -447,6 +454,9 @@ pub(crate) struct AgentRow {
     pub(crate) name: Option<String>,
     pub(crate) agent: String,
     pub(crate) status: Status,
+    /// The name of the group it is in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) group: Option<String>,
     pub(crate) pane: String,
     session: String,
     workspace: String,
@@ -466,6 +476,7 @@ pub(crate) fn row(model: &Model, pane: PaneId) -> Option<AgentRow> {
         name: p.label.clone(),
         agent: session.agent.clone()?,
         status: status(session),
+        group: session.group.as_ref().map(|g| g.name.clone()),
         pane: pane.to_string(),
         session: session.id.to_string(),
         workspace: model.workspace_of(pane)?.to_string(),
@@ -544,9 +555,19 @@ pub(crate) fn resolve(model: &Model, target: &str) -> anyhow::Result<PaneId> {
     Ok(pane)
 }
 
+fn missing(target: &str) -> anyhow::Error {
+    anyhow!("no agent, pane or session with ID {target}; list them with `termada agent list`")
+}
+
 /// The pane `target` names: a pane's name, a pane ID or the start of one,
 /// or a session ID. Fails when a name is on two panes.
 pub(crate) fn find_pane(model: &Model, target: &str) -> anyhow::Result<PaneId> {
+    matching_pane(model, target)?.ok_or_else(|| missing(target))
+}
+
+/// As [`find_pane`], but `None` when nothing here is called `target`, so it
+/// may be on another machine.
+pub(crate) fn matching_pane(model: &Model, target: &str) -> anyhow::Result<Option<PaneId>> {
     let named: Vec<PaneId> = script::pane_order(model)
         .into_iter()
         .filter(|p| {
@@ -557,7 +578,7 @@ pub(crate) fn find_pane(model: &Model, target: &str) -> anyhow::Result<PaneId> {
         })
         .collect();
     match named.as_slice() {
-        [one] => Ok(*one),
+        [one] => Ok(Some(*one)),
         [] => by_id(model, target),
         many => {
             let ids: Vec<String> = many.iter().map(ToString::to_string).collect();
@@ -570,7 +591,7 @@ pub(crate) fn find_pane(model: &Model, target: &str) -> anyhow::Result<PaneId> {
 }
 
 /// The pane a pane ID (or its start) or a session ID names.
-fn by_id(model: &Model, target: &str) -> anyhow::Result<PaneId> {
+fn by_id(model: &Model, target: &str) -> anyhow::Result<Option<PaneId>> {
     if target.is_empty() {
         return Err(anyhow!(
             "the target is empty; name an agent, pane, or session"
@@ -579,15 +600,9 @@ fn by_id(model: &Model, target: &str) -> anyhow::Result<PaneId> {
     if let Ok(session) = SessionId::from_str(target)
         && let Some(s) = model.sessions.get(&session)
     {
-        return Ok(s.pane);
+        return Ok(Some(s.pane));
     }
-    by_prefix(
-        model.panes.keys().map(|p| (p.to_string(), p)),
-        target,
-        "agent, pane or session",
-        "termada agent list",
-    )
-    .copied()
+    Ok(matching_id(model.panes.keys().map(|p| (p.to_string(), p)), target)?.copied())
 }
 
 /// Runs an `agent` command.
@@ -762,6 +777,25 @@ pub fn run(cmd: AgentCmd) -> anyhow::Result<()> {
             println!("{}", leads::submit(&paths, &mut client, pane, json)?);
             Ok(())
         }
+        AgentCmd::Handoff(_) | AgentCmd::ReadHandoff(_) | AgentCmd::AcceptHandoff => {
+            use crate::mcp::handoff;
+            let asked = match &cmd {
+                AgentCmd::Handoff(asked) => asked.pane,
+                _ => None,
+            };
+            let pane = asked
+                .or_else(|| own_pane(&paths))
+                .ok_or_else(|| anyhow!("run this in the agent's own pane"))?;
+            println!(
+                "{}",
+                match cmd {
+                    AgentCmd::Handoff(asked) => handoff::offer(&mut client, pane, asked)?,
+                    AgentCmd::ReadHandoff(asked) => handoff::read(&model, pane, &asked)?,
+                    _ => handoff::accept(&mut client, pane)?,
+                }
+            );
+            Ok(())
+        }
         AgentCmd::Start {
             name,
             kind,
@@ -771,7 +805,7 @@ pub fn run(cmd: AgentCmd) -> anyhow::Result<()> {
             scope,
             json,
         } => {
-            let pane = by_id(&model, &pane)?;
+            let pane = by_id(&model, &pane)?.ok_or_else(|| missing(&pane))?;
             if scope.is_some() {
                 limit(&mut client, pane)?;
             }

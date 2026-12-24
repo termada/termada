@@ -152,8 +152,14 @@ A pane made while no window shows it, as by a script, starts at
 `[server]` `headless_cols` by `headless_rows` (80 by 24 by default) and
 takes a window's size once one shows it. After the machine restarts,
 agents resume their conversations one at a time,
-`[session]` `startup_per_agent_delay_ms` apart (3000 by default);
-`resume_agents_on_restore = false` gives their panes a shell instead.
+`[session]` `startup_per_agent_delay_ms` apart (3000 by default).
+With `resume_agents_on_restore = "on_demand"` they wait instead: press
+Enter in a pane, or run `termada pane restart <pane>`, to resume its agent.
+`"shell"` gives their panes a shell. `true` and `false` still work, for
+`"auto"` (the default) and `"shell"`. `sleep_after_minutes` ends agents
+idle that long until their chats are resumed or messaged; 0 (the default)
+never does ([Sleeping chats](use.md)). A sleeping chat
+stays asleep when the machine restarts.
 `resume_programs_on_restore = false` stops programs from resuming
 themselves ([Programs that say how they resume](agents.md#programs-that-say-how-they-resume)).
 
@@ -178,16 +184,14 @@ Agent rows take `state_icon`, `state_text`, `machine`, `workspace`,
 `tab`, `pane`, `agent`, `terminal_title` and `terminal_title_stripped`;
 space rows take `state_icon`, `state_text`, `workspace`, `branch` and
 `git_status`. A token's `fg`, `bold` and `dim` change only that token.
-Agent layouts apply in the Recent and Attention orders, where each agent
-has a row of its own; in the Projects order an agent keeps its one line
-under its project. A `$name` token shows the value a plugin last reported under that name, with
+Agent layouts apply in the Inbox. In Projects an agent keeps its one line
+under its project, and space rows lay out the projects. A `$name` token shows the value a plugin last reported under that name, with
 `pane.report_metadata` for an agent row or `workspace.report_metadata` for
 a space row, until its `ttl_ms` runs out.
 
-A plugin can also set a view on the agents list with `agent.view.set`. In
-the Attention and Recent orders the list then shows only the agents its
-filter keeps, in its order, and the heading shows its label; the Projects
-order is unchanged. `agent.view.clear` takes it off, and it goes too when
+A plugin can also set a view on the Inbox with `agent.view.set`. It then
+shows only the agents its filter keeps, in its order, and the tab shows its
+label; Projects is unchanged. `agent.view.clear` takes it off, and it goes too when
 the plugin that set it is turned off or removed.
 
 `[ui] tab_bar_right` lists what the tab row shows at its right end:

@@ -234,6 +234,7 @@ impl Core {
         match self.store.model().await {
             Ok(model) => {
                 let job = Job::Repack {
+                    queue: self.runtime.checkpoints.clone(),
                     read,
                     kept: crate::domain::checkpoints_of(&model),
                     dropped,

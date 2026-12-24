@@ -1,6 +1,7 @@
 //! The daemon connection every command-line command uses, and the
 //! helpers they share to print and to find what they name.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::OnceLock;
@@ -182,6 +183,24 @@ impl Client {
         }
     }
 
+    /// Asks every one of `queries` at once and returns the answers in the
+    /// same order, so a far daemon costs one round trip.
+    pub(crate) fn query_all(&mut self, queries: Vec<Query>) -> anyhow::Result<Vec<QueryReply>> {
+        let mut ids = Vec::with_capacity(queries.len());
+        for query in queries {
+            let id = CommandId::new();
+            self.conn.send(&ClientMsg::Query { id, query })?;
+            ids.push(id);
+        }
+        let mut answers = HashMap::with_capacity(ids.len());
+        while answers.len() < ids.len() {
+            if let ServerMsg::QueryResult { id, result } = self.next()? {
+                answers.insert(id, result?);
+            }
+        }
+        Ok(ids.iter().filter_map(|id| answers.remove(id)).collect())
+    }
+
     /// Asks the attached terminal client to show something, or to detach.
     /// Fails when what it names does not exist or no client is attached.
     pub(crate) fn steer(&mut self, steer: Steer) -> anyhow::Result<()> {
@@ -272,13 +291,23 @@ pub(crate) fn by_prefix<'m, T>(
     what: &str,
     list: &str,
 ) -> anyhow::Result<&'m T> {
+    matching_id(items, text)?
+        .ok_or_else(|| anyhow!("no {what} with ID {text}; list them with `{list}`"))
+}
+
+/// The one item whose ID is `text` or starts with it; `None` when no ID
+/// does, and an error when several do.
+pub(crate) fn matching_id<'m, T>(
+    items: impl IntoIterator<Item = (String, &'m T)>,
+    text: &str,
+) -> anyhow::Result<Option<&'m T>> {
     let hits: Vec<(String, &T)> = items
         .into_iter()
         .filter(|(id, _)| id.starts_with(text))
         .collect();
     match hits.as_slice() {
-        [(_, one)] => Ok(one),
-        [] => Err(anyhow!("no {what} with ID {text}; list them with `{list}`")),
+        [(_, one)] => Ok(Some(*one)),
+        [] => Ok(None),
         many => Err(anyhow!(
             "{text} could be any of {}; give more of the ID",
             many.iter()

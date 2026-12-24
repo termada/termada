@@ -54,7 +54,7 @@ pub fn connect(bin: &Path, agents: &[String]) -> Result<JobDone, String> {
 
 /// Runs `bin connect` for `agents`; when it fails, why, in its own words.
 pub fn run(bin: &Path, agents: &[String]) -> Result<(), String> {
-    crate::run_cli(bin, "connect", agents)
+    crate::run_cli(bin, "connect", agents, Vec::new())
         .map(drop)
         .map_err(|why| {
             format!(

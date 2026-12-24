@@ -1,0 +1,9 @@
+folder = ".gemini/antigravity-cli"
+file = "brain/{id}/.system_generated/logs/transcript_full.jsonl"
+# The rest of a prompt is the time, the open files and changed settings.
+prompt_tag = "USER_REQUEST"
+
+[store.lines]
+role = "/type"
+content = "/content"
+roles = { USER_INPUT = "user", PLANNER_RESPONSE = "assistant" }

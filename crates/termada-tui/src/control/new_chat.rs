@@ -123,23 +123,43 @@ pub fn open_on(view: &mut ClientView, name: &str) -> Vec<Effect> {
     opened(view, nc)
 }
 
+/// Opens the agent picker to hand the focused chat to another agent.
+pub fn open_hand_off(view: &mut ClientView) -> Vec<Effect> {
+    let Some((pane, machine)) = view.focused_session().and_then(|s| {
+        let machine = crate::projects::machine_name(view, view.model.workspace_of(s.pane)?)?;
+        new_chat::can_hand_off(view, s).then(|| (s.pane, machine.to_owned()))
+    }) else {
+        view.message = Some("no chat here that Termada can hand off".into());
+        return Vec::new();
+    };
+    let mut nc = NewChat::new(String::new());
+    nc.machine = Some(machine);
+    nc.hand_off = Some(pane);
+    open_picker(view, &mut nc);
+    view.overlay = Some(Overlay::NewChat(Box::new(nc)));
+    ask_tools(view)
+}
+
+/// Asks the machines that have not said which agents they have yet.
+fn ask_tools(view: &ClientView) -> Vec<Effect> {
+    view.machines
+        .iter()
+        .filter(|m| !view.tools.contains_key(&m.name))
+        .map(|m| {
+            Effect::NewChat(NewChatJob::Tools {
+                machine: m.name.clone(),
+            })
+        })
+        .collect()
+}
+
 fn opened(view: &mut ClientView, mut nc: NewChat) -> Vec<Effect> {
     nc.cursor = new_chat::start_cursor(view, &nc, &new_chat::rows(view, &nc));
     let mut effects = vec![
         Effect::NewChat(NewChatJob::FindMachines),
         Effect::NewChat(NewChatJob::Recent),
     ];
-    // Machines that have not said which agents they have yet.
-    effects.extend(
-        view.machines
-            .iter()
-            .filter(|m| !view.tools.contains_key(&m.name))
-            .map(|m| {
-                Effect::NewChat(NewChatJob::Tools {
-                    machine: m.name.clone(),
-                })
-            }),
-    );
+    effects.extend(ask_tools(view));
     effects.extend(listing(view, &nc));
     view.overlay = Some(Overlay::NewChat(Box::new(nc)));
     effects
@@ -465,6 +485,11 @@ fn agent_key(view: &mut ClientView, mut nc: NewChat, key: &KeyInput) -> Vec<Effe
             .unwrap_or(0)
     };
     match key.code {
+        KeyCode::Esc if nc.hand_off.is_some() => {
+            view.overlay = None;
+            return Vec::new();
+        }
+        KeyCode::Left | KeyCode::Right if nc.hand_off.is_some() => {}
         KeyCode::Esc | KeyCode::Left => nc.page = NewChatPage::Projects,
         KeyCode::Right => {
             if let Some(AgentRow::Agent(kind @ AgentKind::Agent(_))) = rows.get(at) {
@@ -505,6 +530,11 @@ fn agent_key(view: &mut ClientView, mut nc: NewChat, key: &KeyInput) -> Vec<Effe
 /// chat starts at the list's highlighted row, after installing it there
 /// when it is missing; when Termada cannot install it, the picker says why.
 fn agent_chosen(view: &mut ClientView, mut nc: NewChat, kind: AgentKind) -> Vec<Effect> {
+    if let (Some(pane), AgentKind::Agent(agent)) = (nc.hand_off, kind) {
+        view.overlay = None;
+        view.tell(format!("Handing this chat to {}…", kind.label()));
+        return vec![Effect::HandOff(pane, agent)];
+    }
     let machine = new_chat::chat_machine(view, &nc).unwrap_or_default();
     if let AgentKind::Agent(agent) = kind
         && let Some(tool) = view

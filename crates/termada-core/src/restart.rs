@@ -12,7 +12,7 @@ use std::time::Duration;
 use crate::store::Store;
 use termada_agents::Environment;
 use termada_agents::resume::{SessionRef, continue_argv, fresh_argv, resume_argv};
-use termada_proto::{CommandId, Event, Model, PaneId, PaneStatus, Session};
+use termada_proto::{Command, CommandId, Event, ExitReason, Model, PaneId, PaneStatus, Session};
 use termada_support::process::{self, ENDINGS};
 
 use crate::core::Runtime;
@@ -49,6 +49,69 @@ pub async fn restart(
     };
     let events = crate::recovery::restarted_as(&model, p, program);
     let _ = facts.send(Fact::Asked { by: asked, events });
+}
+
+/// Ends `pane`'s idle agent and leaves its chat waiting to resume, or says
+/// why ending it now would lose something.
+pub async fn sleep(
+    runtime: Runtime,
+    store: Store,
+    facts: Facts,
+    asked: CommandId,
+    pane: PaneId,
+) -> Result<(), String> {
+    let agent = runtime
+        .panes
+        .get(pane)
+        .and_then(|handle| handle.agent_pid())
+        .ok_or("its agent is not in front of its shell")?;
+    let model = store
+        .model()
+        .await
+        .map_err(|e| crate::unreadable(&e).to_string())?;
+    let session = model.session_in(pane).ok_or("the pane closed")?;
+    let id = session.id;
+    if !crate::tools::box_empty(&runtime.panes, pane, session.last_change_ms).await {
+        return Err("text typed to its agent is not sent yet".into());
+    }
+    let env = crate::blocking(move || {
+        let session = model.session_in(pane).ok_or("the pane closed")?;
+        let env = start_env(termada_agents::environ(agent), Some(session))?;
+        if session.resume_argv.is_none()
+            || crate::chat::saved_at(session, var_in(env.as_ref())).is_none()
+        {
+            return Err("Termada cannot find its saved conversation to resume it from".into());
+        }
+        if let Some(command) = crate::processes::left_running(&model, pane, agent) {
+            return Err(format!("`{command}` still runs in it"));
+        }
+        Ok(env)
+    })
+    .await?;
+    // The user or a message may have reached it during those checks.
+    let model = store
+        .model()
+        .await
+        .map_err(|e| crate::unreadable(&e).to_string())?;
+    crate::domain::decide(&model, &Command::PaneSleep { pane }, crate::now_ms())
+        .map_err(|e| e.to_string())?;
+    if !end_program(&runtime, &store, pane).await {
+        return Err("its program did not end".into());
+    }
+    if let Some(env) = env {
+        runtime.carried.keep(pane, env);
+    }
+    let events = vec![
+        Event::PaneExited {
+            pane,
+            code: None,
+            reason: ExitReason::WaitingToResume,
+        },
+        Event::SessionSlept { session: id },
+    ];
+    facts
+        .send(Fact::Asked { by: asked, events })
+        .map_err(|_| "Termada is stopping".into())
 }
 
 /// What a pane runs when it starts again.

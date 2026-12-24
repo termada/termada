@@ -75,6 +75,7 @@ impl Shown {
             exited: screen.exited,
             history: screen.history,
             alt_screen: screen.alt_screen,
+            reflow_alt: screen.reflow_alt,
             images: screen.images.clone(),
             number: 0,
             base: 0,
@@ -291,6 +292,7 @@ mod tests {
             exited: None,
             history: 0,
             alt_screen: false,
+            reflow_alt: false,
             images: Vec::new(),
         }
     }

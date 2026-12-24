@@ -13,7 +13,7 @@ use crate::store::Store;
 use jiff::Timestamp;
 use termada_agents::Environment;
 use termada_agents::saving::{self, SavingRecord};
-use termada_proto::{CommandId, KeyCode, KeyInput, Model, PaneId, PaneStatus, Session};
+use termada_proto::{CommandId, Model, PaneId, PaneStatus, Session};
 use tokio::time::Instant;
 
 use crate::core::Runtime;
@@ -94,7 +94,7 @@ async fn compact(
     tokio::time::sleep(SETTLE).await;
     let session = wait_idle(runtime, store, pane).await?;
     let since = Timestamp::now();
-    type_compact(runtime, pane).await?;
+    type_compact(runtime, store, &session).await?;
     wait_compacted(store, pane, &env, since).await?;
     let (recorded, written) = tokio::sync::oneshot::channel();
     let _ = facts.send(Fact::Saving {
@@ -160,14 +160,9 @@ pub(crate) async fn pane_input_empty(
 }
 
 /// Types `/compact` into the agent, then presses Enter.
-async fn type_compact(runtime: &Runtime, pane: PaneId) -> Result<(), String> {
-    let sent = |cmd: PaneCmd| {
-        runtime
-            .panes
-            .get(pane)
-            .is_some_and(|handle| handle.send(cmd))
-    };
-    let typed = sent(PaneCmd::Text {
+async fn type_compact(runtime: &Runtime, store: &Store, session: &Session) -> Result<(), String> {
+    let handle = runtime.panes.get(session.pane).ok_or("the pane closed")?;
+    let typed = handle.send(PaneCmd::Text {
         text: "/compact".to_owned(),
         now: true,
     });
@@ -175,10 +170,7 @@ async fn type_compact(runtime: &Runtime, pane: PaneId) -> Result<(), String> {
         return Err("the pane closed".into());
     }
     tokio::time::sleep(TYPE_PAUSE).await;
-    if !sent(PaneCmd::Keys(vec![KeyInput::press(KeyCode::Enter)])) {
-        return Err("the pane closed".into());
-    }
-    Ok(())
+    crate::core::submit(store, &handle, session.pane, session.id).await
 }
 
 /// Waits until `pane`'s transcript holds its conversation from a

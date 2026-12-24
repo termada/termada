@@ -246,6 +246,12 @@ card has three sections:
     to edit before sending.
   - **Code**: unified pull request diff with folder-grouped file tree, `/`
     path filter, sticky file headers, and line wrapping (`W`).
+  - **Checks**: `c`, or a click on a GitHub Actions check, shows its run
+    over the sub-tabs: every job and step, open at the first step that
+    failed, with the end of its log. `↑` `↓` pick a step and `enter` reads
+    its log, `s` sends a failed step's log to the agent's queue, `R` reruns
+    the failed jobs after asking, and `esc` goes back. A run that is still
+    going refreshes every five seconds. Other checks open in the browser.
   - Header controls adapt to the PR's GitHub state (`Squash and merge`,
     `Enable auto-merge`, `Ready for review`, `Resolve conflicts`, overflow
     menu `.`), with inline confirmations inside the side panel so the agent's
@@ -275,12 +281,12 @@ and `w` shows any other repository the turn changed.
 the worktree on screen, shell edits included, to how they were before the
 turn. The question lists the files and warns when `HEAD` moved or a file
 changed since the agent finished. When another agent worked in the same
-worktree, only the files this agent's edit tools wrote are restored. Files
-git ignores have no saved copy and stay as they are. Other worktrees the
-turn changed are named, and `w` switches to them to restore them too. The
-worktree is saved first, so `U` undoes the restore, and a Claude agent is
-told which files changed with its next prompt. Restoring waits while the
-agent is in a turn.
+worktree, only the files this agent's edit tools wrote are restored, and
+not those the other agent wrote too. Files git ignores have no saved copy
+and stay as they are. Other worktrees the turn changed are named, and `w`
+switches to them to restore them too. The worktree is saved first, so `U`
+undoes the restore, and a Claude agent is told which files changed with its
+next prompt. Restoring waits while the agent is in a turn.
 
 `E` does the same and puts the turn's prompt back in the agent's input,
 unsent, to edit and send. The conversation stays as it was: agents have no
@@ -330,6 +336,10 @@ A shell edit appears under
 **also changed** because the hook names the folder without identifying
 each file the command wrote. A script that changes folders internally or
 writes elsewhere can still change files outside the turn's snapshots.
+
+When a snapshot fails, or the daemon stops before a turn is counted, the
+turn says **changes unavailable** instead of showing an older diff or edits
+made after it. The daemon log says what failed.
 
 Every agent has turns. A connected agent that reports turns (see
 [Agents](agents.md#connecting-agents)) reports them with the prompt and the

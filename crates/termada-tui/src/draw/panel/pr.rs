@@ -23,6 +23,8 @@ use crate::view::ClientView;
 /// What a mouse click inside the PR Preview body hits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PrHit {
+    /// Look into a GitHub Actions check.
+    Check(termada_proto::checks::Target),
     /// Open the PR itself on GitHub (from the header crumb).
     OpenBrowser,
     /// Open the selected Timeline item (or PR fallback) on GitHub.
@@ -624,7 +626,9 @@ pub fn hit(view: &ClientView, area: Rect, panel: &Panel, pr_tab: &PrTab, at: Pos
             if chip.rect.contains(at)
                 && let Some(url) = &chip.url
             {
-                return PrHit::OpenUrl(url.clone());
+                return pr
+                    .and_then(|pr| termada_proto::checks::Target::from_link(&pr.url, url))
+                    .map_or_else(|| PrHit::OpenUrl(url.clone()), PrHit::Check);
             }
         }
         if l.btn_send.is_some_and(|r| r.contains(at)) {
@@ -720,6 +724,9 @@ pub fn draw(buf: &mut Buffer, area: Rect, view: &ClientView, panel: &Panel, curs
     let Some(pr_tab) = panel.pr.as_ref() else {
         return centred(buf, area, "No pull request selected.", dim());
     };
+    if let Some(checks) = &pr_tab.checks {
+        return super::checks::draw(buf, area, view, checks);
+    }
     let reply = current_reply(view, panel);
     let pr = reply.and_then(|r| r.pr.as_ref());
     let p = &view.palette;

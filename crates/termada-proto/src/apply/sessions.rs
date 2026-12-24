@@ -14,12 +14,13 @@ impl Model {
             } => {
                 if let Some(s) = self.sessions.get_mut(session) {
                     // A new occupant: nothing known about the previous agent
-                    // applies, but the user's pin and snooze on the row stay.
+                    // applies, but the user's pin, group and snooze on the row stay.
                     let fresh = Session::new(s.id, s.pane, *at_ms);
                     *s = Session {
                         agent: agent.clone(),
                         title: s.title.take(),
                         pinned: s.pinned,
+                        group: s.group.take(),
                         snoozed_until_ms: s.snoozed_until_ms,
                         pending: request_pending(&self.requests, *session),
                         // Naming the agent for the first time keeps what
@@ -42,6 +43,7 @@ impl Model {
                     if s.agent_session_id.is_some() && s.agent_session_id != *agent_session_id {
                         s.plan = None;
                         s.subagents.clear();
+                        s.history.clear();
                     }
                     s.agent_session_id.clone_from(agent_session_id);
                     s.agent_session_path.clone_from(agent_session_path);
@@ -120,6 +122,21 @@ impl Model {
             Event::SessionBaseChosen { session, base } => {
                 if let Some(s) = self.sessions.get_mut(session) {
                     s.review_base.clone_from(base);
+                }
+            }
+            Event::SessionGrouped { session, group } => {
+                if let Some(s) = self.sessions.get_mut(session) {
+                    s.group.clone_from(group);
+                }
+            }
+            Event::SessionSlept { session } => {
+                if let Some(s) = self.sessions.get_mut(session) {
+                    s.asleep = true;
+                }
+            }
+            Event::SessionWakesItself { session, wakes } => {
+                if let Some(s) = self.sessions.get_mut(session) {
+                    s.wakes_itself = Some(*wakes);
                 }
             }
             Event::SessionPinned { session, pinned } => {
