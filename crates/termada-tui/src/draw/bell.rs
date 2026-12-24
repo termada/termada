@@ -1,7 +1,7 @@
 //! The bell in the top-right corner at every width, and its list: a card
-//! under it on a desktop, the whole screen on a phone. The bell takes the
-//! colour of the most urgent unread item, with a small raised count; the
-//! list groups items by kind, each with a dot until read.
+//! under it on a desktop, the whole screen on a phone. The bell is dim until
+//! something is wrong, then in the colour of the most urgent, with a small
+//! raised count.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -14,25 +14,20 @@ use super::{fill, phone, popup, put, truncate};
 use crate::bell::{self, BellItem, BellKind};
 use crate::layout::{self, WidthClass};
 use crate::navigator::age;
-use crate::theme::{agent_icon, status_word};
-use crate::view::{ClientView, ConnectOffer, OfferKind, UpdateStage};
+use crate::view::{ClientView, ConnectOffer, OfferKind};
 
-/// The bell, a two-digit badge and the current build's mark.
+/// The bell and a two-digit badge.
 pub const WIDTH: u16 = 6;
 
 /// The desktop card's widest.
 const LIST_WIDTH: u16 = 64;
 
-const MARK_ALL: &str = "Mark all read";
-const FOOTER: &str = "↑↓ move · enter open · e settle · s snooze · r read · esc";
+const FOOTER: &str = "↑↓ move · enter open · esc close";
 /// The keys while an offer to connect agents is selected.
 const CONNECT_FOOTER: &str = "↑↓ move · enter connect · x not now · esc close";
 /// The keys while an offer to update agents is selected.
 const UPDATE_OFFER_FOOTER: &str = "↑↓ move · enter update · x not now · esc close";
-/// The keys while a Termada update item is selected.
-const SYSTEM_UPDATE_FOOTER: &str = "↑↓ move · enter update · esc close";
 const NOT_NOW: &str = "[ Not now ]";
-const UPDATE_NOW: &str = "[ Update now ]";
 
 /// Animated spinner frame derived from `now_ms`.
 pub(crate) fn spinner(now_ms: i64) -> &'static str {
@@ -92,25 +87,15 @@ pub fn on_sidebar(view: &ClientView) -> bool {
     view.width_class == WidthClass::Docked && super::tab_line(view) != layout::TabLine::Top
 }
 
-/// An item's mark and its colour: the state's icon, as the sidebar's
-/// rows draw it, `+` for agents to connect, or `!` for a machine.
+/// An item's mark and its colour: `+` for agents to connect, `↑` for agents
+/// to update, or `!`.
 fn mark(view: &ClientView, item: &BellItem) -> (&'static str, Color) {
     let p = view.palette;
-    let ui = &view.config.config.ui;
-    match (item.status, item.kind) {
-        (Some(status), _) => (
-            agent_icon(status, view.effective_icons(), ui.status_indicators),
-            p.status(status),
-        ),
-        (None, BellKind::SystemUpdate) => match view.update.as_ref().map(|u| u.stage) {
-            Some(UpdateStage::Available) => ("↑", p.green),
-            Some(UpdateStage::Updating) => (spinner(view.now_ms), p.accent),
-            Some(UpdateStage::Updated) => ("✓", p.green),
-            Some(UpdateStage::Differs) | None => ("↑", p.yellow),
-        },
-        (None, BellKind::Connect) => ("+", p.blue),
-        (None, BellKind::Updates) => ("↑", p.blue),
-        (None, _) => ("!", p.yellow),
+    match item.kind {
+        BellKind::Trouble => ("!", p.red),
+        BellKind::MachineLost => ("!", p.yellow),
+        BellKind::Connect => ("+", p.blue),
+        BellKind::Updates => ("↑", p.blue),
     }
 }
 
@@ -124,15 +109,15 @@ fn text_col(view: &ClientView) -> u16 {
     }
 }
 
-/// Draws the bell button: the bell, bright while anything is unread or
-/// the list is open, and a red badge with the unread count.
+/// Draws the bell button: the bell, bright while anything is wrong or the
+/// list is open, with the count beside it.
 pub fn draw_button(buf: &mut Buffer, screen: Rect, view: &ClientView) {
     let Some(rect) = button(view, screen) else {
         return;
     };
     let p = view.palette;
     let items = bell::items(view);
-    let unread = bell::unread(&items);
+    let wrong = bell::wrong(&items);
     let open = matches!(view.overlay, Some(crate::view::Overlay::Bell { .. }));
     let base = if view.width_class == WidthClass::Phone {
         Style::new().bg(p.panel_bg)
@@ -140,39 +125,24 @@ pub fn draw_button(buf: &mut Buffer, screen: Rect, view: &ClientView) {
         Style::new()
     };
     let nerd = view.effective_icons() == Icons::Nerd;
-    // The bell takes the colour of the most urgent thing unread.
-    let urgent = |kind| items.iter().any(|i| i.unread && i.kind == kind);
-    let colour = if urgent(BellKind::NeedsYou) {
-        p.peach
-    } else if urgent(BellKind::Failed) {
-        p.red
-    } else if urgent(BellKind::MachineLost) {
-        p.yellow
-    } else if unread > 0 || open {
-        p.text
-    } else {
-        p.overlay0
+    let colour = match items.first().filter(|i| i.wrong) {
+        Some(item) => mark(view, item).1,
+        None if open => p.text,
+        None => p.overlay0,
     };
     fill(buf, rect, " ", base);
-    let icon = match (nerd, unread > 0) {
+    let icon = match (nerd, wrong > 0) {
         (true, true) => "\u{f0f3}",
         (true, false) => "\u{f0a2}",
         (false, true) => "◆",
         (false, false) => "◇",
     };
     put(buf, rect, 1, icon, base.fg(colour));
-    if let Some(update) = items
-        .iter()
-        .find(|item| item.kind == BellKind::SystemUpdate)
-    {
-        let (symbol, colour) = mark(view, update);
-        put(buf, rect, WIDTH - 1, symbol, base.fg(colour));
-    }
-    if unread == 0 {
+    if wrong == 0 {
         return;
     }
     // A small raised count beside it, in the same colour.
-    let raised: String = unread
+    let raised: String = wrong
         .min(99)
         .to_string()
         .chars()
@@ -209,8 +179,6 @@ enum Line {
 pub struct BellLayout {
     /// The whole list.
     pub outer: Rect,
-    /// `Mark all read`.
-    pub mark_all: Rect,
     /// The close button, on a phone.
     pub close: Option<Rect>,
     /// Where the lines show.
@@ -307,13 +275,6 @@ pub fn layout(view: &ClientView, screen: Rect, cursor: usize) -> BellLayout {
         width: phone::BUTTON_WIDTH.min(inner.width),
         height: inner.height.min(2),
     });
-    let mark_end = close.map_or(inner.right().saturating_sub(1), |c| c.x.saturating_sub(1));
-    let mark_all = Rect {
-        x: mark_end.saturating_sub(layout::cols(MARK_ALL)),
-        y: inner.y,
-        width: layout::cols(MARK_ALL),
-        height: 1,
-    };
     let head = if phone { 3 } else { 2 };
     let foot = u16::from(!phone);
     let rows = Rect {
@@ -351,7 +312,6 @@ pub fn layout(view: &ClientView, screen: Rect, cursor: usize) -> BellLayout {
         .collect();
     BellLayout {
         outer,
-        mark_all,
         close,
         rows,
         footer,
@@ -413,16 +373,6 @@ pub fn draw_list(buf: &mut Buffer, screen: Rect, view: &ClientView, cursor: usiz
         s.base.add_modifier(Modifier::BOLD),
     );
     let items = bell::items(view);
-    let can_mark = items
-        .iter()
-        .any(|i| i.unread && matches!(i.kind, BellKind::Finished | BellKind::Failed));
-    put(
-        buf,
-        l.mark_all,
-        0,
-        MARK_ALL,
-        if can_mark { s.base.fg(p.blue) } else { s.dim },
-    );
     if let Some(close) = l.close {
         let button = Style::new().bg(p.surface0);
         fill(buf, close, " ", button);
@@ -461,7 +411,6 @@ pub fn draw_list(buf: &mut Buffer, screen: Rect, view: &ClientView, cursor: usiz
     );
     if let Some(footer) = l.footer {
         let keys = match items.get(cursor) {
-            Some(item) if item.kind == BellKind::SystemUpdate => SYSTEM_UPDATE_FOOTER,
             Some(item) => match bell::offer(view, item).map(|o| o.what) {
                 Some(OfferKind::Connect) => CONNECT_FOOTER,
                 Some(OfferKind::Update) => UPDATE_OFFER_FOOTER,
@@ -478,7 +427,7 @@ pub fn draw_list(buf: &mut Buffer, screen: Rect, view: &ClientView, cursor: usiz
         );
     }
     if items.is_empty() {
-        put(buf, l.rows, 1, "nothing needs you", s.dim);
+        put(buf, l.rows, 1, "nothing to look into", s.dim);
         return;
     }
     for (y, line) in (0u16..).zip(&l.lines) {
@@ -507,8 +456,8 @@ pub fn draw_list(buf: &mut Buffer, screen: Rect, view: &ClientView, cursor: usiz
     }
 }
 
-/// Line `part` of an item: its mark, title, age, and unread dot, then
-/// where it runs and what it says, with its state on the right.
+/// Line `part` of an item: its mark, title and age, then where it runs and
+/// what it says.
 fn draw_line(
     buf: &mut Buffer,
     line: Rect,
@@ -531,19 +480,14 @@ fn draw_line(
             .at_ms
             .map(|ms| age(view.now_ms, ms))
             .unwrap_or_default();
-        // The age, then two columns for the unread dot.
-        let right = if when.is_empty() && !item.unread {
-            1
-        } else {
-            layout::cols(&when) + 4
-        };
+        let right = layout::cols(&when) + 1;
         let room = Rect {
             width: line.width.saturating_sub(right + 1),
             ..line
         };
         let (mark, colour) = mark(view, item);
         put(buf, room, 1, mark, base.fg(colour));
-        let title = if item.unread {
+        let title = if item.wrong {
             base.fg(p.text).add_modifier(Modifier::BOLD)
         } else {
             base.fg(p.subtext0)
@@ -562,46 +506,14 @@ fn draw_line(
             &when,
             base.fg(p.overlay0),
         );
-        if item.unread {
-            put(
-                buf,
-                line,
-                line.width.saturating_sub(2),
-                "●",
-                base.fg(p.blue),
-            );
-        }
         return;
     }
     let mut end = line.width.saturating_sub(1);
-    if item.kind == BellKind::SystemUpdate
-        && view
-            .update
-            .as_ref()
-            .is_some_and(|u| u.stage == UpdateStage::Available)
-    {
-        let width = layout::cols(UPDATE_NOW);
-        let btn = Rect {
-            x: line.right().saturating_sub(width + 1).max(line.x),
-            width,
-            ..line
-        };
-        put(buf, btn, 0, UPDATE_NOW, s.selected);
-        end = btn.x.saturating_sub(line.x + 1);
-    }
     if let Some(offer) = bell::offer(view, item).filter(|o| !o.connecting) {
         let (yes, no) = offer_buttons(offer, line);
         put(buf, yes, 0, offer_label(offer), s.selected);
         put(buf, no, 0, NOT_NOW, base);
         end = yes.x.saturating_sub(line.x + 1);
-    }
-    if let Some(status) = item.status {
-        let word = status_word(status);
-        if !word.is_empty() {
-            let at = end.saturating_sub(layout::cols(word));
-            put(buf, line, at, word, base.fg(p.status(status)));
-            end = at.saturating_sub(1);
-        }
     }
     let rest: Vec<&str> = item
         .place

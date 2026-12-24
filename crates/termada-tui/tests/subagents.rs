@@ -67,7 +67,7 @@ fn subagents_list_right_under_their_session() {
     let shown = render(&view, 140, 40);
     assert!(shown.contains("↳ Explore"), "{shown}");
     // The sidebar is narrow: the long title is cut at its end.
-    assert!(shown.contains("↳ Plan · worktree fea…"), "{shown}");
+    assert!(shown.contains("↳ Plan · worktree feat…"), "{shown}");
 }
 
 #[test]

@@ -165,6 +165,10 @@ pub enum Command {
         keys: Vec<KeyInput>,
         /// Refuse unless the pane still shows this session.
         expect_session: Option<SessionId>,
+        /// Refuse while its agent waits on the user, whom these keys would
+        /// answer for. Daemons before protocol minor 43 press them anyway.
+        #[serde(default)]
+        unless_asking: bool,
     },
     /// Interrupt the agent in a pane: press Escape, taken as a person's
     /// Escape, so an agent that reports no interrupt reads as stopped.
@@ -212,6 +216,11 @@ pub enum Command {
         session: SessionId,
         /// Pinned or not.
         pinned: bool,
+    },
+    /// Put a session in a group, or take it out with `None`.
+    SessionGroup {
+        session: SessionId,
+        group: Option<crate::Group>,
     },
     /// Choose the base a session's branch review compares against, or go
     /// back to finding one with `None`.
@@ -276,7 +285,7 @@ pub enum Command {
         from: Option<PaneId>,
         /// The sender, when it runs on another machine.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        far: Option<crate::FarSender>,
+        far: Option<Box<crate::FarSender>>,
         /// What it says.
         text: String,
         /// How to deliver when the receiver is working (`auto` by default).
@@ -429,9 +438,25 @@ pub enum Command {
         scopes: Vec<crate::scope::ScopeRoot>,
         command: Box<Command>,
     },
+    /// Offer the chat in `from` to the idle agent in `to`, which reads it
+    /// before it takes over. Daemons from [`crate::HANDOFF_MINOR`] take it.
+    HandoffOffer {
+        from: PaneId,
+        to: PaneId,
+        handoff: Box<crate::Handoff>,
+        /// What to do next, in the words of whoever hands it over.
+        brief: String,
+    },
+    /// Take over the chat last offered to the agent in `pane`, and settle the
+    /// original. Refused when the original did anything since.
+    HandoffAccept { pane: PaneId },
     /// Start a pane's program again: an agent resumes its own conversation.
     /// Refused while the agent is busy.
     PaneRestart { pane: PaneId },
+    /// End a pane's idle agent and leave its chat waiting to resume, until
+    /// `PaneRestart` or a message starts it. Refused when anything would be
+    /// lost. Daemons from [`crate::SLEEP_MINOR`] take it.
+    PaneSleep { pane: PaneId },
     /// Give `pane`'s agent a conversation of its own: a copy of the
     /// thread of its conversation it wrote, or of `thread` (the ID of a
     /// thread's last record), which its agent then resumes. Two agents that

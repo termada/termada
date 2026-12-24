@@ -66,6 +66,83 @@ struct Open<'a> {
     machines: Vec<Option<&'a String>>,
 }
 
+/// The repository workspace `ws` is a checkout of: where it is fetched
+/// from, else its main checkout on this machine.
+fn repository(view: &ClientView, ws: WorkspaceId) -> Option<String> {
+    if let Some(url) = remote(view, ws) {
+        return Some(termada_review::git::remote_key(url));
+    }
+    let main = view.model.git.get(&ws)?.main.as_ref()?;
+    let machine = view.machine_of.get(&ws).map_or("", String::as_str);
+    Some(format!("{machine}:{}", main.display()))
+}
+
+/// True when the sidebar lists `a` and `b` under one project: they are one
+/// workspace, or checkouts of one repository.
+pub fn same_family(view: &ClientView, a: WorkspaceId, b: WorkspaceId) -> bool {
+    a == b || repository(view, a).is_some_and(|r| Some(r) == repository(view, b))
+}
+
+/// Every workspace by repository, for the sidebar: one repository's
+/// checkouts together, its worktrees and those on other machines too, the
+/// first of its main checkouts leading. A folder outside a repository
+/// stands alone.
+pub fn families(view: &ClientView) -> Vec<Vec<WorkspaceId>> {
+    let mut out: Vec<(Option<String>, Vec<WorkspaceId>)> = Vec::new();
+    for ws in view.model.workspace_order.iter().copied() {
+        let repository = repository(view, ws);
+        match out
+            .iter_mut()
+            .find(|(key, _)| key.is_some() && *key == repository)
+        {
+            Some((_, family)) => family.push(ws),
+            None => out.push((repository, vec![ws])),
+        }
+    }
+    let linked = |ws: &WorkspaceId| view.model.git.get(ws).is_some_and(|g| g.linked);
+    out.into_iter()
+        .map(|(_, mut family)| {
+            family.sort_by_key(linked);
+            family
+        })
+        .collect()
+}
+
+/// What the project of workspace `ws` is called: its label, or for a
+/// worktree the user did not name, the name of its repository's main checkout.
+pub fn name(view: &ClientView, ws: WorkspaceId) -> String {
+    let label = |ws: &WorkspaceId| view.model.workspaces.get(ws).map(|w| w.label.clone());
+    let main = view
+        .model
+        .git
+        .get(&ws)
+        .filter(|g| g.linked && !named_by_user(view, ws, &g.branch))
+        .and_then(|g| g.main.as_deref());
+    let Some(main) = main else {
+        return label(&ws).unwrap_or_default();
+    };
+    let machine = view.machine_of.get(&ws);
+    view.model
+        .workspaces
+        .values()
+        .find(|w| w.cwd == main && view.machine_of.get(&w.id) == machine)
+        .map(|w| w.label.clone())
+        .or_else(|| Some(main.file_name()?.to_string_lossy().into_owned()))
+        .or_else(|| label(&ws))
+        .unwrap_or_default()
+}
+
+/// Whether worktree `ws` on `branch` has a name other than those it can open
+/// with: its folder's and its branch's.
+fn named_by_user(view: &ClientView, ws: WorkspaceId, branch: &str) -> bool {
+    view.model.workspaces.get(&ws).is_some_and(|w| {
+        w.cwd
+            .file_name()
+            .is_none_or(|folder| folder != w.label.as_str())
+            && w.label != termada_review::git::branch_slug(branch)
+    })
+}
+
 /// The project `ws` is part of, named by its first workspace.
 pub fn head_of(view: &ClientView, ws: WorkspaceId) -> WorkspaceId {
     heads(view).get(&ws).copied().unwrap_or(ws)

@@ -199,6 +199,32 @@ pub fn pane_rects(view: &ClientView, area: Rect) -> Vec<(PaneId, Rect)> {
         .collect()
 }
 
+/// The panes in sight and the room each program is given. A chat keeps the
+/// room it has without the side panel and wraps beside it, since an agent
+/// draws its whole conversation again at a new width.
+pub fn program_sizes(view: &ClientView, area: Rect) -> Vec<(PaneId, Rect)> {
+    let mut shown = pane_rects(view, regions(view, area).panes);
+    shown.retain(|(_, r)| r.width > 0 && r.height > 0);
+    if view.panel().is_some() {
+        let alone = pane_rects(view, regions_beside(view, area, None).panes);
+        for (pane, rect) in &mut shown {
+            if wraps_chat(view, *pane)
+                && let Some((_, full)) = alone.iter().find(|(p, _)| p == pane)
+            {
+                *rect = *full;
+            }
+        }
+    }
+    shown
+}
+
+/// Whether `pane` shows a chat this window can wrap.
+fn wraps_chat(view: &ClientView, pane: PaneId) -> bool {
+    let agent = view.model.session_in(pane).and_then(|s| s.agent.as_ref());
+    let screen = view.screens.get(&pane);
+    agent.is_some() && screen.is_some_and(|s| !s.alt_screen || s.reflow_alt)
+}
+
 /// Each shown pane's scrollbar column, while `[ui] pane_scrollbars` keeps
 /// one.
 pub fn scrollbars(view: &ClientView, area: Rect) -> Vec<(PaneId, Rect)> {
@@ -306,6 +332,11 @@ pub fn sidebar_width(view: &ClientView, cols: u16) -> u16 {
 
 /// The client's regions for the view's width class and settings.
 pub fn regions(view: &ClientView, area: Rect) -> Regions {
+    regions_beside(view, area, view.panel())
+}
+
+/// The regions with `panel` open, or with none.
+fn regions_beside(view: &ClientView, area: Rect, panel: Option<&crate::panel::Panel>) -> Regions {
     let area = custom::docks(view, area).1;
     let tabs = tab_line(view);
     let r = layout::regions(
@@ -317,7 +348,7 @@ pub fn regions(view: &ClientView, area: Rect) -> Regions {
             tabs,
         },
     );
-    let mut r = match view.panel() {
+    let mut r = match panel {
         Some(panel) => layout::with_panel(
             r,
             view.width_class,

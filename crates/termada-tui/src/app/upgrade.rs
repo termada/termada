@@ -111,7 +111,7 @@ fn relay_source(machines: &[Machine], at: usize) -> Option<usize> {
         .map(|(_, i)| i)
 }
 
-/// A build just switched to, for the bell.
+/// A build just switched to, for the build notice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Updated {
     /// The machines that switched while this window ran, by name; none
@@ -476,7 +476,7 @@ impl App {
         switching(m) || (fresh && m.conn.is_none() && m.info.is_none())
     }
 
-    /// The update in the bell, with progress taking priority over new offers.
+    /// The build notice, with progress taking priority over new offers.
     pub(super) fn update_notice(&self) -> Option<UpdateNotice> {
         let several = self.machines.len() > 1;
         let names = |shown: Vec<&Machine>| and_list(shown.iter().map(|m| m.name()).collect());

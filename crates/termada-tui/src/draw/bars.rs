@@ -391,7 +391,7 @@ pub fn tabs(buf: &mut Buffer, area: Rect, view: &ClientView) {
     }
 }
 
-/// Build notices belong in the bell so they never cover a pane's prompt.
+/// Build notices belong in the sidebar so they never cover a pane's prompt.
 pub fn status_shown(view: &ClientView) -> bool {
     view.banner.is_some() || view.connecting.is_some() || in_use(view)
 }

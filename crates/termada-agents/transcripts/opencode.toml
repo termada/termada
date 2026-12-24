@@ -1,0 +1,23 @@
+# OpenCode 2 keeps an answer's text in `session_part`; answers saved before
+# that table existed hold it in the message.
+home = "XDG_DATA_HOME"
+folder = ".local/share"
+file = "opencode/opencode.db"
+
+[store]
+query = """
+SELECT m.type, CASE
+  WHEN m.type = 'user' THEN json_extract(m.data, '$.text')
+  WHEN EXISTS (SELECT 1 FROM session_part p WHERE p.message_id = m.id) THEN (
+    SELECT group_concat(t, char(10)) FROM (
+      SELECT json_extract(p.data, '$.text') AS t FROM session_part p
+      WHERE p.message_id = m.id AND p.type = 'text' ORDER BY p.ordinal))
+  ELSE (
+    SELECT group_concat(json_extract(c.value, '$.text'), char(10))
+    FROM json_each(m.data, '$.content') c
+    WHERE json_extract(c.value, '$.type') = 'text')
+END
+FROM session_message m
+WHERE m.session_id = ?1 AND m.type IN ('user', 'assistant')
+ORDER BY m.seq
+"""

@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The most agents put to sleep at once.
+const SLEEPS_AT_ONCE: usize = 4;
+
 impl Core {
     /// Resumes agents an import created waiting, one at a time, as after a
     /// reboot. The wait is in the log, so a daemon that stops meanwhile
@@ -26,7 +29,12 @@ impl Core {
                 return;
             }
         };
-        let resumes = crate::recovery::resumes_of(&model, &waiting);
+        self.resume(model, &waiting);
+    }
+
+    /// Resumes those of `panes` that wait to, one at a time, off the core.
+    fn resume(&self, model: Arc<termada_proto::Model>, panes: &[PaneId]) {
+        let resumes = crate::recovery::resumes_of(&model, panes);
         let facts = self.facts_tx.clone();
         tokio::spawn(async move { crate::recovery::stagger(&model, resumes, &facts).await });
     }
@@ -98,16 +106,29 @@ impl Core {
             .and_then(termada_agents::environ);
         let model = self.store.model().await.ok();
         let session = model.as_ref().and_then(|m| m.session_in(pane));
+        let waits =
+            |m: &Arc<termada_proto::Model>| m.panes.get(&pane).is_some_and(Pane::waits_to_resume);
+        if model.as_ref().is_some_and(waits) {
+            return Ok(crate::restart::agent_env(None, session));
+        }
         crate::restart::start_env(read, session)
     }
 
     /// Starts `pane`'s program again off the core, from `env` when
     /// given: an agent resumes its own conversation, anything else runs
-    /// its command again.
+    /// its command again. A pane waiting to resume resumes as after a
+    /// reboot.
     pub(super) async fn restart(&self, asked: CommandId, pane: PaneId, env: Option<Environment>) {
         let Ok(model) = self.store.model().await else {
             return;
         };
+        if model.panes.get(&pane).is_some_and(Pane::waits_to_resume) {
+            if let Some(env) = env {
+                self.runtime.carried.keep(pane, env);
+            }
+            self.resume(model, &[pane]);
+            return;
+        }
         let saved = |s: &termada_proto::Session| {
             crate::chat::saved(s, crate::restart::var_in(env.as_ref()))
         };
@@ -142,6 +163,57 @@ impl Core {
                     .map_err(|reason| CommandError::Invalid { reason }),
             );
         });
+    }
+
+    /// Puts `pane`'s idle agent to sleep off the core, then answers `reply`.
+    pub(super) fn sleep(&self, asked: CommandId, pane: PaneId, reply: Reply) {
+        let job = crate::restart::sleep(
+            self.runtime.clone(),
+            self.store.clone(),
+            self.facts_tx.clone(),
+            asked,
+            pane,
+        );
+        tokio::spawn(async move {
+            let done = job.await;
+            let _ = reply.send(
+                done.map(|()| ReplyBody::Done)
+                    .map_err(|reason| CommandError::Invalid { reason }),
+            );
+        });
+    }
+
+    /// Puts the longest idle agents to sleep, a few at a time: each check
+    /// reads every process in the pane. One that must stay awake is tried
+    /// again only after the idle time passes once more.
+    pub(super) async fn sleep_idle(&mut self) {
+        let after_ms = i64::from(panes::settings().session.sleep_after_minutes) * 60_000;
+        if after_ms == 0 {
+            return;
+        }
+        let Ok(model) = self.store.model().await else {
+            return;
+        };
+        let now = now_ms();
+        self.kept_awake
+            .retain(|pane, at| model.panes.contains_key(pane) && now - *at < after_ms);
+        let due: Vec<PaneId> = crate::domain::due_to_sleep(&model, now, after_ms)
+            .into_iter()
+            .filter(|p| !self.kept_awake.contains_key(p) && !self.runtime.panes.shown(*p))
+            .take(SLEEPS_AT_ONCE)
+            .collect();
+        for pane in due {
+            self.kept_awake.insert(pane, now);
+            let (reply, answer) = oneshot::channel();
+            self.sleep(CommandId::new(), pane, reply);
+            tokio::spawn(async move {
+                match answer.await {
+                    Ok(Ok(_)) => tracing::info!(%pane, "an idle agent sleeps"),
+                    Ok(Err(why)) => tracing::info!(%pane, %why, "an idle agent stays awake"),
+                    Err(_) => {}
+                }
+            });
+        }
     }
 
     /// Gives `pane`'s agent its own copy of its thread off the core, then

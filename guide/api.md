@@ -46,7 +46,7 @@ No parameters.
 
 ### `agent.view.set`
 
-A view of the agents list, as `agent.view.set` gives it.
+A view of the Inbox, as `agent.view.set` gives it.
 
 - `source` (string, required): Who set it, such as `plugin:radar`; clearing names it.
 - `filter` (AgentViewFilter or null, optional): The agents shown; all of them when `None`.

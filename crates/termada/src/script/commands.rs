@@ -255,6 +255,14 @@ pub enum PaneCmd {
         #[arg(long, conflicts_with = "panes")]
         idle: bool,
     },
+    /// End a pane's idle agent to free its memory. Its chat keeps its place:
+    /// Enter in the pane, `termada pane restart` or a message resumes the
+    /// conversation. Refused when anything would be lost.
+    Sleep {
+        /// The panes.
+        #[arg(required = true)]
+        panes: Vec<String>,
+    },
     /// Get a pane's Claude Code that is not saving its conversation to
     /// save it: saving goes on in its settings, it compacts its
     /// conversation once idle, which saves it as a summary, and starts
@@ -273,6 +281,18 @@ pub enum PaneCmd {
         pane: String,
         /// Unpin instead.
         #[arg(long)]
+        off: bool,
+    },
+    /// Put a pane's session in a group of related ones, by name; a name no
+    /// group has starts one.
+    Group {
+        /// The pane.
+        pane: String,
+        /// The group's name.
+        #[arg(required_unless_present = "off")]
+        name: Option<String>,
+        /// Take it out of its group instead.
+        #[arg(long, conflicts_with = "name")]
         off: bool,
     },
     /// Rank a pane's session last until its agent works, needs you, or

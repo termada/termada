@@ -1,0 +1,10 @@
+# A subtype marks records Qwen Code wrote itself, except a prompt the user
+# sent while a turn ran.
+home = "QWEN_HOME"
+folder = ".qwen"
+file = "projects/*/chats/{id}.jsonl"
+
+[store.lines]
+role = "/type"
+content = "/message/parts"
+if_present = { "/subtype" = ["mid_turn_user_message"] }

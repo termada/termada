@@ -1,7 +1,7 @@
 //! Local screen reflow for clients narrower than the pane's PTY.
 //!
 //! When a wider window sets the PTY width, narrower windows (a phone, tablet,
-//! or smaller desktop split) reflow normal-screen output to fit their own
+//! or smaller desktop split) wrap shell output and chats to fit their own
 //! viewport instead of shrinking the PTY or cropping lines horizontally.
 
 use ratatui::layout::Rect;
@@ -58,7 +58,10 @@ impl Reflowed<'_> {
 
 /// True when `screen` should reflow locally into `rect` instead of cropping.
 pub(crate) fn should_reflow(screen: &PaneView, rect: Rect) -> bool {
-    !screen.alt_screen && rect.width > 0 && rect.height > 0 && screen.size.cols > rect.width
+    (!screen.alt_screen || screen.reflow_alt)
+        && rect.width > 0
+        && rect.height > 0
+        && screen.size.cols > rect.width
 }
 
 /// Reflows `screen` to fit `rect.width` columns and selects the visible
@@ -71,7 +74,7 @@ pub(crate) fn layout<'a>(screen: &'a PaneView, rect: Rect) -> Reflowed<'a> {
         .filter(|_| screen.scroll_offset == 0 && screen.exited.is_none())
         .map(|c| (c.x, c.y));
 
-    let lines = logical_lines(screen, cursor);
+    let lines = join_paragraphs(logical_lines(screen, cursor), screen.size.cols);
     let mut out_rows: Vec<Vec<Glyph<'a>>> = Vec::with_capacity(lines.len());
     let mut mapped_cursor: Option<(u16, usize)> = None;
 
@@ -210,6 +213,93 @@ fn logical_lines<'a>(screen: &'a PaneView, cursor: Option<(u16, u16)>) -> Vec<Lo
     lines
 }
 
+/// Columns an agent may leave unused at the right of the text it wraps.
+const WRAP_MARGIN: u16 = 4;
+
+/// Joins text the program itself broke at the screen's width, so it wraps
+/// once instead of leaving a short piece after every line.
+fn join_paragraphs(lines: Vec<LogicalLine<'_>>, cols: u16) -> Vec<LogicalLine<'_>> {
+    let mut out: Vec<LogicalLine<'_>> = Vec::with_capacity(lines.len());
+    let mut last_cols = 0u16;
+    for line in lines {
+        let own_cols = slice_cols(&line.glyphs);
+        match out.last_mut() {
+            Some(before) if continues(before, last_cols, &line, cols) => {
+                let text = text_start(&line.glyphs);
+                before.glyphs.push(Glyph::Fill(Style::default()));
+                before.glyphs.extend_from_slice(&line.glyphs[text..]);
+            }
+            _ => out.push(line),
+        }
+        last_cols = own_cols;
+    }
+    out
+}
+
+/// True when `next` is the rest of the paragraph `before` ends in: its first
+/// word did not fit on the row above, `before_cols` wide, and it starts under
+/// that paragraph's text. A line the terminal had to wrap, such as a long log
+/// line, was not broken by its program and ends where it ends.
+fn continues(
+    before: &LogicalLine<'_>,
+    before_cols: u16,
+    next: &LogicalLine<'_>,
+    cols: u16,
+) -> bool {
+    let indent = leading_blanks(&next.glyphs);
+    let first_word = next.glyphs[indent..]
+        .iter()
+        .take_while(|g| !glyph_is_blank(**g))
+        .count();
+    let word_cols = slice_cols(&next.glyphs[indent..indent + first_word]);
+    before.cursor_idx.is_none()
+        && next.cursor_idx.is_none()
+        && first_word > 0
+        && indent == text_start(&next.glyphs)
+        && indent == text_start(&before.glyphs)
+        && before_cols <= cols
+        && before_cols.saturating_add(1 + word_cols) > cols.saturating_sub(WRAP_MARGIN)
+        && is_prose(before)
+        && is_prose(next)
+}
+
+/// Plain words: no shading, no drawn lines, no columns set apart by gaps.
+fn is_prose(line: &LogicalLine<'_>) -> bool {
+    let text = &line.glyphs[text_start(&line.glyphs)..];
+    line.fill_bg.is_none()
+        && text.iter().all(|g| {
+            glyph_style(*g).bg == Color::Default
+                && !glyph_char(*g).is_some_and(|c| ('\u{2500}'..='\u{259f}').contains(&c))
+        })
+        && !text
+            .windows(3)
+            .any(|gap| gap.iter().all(|g| glyph_is_blank(*g)))
+}
+
+fn leading_blanks(glyphs: &[Glyph<'_>]) -> usize {
+    glyphs.iter().take_while(|g| glyph_is_blank(**g)).count()
+}
+
+/// Where a line's text starts: after its indent and any list marker.
+fn text_start(glyphs: &[Glyph<'_>]) -> usize {
+    let indent = leading_blanks(glyphs);
+    let marker = glyphs[indent..]
+        .iter()
+        .take(4)
+        .take_while(|g| !glyph_is_blank(**g))
+        .filter_map(|g| glyph_char(*g))
+        .collect::<String>();
+    let numbered = marker
+        .strip_suffix(['.', ')'])
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    let listed = numbered || matches!(marker.as_str(), "●" | "⏺" | "•" | "◦" | "-" | "*" | "+");
+    let after = indent + marker.chars().count();
+    if !listed || after >= glyphs.len() {
+        return indent;
+    }
+    after + leading_blanks(&glyphs[after..])
+}
+
 fn emit_line<'a>(
     line: &LogicalLine<'a>,
     src_cols: u16,
@@ -250,7 +340,12 @@ fn emit_line<'a>(
         return;
     }
 
-    wrap_line(glyphs, cursor_idx, width, fill_bg, out, mapped_cursor);
+    let hang = if cursor_idx.is_none() {
+        slice_cols(&glyphs[..text_start(glyphs)]).min(width / 4)
+    } else {
+        0
+    };
+    wrap_line(glyphs, cursor_idx, width, hang, fill_bg, out, mapped_cursor);
 }
 
 /// Collapses full-width horizontal rules (`─────`) and box borders (`╭───╮`)
@@ -564,19 +659,28 @@ fn try_split_bar<'a>(
     Some(row)
 }
 
-/// Word-aware soft-wrap for normal text, prompts, code, and diffs.
+/// Word-aware soft-wrap for normal text, prompts, code, and diffs. Rows
+/// after the first start `hang` columns in.
 pub(super) fn wrap_line<'a>(
     glyphs: &[Glyph<'a>],
     cursor_idx: Option<usize>,
-    width: u16,
+    full_width: u16,
+    hang: u16,
     fill_bg: Option<Style>,
     out: &mut Vec<Vec<Glyph<'a>>>,
     mapped_cursor: &mut Option<(u16, usize)>,
 ) {
-    let min_break_col = (width / 3).max(1);
+    let min_break_col = (full_width / 3).max(1);
     let mut start = 0usize;
 
     while start < glyphs.len() {
+        // A link that fits only without the indent stays in one piece.
+        let hang = if start == 0 || !next_token_fits(glyphs, start, full_width - hang) {
+            0
+        } else {
+            hang
+        };
+        let width = full_width - hang;
         let mut col = 0u16;
         let mut i = start;
         let mut seen_non_blank = false;
@@ -621,16 +725,20 @@ pub(super) fn wrap_line<'a>(
         };
 
         let row_idx = out.len();
-        let mut row = Vec::with_capacity(end - start);
-        let mut vis_col = 0u16;
+        let mut row = Vec::with_capacity(usize::from(hang) + end - start);
+        row.extend(std::iter::repeat_n(
+            Glyph::Fill(fill_bg.unwrap_or_default()),
+            usize::from(hang),
+        ));
+        let mut vis_col = hang;
         for (offset, &g) in glyphs[start..end].iter().enumerate() {
             if cursor_idx == Some(start + offset) {
-                *mapped_cursor = Some((vis_col.min(width.saturating_sub(1)), row_idx));
+                *mapped_cursor = Some((vis_col.min(full_width.saturating_sub(1)), row_idx));
             }
             vis_col = vis_col.saturating_add(g.width());
             row.push(g);
         }
-        pad_fill(&mut row, vis_col, width, fill_bg);
+        pad_fill(&mut row, vis_col, full_width, fill_bg);
         out.push(row);
 
         start = next_start;
@@ -804,6 +912,59 @@ mod tests {
     }
 
     #[test]
+    fn a_paragraph_the_agent_broke_at_its_own_width_wraps_as_one() {
+        let s = screen_of(
+            &[
+                "● The checkout page retries a failed",
+                "  payment three times.",
+                "  Then it stops.",
+                "",
+                "- one",
+                "- two",
+                "",
+            ],
+            &[false; 7],
+            40,
+            (0, 6),
+        );
+        let r = layout(&s, Rect::new(0, 0, 30, 10));
+        let rendered: Vec<String> = r.rows.iter().map(|row| text_of(row)).collect();
+        assert_eq!(
+            rendered[..7],
+            [
+                "● The checkout page retries a",
+                "  failed payment three times.",
+                "  Then it stops.",
+                "",
+                "- one",
+                "- two",
+                "",
+            ]
+        );
+    }
+
+    #[test]
+    fn long_output_lines_the_terminal_wrapped_stay_apart() {
+        let s = screen_of(
+            &[
+                "12:00:01 payment 1 sent to the bank for ",
+                "approval",
+                "12:00:02 payment 2 sent",
+                "",
+            ],
+            &[true, false, false, false],
+            40,
+            (0, 3),
+        );
+        let r = layout(&s, Rect::new(0, 0, 30, 10));
+        let rendered: Vec<String> = r.rows.iter().map(|row| text_of(row)).collect();
+        assert!(
+            rendered.contains(&"12:00:02 payment 2 sent".to_owned()),
+            "{rendered:?}"
+        );
+    }
+
+    #[test]
     fn collapses_rules_right_aligns_footer_and_anchors_cursor_above_keyboard() {
         let mut lines = Vec::new();
         for i in 0..20 {
@@ -893,7 +1054,7 @@ mod tests {
             rendered,
             vec![
                 "● Here it is: ⧉",
-                "https://example.com/artifact/NBkseiyhxW1YBCTDpKbgbA",
+                "  https://example.com/artifact/NBkseiyhxW1YBCTDpKbgbA",
             ]
         );
     }

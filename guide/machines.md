@@ -53,9 +53,8 @@ Typing at the worker itself stops this, so copies made there stay there.
 
 ## Add a machine
 
-Click **+ machine** beside the sidebar's **Machines** or **Projects**
-heading, or choose **Add machine…** in a machine's menu, the command
-palette, or New chat's **+ Add a machine** row. The box lists the machines
+Choose **Add machine…** in a machine's menu or the command palette, or New
+chat's **+ Add a machine** row. The box lists the machines
 online on your tailnet that run Linux or macOS, then the Windows ones,
 then the hosts in `~/.ssh/config`, leaving out those the window already
 shows, by name or by tailnet address; choose one and Termada pairs with

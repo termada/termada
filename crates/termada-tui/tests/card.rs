@@ -376,6 +376,23 @@ fn enter_on_the_pull_request_opens_pr_preview_and_merge_prompt() {
 }
 
 #[test]
+fn opening_a_pull_request_beside_a_chat_keeps_the_chats_size() {
+    let mut view = view_at(200);
+    let area = Rect::new(0, 0, 200, 40);
+    let p = pane(&view);
+    let size = |view: &ClientView| {
+        let sizes = termada_tui::draw::program_sizes(view, area);
+        sizes.into_iter().find(|(id, _)| *id == p).unwrap().1
+    };
+    let alone = size(&view);
+    card_with(&mut view, pr());
+    choose(&mut view, &Act::PreviewPr(None));
+    press(&mut view, KeyCode::Enter);
+    assert!(view.panel().is_some());
+    assert_eq!(size(&view), alone);
+}
+
+#[test]
 fn draft_and_conflicting_prs_show_state_appropriate_actions() {
     let mut view = view_at(200);
     let mut draft_pr = pr();

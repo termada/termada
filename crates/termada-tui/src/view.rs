@@ -57,6 +57,8 @@ pub struct PaneView {
     pub history: u32,
     /// True while the program shows the alternate screen.
     pub alt_screen: bool,
+    /// That program is a chat, whose text can wrap.
+    pub reflow_alt: bool,
     /// The Kitty graphics images on the screen.
     pub images: Vec<termada_proto::ImagePlacement>,
 }
@@ -88,6 +90,7 @@ impl PaneView {
         self.exited = frame.exited;
         self.history = frame.history;
         self.alt_screen = frame.alt_screen;
+        self.reflow_alt = frame.reflow_alt;
         self.images = frame.images;
     }
 }
@@ -159,7 +162,7 @@ pub struct ClientView {
     pub overlay: Option<Overlay>,
     /// What the bar says while a machine is in trouble.
     pub banner: Option<Trouble>,
-    /// The build notice in the bell and the phone's header.
+    /// The build notice at the sidebar's foot and in the phone's header.
     pub update: Option<UpdateNotice>,
     /// Machines being reached, in plain words for the status line when it
     /// has nothing else to say: `Connecting to worker…`. Not trouble.
@@ -244,9 +247,6 @@ pub struct ClientView {
     pub config_source: Option<Source>,
     /// The pane of the latest notice shown, for `OpenNotificationTarget`.
     pub last_notice: Option<PaneId>,
-    /// Failed turns the user has already seen or acknowledged in this window,
-    /// keyed by the session's `last_change_ms` so a later failure re-alerts.
-    pub seen_failed: HashMap<SessionId, i64>,
     /// Each tab's review panel, while it is open; the one shown is the
     /// current tab's.
     pub panels: HashMap<TabId, Panel>,
@@ -453,7 +453,6 @@ impl ClientView {
             shell: "/bin/sh".into(),
             config_source: None,
             last_notice: None,
-            seen_failed: HashMap::new(),
             panels: HashMap::new(),
             facts: HashMap::new(),
             marks: HashMap::new(),
@@ -612,11 +611,6 @@ impl ClientView {
         self.workspace = Some(ws);
         self.active_tab.insert(ws, tab);
         self.set_focus(tab, pane);
-        if let Some(session) = self.model.session_in(pane)
-            && session.activity == termada_proto::AgentState::Failed
-        {
-            self.seen_failed.insert(session.id, session.last_change_ms);
-        }
     }
 
     /// Focuses `pane` in `tab`, remembering the pane it replaces.

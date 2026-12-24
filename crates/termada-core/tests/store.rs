@@ -249,6 +249,7 @@ async fn turns_and_comments_reload_after_reopen() {
         places: vec![],
         authored: vec![],
         checks: vec![],
+        changes_unavailable: false,
         restored: None,
         source: termada_proto::TurnSource::Report,
     };
@@ -298,6 +299,7 @@ async fn messages_reload_after_reopen() {
         mode: termada_proto::MessageMode::Auto,
         result_schema: None,
         result: None,
+        handoff: None,
         status: MessageStatus::Waiting,
         reason: None,
         created_ms: 1,

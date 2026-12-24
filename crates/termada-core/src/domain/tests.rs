@@ -821,6 +821,7 @@ fn send_text_refuses_waiting_session() {
                 pane,
                 keys: vec![],
                 expect_session: None,
+                unless_asking: false,
             },
             2,
         )
@@ -1015,6 +1016,7 @@ fn typing_settles_with_who_answered() {
         prompt: None,
         summary: None,
         error: None,
+        wakes_itself: false,
     };
     send(&mut m, pane, turn, 5);
     let r = &m.requests[&id];
@@ -1111,6 +1113,7 @@ fn turn(phase: TurnPhase) -> ReportBody {
         prompt: None,
         summary: None,
         error: None,
+        wakes_itself: false,
     }
 }
 
@@ -1368,6 +1371,7 @@ fn turn_report(phase: TurnPhase, text: Option<&str>) -> ReportBody {
             .then(|| text.map(str::to_owned))
             .flatten(),
         error: None,
+        wakes_itself: false,
     }
 }
 
@@ -1483,6 +1487,7 @@ fn background_woken_work_and_summary_ends_record_turns_on_reporting_sessions() {
         prompt: None,
         summary: summary.map(str::to_owned),
         error: None,
+        wakes_itself: false,
     };
 
     // Establish a normal reported turn so `session.reports_turns` is true.
@@ -1569,6 +1574,7 @@ fn a_late_end_for_an_earlier_turn_leaves_the_open_one() {
         prompt: prompt.map(str::to_owned),
         summary: None,
         error: None,
+        wakes_itself: false,
     };
     send(
         &mut m,
@@ -2989,6 +2995,7 @@ fn starting_new_work_wakes_a_snoozed_session() {
             prompt: Some("fix tests".into()),
             summary: None,
             error: None,
+            wakes_itself: false,
         },
         2,
     );
@@ -3040,6 +3047,7 @@ fn working_reports_keep_an_already_working_snoozed_session_snoozed() {
             prompt: Some("build".into()),
             summary: None,
             error: None,
+            wakes_itself: false,
         },
         1,
     );

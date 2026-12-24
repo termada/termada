@@ -6,13 +6,18 @@ termada doctor               # check the daemon, sockets, and agents
 termada connect              # connect every agent here to Termada
 ```
 
-A full-screen program has one size across all devices. You can watch from
-your phone without shrinking the desktop. Type on the phone and the program
-fits its screen. Return to the larger window, reconnect there or dismiss a
+A full-screen program, such as an editor, has one size across all devices.
+You can watch from your phone without shrinking the desktop. Type on the
+phone and the program fits its screen. Return to the larger window, reconnect there or dismiss a
 popup there and the program fits the desktop again. If a window is wider
 but shorter, type there to take control. When the controlling window leaves,
 Termada prefers the widest window that can show the whole screen. If none
 can, it uses the widest one left. A pinned size takes precedence.
+
+A chat wraps inside each narrower window instead, so typing on your phone
+keeps the desktop wide. When the wide window leaves, the chat keeps its width
+until you type in a narrower one. It wraps beside the side panel the same way,
+so opening the panel doesn't make the agent draw the chat again.
 
 | Keys | Action |
 | --- | --- |
@@ -26,7 +31,7 @@ can, it uses the widest one left. A pinned size takes precedence.
 | `prefix N`, `prefix w` | new project, project list |
 | `prefix G` | new git worktree of this project's repository |
 | `prefix m`, `prefix M` | move the pane to a new tab, or pick where |
-| `prefix i` | the bell: what wants you, most urgent first |
+| `prefix i` | the bell's list: chats at risk, lost machines, and agents to connect or update |
 | `prefix o` | next session that needs you |
 | `prefix g` | the sidebar's keys: ↑↓ step from chat to chat, Tab / Shift+Tab to the next / previous section or project, Enter opens, Space folds, `/` searches, Esc goes back |
 | `prefix /` | search the sidebar's agents: type to narrow, arrows to move, Enter to open, Esc to clear |
@@ -127,6 +132,17 @@ conversation is not where it would resume it; the command says why. An
 agent starts fresh when it has no conversation to resume, or when another
 pane already runs it: of two panes on one conversation, the one with the
 lower ID keeps it.
+
+`termada pane sleep <pane>` ends an idle agent to free its memory. The chat
+keeps its place, its tab and its last screen, and its row reads **Asleep**.
+Enter in the pane, `termada pane restart <pane>` or a message to it resumes
+the conversation with the environment it ran with. Set
+`[session] sleep_after_minutes` to let Termada do it for agents idle that
+long whose chats no window shows; it is off (0) by default. An agent stays
+awake, and the command says why, while it is busy or asking something, text
+in its box is not sent, a message is on its way, a command it started still
+runs, it set a timer (as Claude Code reports), or its saved conversation
+cannot be found. Termada also leaves alone one that watches a pull request.
 
 Panes never inherit the markers of the session Termada was started from,
 so a Claude Code started in one always saves its conversation. If one

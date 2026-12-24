@@ -110,6 +110,10 @@ pub enum TextTarget {
     Tab(TabId),
     /// A pane.
     Pane(PaneId),
+    /// A new group, for this chat.
+    NewGroup(SessionId),
+    /// A group of chats.
+    Group(termada_proto::GroupId),
     /// The commit message for a git step that starts by committing, in
     /// the repository this pane is in.
     Commit(PaneId, GitAction),

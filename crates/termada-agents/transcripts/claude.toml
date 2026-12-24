@@ -1,0 +1,16 @@
+# Claude Code: one JSON record per line. Subagent, summary and meta records
+# sit among the user's and the agent's messages.
+home = "CLAUDE_CONFIG_DIR"
+folder = ".claude"
+file = "projects/*/{id}.jsonl"
+context = [
+  "<local-command-stdout>",
+  "<local-command-caveat>",
+  "<system-reminder>",
+  "[Request interrupted",
+]
+
+[store.lines]
+role = "/type"
+content = "/message/content"
+skip_if = ["/isMeta", "/isSidechain", "/isCompactSummary"]

@@ -14,6 +14,7 @@ pub(in crate::control) fn run(view: &mut ClientView, area: Rect, action: Action)
             view.tell("Starting triage beside it…".to_owned());
             return vec![Effect::Triage(pane)];
         }
+        Action::HandOff => return new_chat::open_hand_off(view),
         Action::Forget => {
             let mut effects = undo::flush(view);
             effects.push(Effect::Forget);
@@ -118,11 +119,7 @@ pub(in crate::control) fn run(view: &mut ClientView, area: Rect, action: Action)
             if let Some((session, before)) =
                 view.focused_session().map(|s| (s.id, s.snoozed_until_ms))
             {
-                let until_ms = match snooze {
-                    Snooze::Hour => Some(view.now_ms.saturating_add(HOUR_MS)),
-                    Snooze::UntilNeeded => Some(i64::MAX),
-                    Snooze::Off => None,
-                };
+                let until_ms = snooze.until(view.now_ms);
                 // Snoozing can be undone; ending a snooze cannot.
                 let mut effects = if until_ms.is_some() {
                     undo::hold(view, Undoable::Snooze { session, before })
@@ -136,13 +133,14 @@ pub(in crate::control) fn run(view: &mut ClientView, area: Rect, action: Action)
                 return effects;
             }
         }
+        Action::Group(change) => return groups::change(view, change),
         Action::OpenNavigator => {
             // On a phone the switcher shows the sidebar over the screen.
             if view.width_class == WidthClass::Docked {
                 view.show_sidebar(true);
             }
             view.nav.cursor = nav_draw::highlight(view, &navigator::nav_rows(view)).unwrap_or(0);
-            view.nav.list_top = [None; 2];
+            view.nav.list_top = None;
             view.nav.scroll = 0;
             view.overlay = Some(Overlay::Navigator);
         }

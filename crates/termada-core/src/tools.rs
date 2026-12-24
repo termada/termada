@@ -169,11 +169,11 @@ fn chats_of(model: &Model, agents: &[AgentId]) -> Vec<PaneId> {
 /// Whether `pane`'s agent has nothing typed in its input box: read off
 /// the screen where Termada knows the agent's box, else nothing typed in
 /// the pane since its agent last changed state at `changed_ms`.
-async fn box_empty(hub: &Hub, pane: PaneId, changed_ms: i64) -> bool {
-    if let Ok(Some(empty)) = crate::saving::pane_input_empty(&hub.panes, pane).await {
+pub(crate) async fn box_empty(panes: &crate::panes::Panes, pane: PaneId, changed_ms: i64) -> bool {
+    if let Ok(Some(empty)) = crate::saving::pane_input_empty(panes, pane).await {
         return empty;
     }
-    let Some(handle) = hub.panes.get(pane) else {
+    let Some(handle) = panes.get(pane) else {
         return false;
     };
     let (reply, ago) = tokio::sync::oneshot::channel();
@@ -204,7 +204,7 @@ async fn move_chats(hub: Hub, mut panes: Vec<PaneId>) {
             let Some(session) = model.session_in(pane) else {
                 continue;
             };
-            let idle = !session.busy() && box_empty(&hub, pane, session.last_change_ms).await;
+            let idle = !session.busy() && box_empty(&hub.panes, pane, session.last_change_ms).await;
             if !idle {
                 waiting.push(pane);
                 continue;

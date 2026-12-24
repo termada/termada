@@ -19,6 +19,9 @@ pub(in crate::domain) fn decide(
                 pinned: *pinned,
             }]))
         }
+        Command::SessionGroup { session, group } => {
+            groups::put(find_session(model, *session)?, group.as_ref())
+        }
         Command::SessionFork { session } | Command::SessionStartFresh { session } => start_like(
             model,
             *session,
@@ -67,6 +70,14 @@ pub(in crate::domain) fn decide(
             Ok(done(events))
         }
         Command::PaneRestart { pane } => pane_restart(model, *pane),
+        Command::HandoffOffer {
+            from,
+            to,
+            handoff,
+            brief,
+        } => handoff::offer(model, (*from, *to), handoff, brief, now_ms),
+        Command::HandoffAccept { pane } => handoff::accept(model, *pane, now_ms),
+        Command::PaneSleep { pane } => pane_sleep(model, *pane),
         Command::AgentStart {
             pane,
             name,

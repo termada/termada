@@ -120,7 +120,7 @@ impl Status {
 }
 
 /// How long an agent reads as done after its last turn finished: a day,
-/// seen or not, so the sidebar's Done and the bell's DONE keep it listed.
+/// seen or not, so the sidebar's Done keeps it listed.
 pub const FINISHED_KEPT_MS: i64 = 86_400_000;
 
 /// A session's state: what it waits on when it needs the user, failed,
@@ -202,6 +202,9 @@ pub fn status_word(status: Status) -> &'static str {
 /// The word `session`'s row shows in `status`: the work its agent left
 /// running in the background, counted, else [`status_word`].
 pub fn state_word(session: &Session, status: Status) -> String {
+    if session.asleep {
+        return "Asleep".to_owned();
+    }
     let count =
         |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let shells = count(session.background_shells.into(), "shell", "shells");

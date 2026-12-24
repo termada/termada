@@ -8,6 +8,11 @@ use termada_proto::{Command, CommandId, Job, JobDone};
 
 use crate::hub::Hub;
 
+/// What an agent that takes a chat over is told when the user picked it from
+/// a menu, with no words of their own.
+const HANDOFF_BRIEF: &str = "The user handed this chat to you. Once you have taken it over, \
+    carry on with what they last asked for. If that is finished, say where things stand and wait.";
+
 /// Makes a worktree of the repository `dir` is in, as
 /// [`termada_review::git::create`] does, in `[worktrees] directory` with the files
 /// `[worktrees] copy` names, then runs the project's setup there when
@@ -203,6 +208,13 @@ pub async fn run(hub: Hub, job: Job) -> Result<JobDone, String> {
             refresh_tracked_pr(&hub, pane, url).await;
             Ok(JobDone::Notice(notice))
         }
+        Job::PrRerun { pane, target } => {
+            let url = target.url.clone();
+            let notice =
+                crate::blocking(move || crate::pull_request::checks::rerun(&target)).await?;
+            refresh_tracked_pr(&hub, pane, url).await;
+            Ok(JobDone::Notice(notice))
+        }
         Job::Update => {
             let binary = hub.binary.clone();
             let log = hub.paths.logs.join("daemon.log");
@@ -222,7 +234,7 @@ pub async fn run(hub: Hub, job: Job) -> Result<JobDone, String> {
         Job::Triage { pane } => {
             let binary = hub.binary.clone();
             crate::blocking(move || {
-                let said = crate::run_cli(binary.path(), "triage", &[pane.to_string()])
+                let said = crate::run_cli(binary.path(), "triage", &[pane.to_string()], Vec::new())
                     .map_err(|why| format!("triage did not start: {why}"))?;
                 let started = said
                     .lines()
@@ -232,6 +244,31 @@ pub async fn run(hub: Hub, job: Job) -> Result<JobDone, String> {
                 Ok(JobDone::Notice(started.to_owned()))
             })
             .await
+        }
+        Job::Handoff { pane, agent } => {
+            let model = hub.store.model().await.map_err(|e| e.to_string())?;
+            let pid = hub.panes.get(pane).and_then(|handle| handle.agent_pid());
+            let binary = hub.binary.clone();
+            crate::blocking(move || {
+                // The agent's own environment says where it keeps its chats.
+                let read = pid.and_then(termada_agents::environ);
+                let env = crate::restart::agent_env(read, model.session_in(pane));
+                let args = [
+                    "handoff".to_owned(),
+                    agent,
+                    format!("--brief={HANDOFF_BRIEF}"),
+                    format!("--pane={pane}"),
+                ];
+                crate::run_cli(binary.path(), "agent", &args, env.unwrap_or_default())
+            })
+            .await?;
+            let model = hub.store.model().await.map_err(|e| e.to_string())?;
+            model
+                .session_in(pane)
+                .and_then(|source| model.handoff_from(source))
+                .and_then(|offer| model.sessions.get(&offer.to))
+                .map(|receiver| JobDone::Handed(receiver.pane))
+                .ok_or_else(|| "the chat changed while it was handed off; try again".to_owned())
         }
         Job::NotNow { agents } => {
             let (data, binary) = (hub.paths.data.clone(), hub.binary.clone());

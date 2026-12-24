@@ -1,0 +1,8 @@
+home = "PI_CODING_AGENT_DIR"
+folder = ".pi/agent"
+file = "sessions/*/*_{id}.jsonl"
+
+[store.lines]
+role = "/message/role"
+content = "/message/content"
+only = { "/type" = ["message"] }

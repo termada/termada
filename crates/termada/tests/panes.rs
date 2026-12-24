@@ -548,6 +548,70 @@ fn the_first_key_after_attaching_uses_the_new_windows_size() {
 }
 
 #[test]
+fn a_program_that_clears_and_reprints_after_a_resize_is_shown_once_done() {
+    let d = Daemon::start();
+    let mut c = Client::ready(&d.sock());
+    let program = "seq -f 'line %g' 1 900; \
+        trap 'printf \"\\033[2J\\033[3J\\033[H\"; sleep 0.3; \
+              for n in 0 1 2 3 4 5 6 7 8; do \
+                  seq -f \"line %g\" $((n*100+1)) $((n*100+100)); sleep 0.02; \
+              done; echo done' WINCH; \
+        echo ready; while true; do sleep 0.05; done";
+    let pane = open(&mut c, d.path(), &["bash", "-c", program]);
+    c.attach(pane, SMALL);
+    c.wait_screen(pane, 5 * SECOND, |s| s.has_line("ready"));
+
+    c.send(&ClientMsg::ViewSize { pane, view: BIG });
+    let partial = std::cell::RefCell::new(Vec::new());
+    c.wait_screen(pane, 5 * SECOND, |s| {
+        let done = s.has_line("done");
+        if !done && !s.has_line("ready") {
+            partial.borrow_mut().push(s.lines().join("|"));
+        }
+        done
+    });
+    assert_eq!(partial.take(), Vec::<String>::new());
+}
+
+#[test]
+fn typing_in_a_full_screen_chat_keeps_the_desktop_wide() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let d = Daemon::start();
+    let agent = d.path().join("claude");
+    let program =
+        "#!/bin/sh\nprintf '\\033[?1049hREADY\\n'\nwhile read -r line; do stty size; done\n";
+    std::fs::write(&agent, program).unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut desktop = Client::ready(&d.sock());
+    let pane = open(&mut desktop, d.path(), &[agent.to_str().unwrap()]);
+    desktop.attach(pane, BIG);
+    desktop.wait_model(5 * SECOND, |m| {
+        m.session_in(pane).is_some_and(|s| s.agent.is_some())
+    });
+    desktop.wait_screen(pane, 5 * SECOND, |s| s.alt_screen && s.has_line("READY"));
+
+    let mut phone = Client::ready(&d.sock());
+    let narrow = termada_proto::Size { cols: 46, rows: 20 };
+    phone.attach(pane, narrow);
+    phone.type_text(pane, narrow, "hello\n");
+    let wide = format!("{} {}", BIG.rows, BIG.cols);
+    let seen = desktop.wait_screen(pane, 2 * SECOND, |s| s.has_line(&wide));
+    assert_eq!(seen.size, BIG);
+
+    // The desktop leaving changes nothing until the phone is typed in.
+    desktop.send(&ClientMsg::Detach { pane });
+    phone.drain(Duration::from_millis(500));
+    assert_eq!(phone.screens[&pane].size, BIG);
+    phone.type_text(pane, narrow, "alone\n");
+    phone.wait_screen(pane, 2 * SECOND, |s| {
+        s.size == narrow && s.has_line("20 46")
+    });
+    desktop.attach(pane, BIG);
+    phone.wait_screen(pane, 2 * SECOND, |s| s.size == BIG);
+}
+
+#[test]
 fn alt_screen_pane_sizes_to_the_active_attached_window() {
     let d = Daemon::start();
     let mut desktop = Client::ready(&d.sock());
@@ -869,6 +933,45 @@ fn kitty_keyboard_is_encoded_from_live_modes() {
         s.lines()
             .iter()
             .any(|l| l.split_whitespace().eq(bytes.iter().copied()))
+    });
+}
+
+#[test]
+fn a_prompt_does_not_answer_a_question_asked_as_it_is_typed() {
+    use common::{ok, termada};
+
+    let d = Daemon::start();
+    let mut c = Client::ready(&d.sock());
+    // An agent that asks for permission once it is given text.
+    let script = r#"
+        stty raw -echo
+        "$TERMADA_BIN_PATH" pane report-agent --agent codex --state working --source test
+        head -c 4 >/dev/null
+        "$TERMADA_BIN_PATH" pane request --kind permission --title "Delete the backups?"
+        head -c 2 | od -An -tx1
+        sleep 60
+    "#;
+    let pane = open(&mut c, d.path(), &["sh", "-c", script]);
+    let id = pane.to_string();
+    c.attach(pane, SMALL);
+    c.wait_model(5 * SECOND, |m| {
+        m.session_in(pane).is_some_and(|s| s.agent.is_some())
+    });
+
+    let out = termada(d.path(), &["agent", "prompt", &id, "task"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(err.contains("typed but not sent"), "{err}");
+
+    // The user's own Tab and Enter are the first keys it gets.
+    ok(termada(
+        d.path(),
+        &["agent", "send-keys", &id, "Tab", "Enter"],
+    ));
+    c.wait_screen(pane, 5 * SECOND, |s| {
+        s.lines()
+            .iter()
+            .any(|l| l.split_whitespace().eq(["09", "0d"]))
     });
 }
 

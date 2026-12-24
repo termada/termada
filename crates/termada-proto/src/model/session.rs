@@ -39,6 +39,9 @@ pub struct Session {
     /// Kept at the top of its workspace in every order.
     #[serde(default)]
     pub pinned: bool,
+    /// The group of related chats it is in, if any.
+    #[serde(default)]
+    pub group: Option<Group>,
     /// Ranked last until this time (Unix milliseconds) unless it needs
     /// the user; `i64::MAX` until it does.
     #[serde(default)]
@@ -47,6 +50,14 @@ pub struct Session {
     /// user, or fails again.
     #[serde(default)]
     pub settled: bool,
+    /// Termada ended its idle agent to free memory. Its pane waits to
+    /// resume, also across restarts, until the user or a message starts it.
+    #[serde(default)]
+    pub asleep: bool,
+    /// Whether its agent starts again by itself, as from a timer it set;
+    /// `None` until a turn's end says so.
+    #[serde(default)]
+    pub wakes_itself: Option<bool>,
     /// The agent's permission mode, in its own words (`default`, `plan`).
     #[serde(default)]
     pub permission_mode: Option<String>,
@@ -107,6 +118,56 @@ pub struct Session {
     /// Canonical URLs excluded from automatic discovery until explicitly reported.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_prs: Vec<String>,
+    /// The chat before this conversation took it over, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<crate::HandoffPart>,
+}
+
+/// A group of related chats, across projects and machines. Each chat in it
+/// carries it whole, so no machine has to know another's groups.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Group {
+    /// ID.
+    pub id: crate::GroupId,
+    /// Its name.
+    pub name: String,
+}
+
+impl Group {
+    /// A new group called `name`.
+    pub fn new(name: &str) -> Self {
+        Self {
+            id: crate::GroupId::new(),
+            name: name.trim().to_owned(),
+        }
+    }
+
+    /// Whether it is called `name`, in any case.
+    pub fn is_called(&self, name: &str) -> bool {
+        self.name.to_lowercase() == name.trim().to_lowercase()
+    }
+
+    /// The group called `name` that a chat of `model` is in.
+    pub fn named(model: &Model, name: &str) -> Option<Self> {
+        model
+            .sessions
+            .values()
+            .filter_map(|s| s.group.as_ref())
+            .find(|g| g.is_called(name))
+            .cloned()
+    }
+
+    /// The group `lead` is in, else a new one named after it.
+    pub fn of(model: &Model, lead: &Session) -> Self {
+        lead.group.clone().unwrap_or_else(|| {
+            let title = model.row_title(lead, None);
+            Self::new(if title.trim().is_empty() {
+                "Group"
+            } else {
+                &title
+            })
+        })
+    }
 }
 
 /// A subagent a session's agent started. It has no pane or session of its
@@ -154,8 +215,11 @@ impl Session {
             last_finished_ms: None,
             last_change_ms: now_ms,
             pinned: false,
+            group: None,
             snoozed_until_ms: None,
             settled: false,
+            asleep: false,
+            wakes_itself: None,
             permission_mode: None,
             usage: None,
             review_base: None,
@@ -172,6 +236,7 @@ impl Session {
             reports_turns: false,
             prs: Vec::new(),
             removed_prs: Vec::new(),
+            history: Vec::new(),
         }
     }
 

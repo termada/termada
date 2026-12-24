@@ -111,6 +111,7 @@ impl Model {
                                 start: None,
                                 end: None,
                                 files: None,
+                                counts: None,
                             });
                             let last = t.places.len() - 1;
                             &mut t.places[last]
@@ -131,7 +132,13 @@ impl Model {
                     };
                     if let Some(place) = place {
                         place.files = Some(files.clone());
+                        place.counts = None;
                     }
+                }
+            }
+            Event::TurnChangesUnavailable { turn } => {
+                if let Some(t) = self.turns.get_mut(turn) {
+                    t.changes_unavailable = true;
                 }
             }
             Event::TurnRestored { turn, restore } => {
@@ -213,6 +220,11 @@ impl Model {
                 if let Some(m) = self.messages.get_mut(message) {
                     m.result = Some(result.clone());
                     m.changed_ms = *at_ms;
+                    if let (Some(handoff), Some(from)) = (&m.handoff, &m.from)
+                        && let Some(receiver) = self.sessions.get_mut(&m.to)
+                    {
+                        receiver.history = handoff.parts(&from.agent);
+                    }
                 }
             }
             Event::ScheduleSet { schedule } => {

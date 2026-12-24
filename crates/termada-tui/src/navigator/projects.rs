@@ -1,148 +1,121 @@
 //! Groups the sidebar's rows by project and machine.
 
+use std::path::Path;
+
 use super::*;
 
-/// One project and the agents it shows, for [`project_rows`].
-pub(super) struct Project<'a> {
-    pub(super) machine: Option<&'a String>,
-    pub(super) id: WorkspaceId,
-    pub(super) label: String,
-    pub(super) agents: Vec<(PaneId, &'a Session)>,
-    pub(super) latest: Option<i64>,
-    pub(super) needs_you: bool,
+/// One checkout of a project and the agents it shows.
+struct Checkout<'a> {
+    id: WorkspaceId,
+    label: String,
+    machine: Option<&'a String>,
+    /// Its agents that are neither snoozed nor settled.
+    agents: Vec<(PaneId, &'a Session)>,
+    settled: Vec<(PaneId, &'a Session)>,
+    /// Its newest agent change.
+    latest: Option<i64>,
+    needs_you: bool,
 }
 
-/// The Projects order: each workspace heading the agents that want you,
-/// the one with the newest change first, tagged with its machine when
-/// several machines show; then the Working, Snoozed, and Settled shelves.
-/// In a project, pinned agents come first, then those waiting on you, then
-/// the newest; past [`PROJECT_SHOWS`] a `N more` row stands for the rest.
-/// A search keeps the projects it matches and the agents it matches, in
-/// full; with a search or a filter on, a project shows only when it lists
-/// an agent or its name matches.
+/// The Projects tab: each repository, or folder outside one, heading its
+/// agents, the one with the newest change first: those of its main checkout,
+/// its worktrees and its checkouts on other machines in one list, then its
+/// checkouts without agents, then its settled agents behind one line. The
+/// Snoozed shelf ends the list.
+/// In a project, pinned agents come first, then those that need the user
+/// or failed, then the newest; past [`PROJECT_SHOWS`] a `N more` row stands
+/// for those not working.
+/// A search keeps the checkouts and the agents it matches, in full; with a
+/// search or a filter on, a checkout shows only when it lists an agent or
+/// its name matches.
 pub(super) fn project_rows(view: &ClientView, query: Option<&str>, now_ms: i64) -> Vec<NavRow> {
-    let mut projects: Vec<Project> = Vec::new();
-    let mut shelved: Vec<(PaneId, &Session)> = Vec::new();
-    for group in navigator(&view.model, Sort::Manual, Filter::All, now_ms).groups {
-        if left_out(view, group.workspace) {
-            continue;
-        }
-        let machine = view.machine_of.get(&group.workspace);
-        let name = match machine {
-            Some(m) => format!("{m} · {}", group.label),
-            None => group.label.clone(),
-        };
-        let hit = query.is_some_and(|q| name.to_lowercase().contains(q));
-        let with_agent: Vec<(PaneId, &Session)> = group
-            .panes
-            .iter()
-            .filter_map(|p| Some((*p, view.model.session_in(*p)?)))
-            .filter(|(pane, s)| listed(view, *pane, s))
-            .collect();
-        let agents: Vec<(PaneId, &Session)> = with_agent
-            .iter()
-            .copied()
-            .filter(|(pane, s)| match query {
-                Some(q) if !hit => matches(view, *pane, s, q),
-                _ => true,
-            })
-            .filter(|(_, s)| shows(view.nav.filter, session_status(s, now_ms)))
-            .collect();
-        let (on_shelf, agents): (Vec<_>, Vec<_>) = agents
+    let mut snoozed: Vec<(PaneId, &Session)> = Vec::new();
+    let mut projects: Vec<Vec<Checkout>> = Vec::new();
+    for family in crate::projects::families(view) {
+        let checkouts: Vec<Checkout> = family
             .into_iter()
-            .partition(|(_, s)| section_of(s, now_ms).shelf());
-        let needs_you = with_agent
-            .iter()
-            .any(|(_, s)| rank(s, now_ms) == Attention::NeedsYou);
-        // A folded project keeps its agents off the shelves too.
-        let folded = project_folded(view, group.workspace, needs_you, query.is_some());
-        if !folded {
-            shelved.extend(on_shelf);
+            .filter(|id| !left_out(view, *id))
+            .filter_map(|id| checkout(view, query, id, &mut snoozed, now_ms))
+            .collect();
+        if !checkouts.is_empty() {
+            projects.push(checkouts);
         }
-        let narrowed = query.is_some() || view.nav.filter != Filter::All;
-        if narrowed && !hit && agents.is_empty() {
-            continue;
-        }
-        projects.push(Project {
-            machine,
-            id: group.workspace,
-            label: group.label.clone(),
-            latest: with_agent.iter().map(|(_, s)| changed_at(s)).max(),
-            needs_you,
-            agents,
-        });
     }
     // Newest first, those without agents last in the spaces order.
-    projects.sort_by_key(|p| Reverse(p.latest));
+    projects.sort_by_key(|p| Reverse(p.iter().filter_map(|c| c.latest).max()));
     let mut seen = HashSet::new();
     let twins: HashSet<String> = projects
         .iter()
-        .filter(|p| !seen.insert(&p.label))
-        .map(|p| p.label.clone())
+        .filter(|p| !seen.insert(p[0].label.clone()))
+        .map(|p| p[0].label.clone())
         .collect();
     let mut out = Vec::new();
-    for p in &mut projects {
-        let folded = project_folded(view, p.id, p.needs_you, query.is_some());
-        let git = view.model.git.get(&p.id);
-        out.push(NavRow::Project {
-            id: p.id,
-            label: p.label.clone(),
-            folded,
-            holds: !p.agents.is_empty(),
-            status: workspace_status(view, p.id, now_ms),
-            branch: git.map(|g| g.branch.clone()),
-            behind: git.map_or(0, |g| g.behind),
-            ahead: git.map_or(0, |g| g.ahead),
-            at_ms: p.latest,
+    // Headings with nothing shown under them stand together.
+    let mut after_open = false;
+    for project in &projects {
+        let main = &project[0];
+        let needs_you = project.iter().any(|c| c.needs_you);
+        let folded = project_folded(view, main.id, needs_you, query.is_some());
+        let mut settled: Vec<(PaneId, &Session)> =
+            project.iter().flat_map(|c| c.settled.clone()).collect();
+        newest_first(&mut settled, now_ms);
+        let mut agents: Vec<(PaneId, &Session)> =
+            project.iter().flat_map(|c| c.agents.clone()).collect();
+        newest_first(&mut agents, now_ms);
+        let mut head = checkout_row(view, main, main.label.clone(), folded, false, now_ms);
+        // The heading speaks for all its checkouts.
+        if let NavRow::Project {
+            holds,
+            status,
+            path,
+            gap,
+            count,
+            ..
+        } = &mut head
+        {
+            *holds = project.len() > 1 || !agents.is_empty() || !settled.is_empty();
+            let open = *holds && !folded;
+            *gap = !out.is_empty() && (open || after_open);
+            after_open = open;
+            *count = agents.len();
+            *status = project
+                .iter()
+                .map(|c| workspace_status(view, c.id, now_ms))
+                .max()
+                .unwrap_or(Status::Unknown);
             // The folder tells apart projects of the same name.
-            path: view
+            *path = view
                 .model
                 .workspaces
-                .get(&p.id)
-                .filter(|_| !folded && twins.contains(&p.label))
-                .map(|w| home_short(&w.cwd)),
-            machine: p
-                .machine
-                .map(|m| (m.clone(), view.machine_state.get(m).copied())),
-        });
+                .get(&main.id)
+                .filter(|_| !folded && twins.contains(&main.label))
+                .map(|w| home_short(&w.cwd));
+        }
+        out.push(head);
         if folded {
             continue;
         }
-        p.agents.sort_by_key(|(_, s)| {
-            (
-                !s.pinned,
-                rank(s, now_ms) != Attention::NeedsYou,
-                Reverse(changed_at(s)),
-            )
-        });
-        // The phone switcher lists every agent.
-        let all = query.is_some()
-            || view.nav.more.contains(&p.id)
-            || view.width_class == WidthClass::Phone;
-        let shown = if all {
-            p.agents.len()
-        } else {
-            p.agents.len().min(PROJECT_SHOWS)
-        };
-        let listed: Vec<&(PaneId, &Session)> = p.agents.iter().take(shown).collect();
-        for ((pane, session), fork) in fork_order(&listed) {
-            out.push(session_row(view, (pane, session, fork), true, now_ms));
-            out.extend(subagent_rows(pane, session, true));
+        out.extend(project_agents(view, main.id, &agents, query, now_ms));
+        // A folder open in two workspaces is one checkout.
+        let mut places: HashSet<_> = std::iter::once(main)
+            .chain(project.iter().filter(|c| !c.agents.is_empty()))
+            .map(|c| place(view, c))
+            .collect();
+        for c in &project[1..] {
+            if !places.insert(place(view, c)) {
+                continue;
+            }
+            let label = checkout_name(view, main, c);
+            out.push(checkout_row(view, c, label, false, true, now_ms));
         }
-        if p.agents.len() > shown {
-            out.push(NavRow::More {
-                workspace: p.id,
-                hidden: p.agents.len() - shown,
-            });
-        }
+        out.extend(settled_rows(view, main.id, settled, query, now_ms));
     }
-    out.extend(machines_without_projects(view, query));
-    shelved.sort_by_key(|(_, s)| Reverse(changed_at(s)));
-    let shelves: Vec<Section> = Section::ALL.into_iter().filter(|s| s.shelf()).collect();
+    out.extend(machine_rows(view, query, true));
+    snoozed.sort_by_key(|(_, s)| Reverse(changed_at(s)));
     out.extend(section_rows(
         view,
-        &shelved,
-        &shelves,
+        &snoozed,
+        &[Section::Snoozed],
         !out.is_empty(),
         now_ms,
     ));
@@ -150,20 +123,209 @@ pub(super) fn project_rows(view: &ClientView, query: Option<&str>, now_ms: i64) 
     out
 }
 
-/// A heading for each machine shown that holds no project, such as one
-/// newly paired or not reached yet, so it has a row to start a chat on or
-/// try again from. None with this machine alone, or while searching,
-/// which lists only what it matches.
-pub(super) fn machines_without_projects(view: &ClientView, query: Option<&str>) -> Vec<NavRow> {
+/// Workspace `id` with the agents the search and the filter keep, its
+/// snoozed ones added to `snoozed`; `None` when they leave it out.
+fn checkout<'a>(
+    view: &'a ClientView,
+    query: Option<&str>,
+    id: WorkspaceId,
+    snoozed: &mut Vec<(PaneId, &'a Session)>,
+    now_ms: i64,
+) -> Option<Checkout<'a>> {
+    let w = view.model.workspaces.get(&id)?;
+    let machine = view.machine_of.get(&id);
+    let name = match machine {
+        Some(m) => format!("{m} · {}", w.label),
+        None => w.label.clone(),
+    };
+    let hit = query.is_some_and(|q| name.to_lowercase().contains(q));
+    let all: Vec<(PaneId, &Session)> = w
+        .tabs
+        .iter()
+        .filter_map(|t| view.model.tabs.get(t))
+        .flat_map(|t| t.layout.panes())
+        .filter_map(|p| Some((p, view.model.session_in(p)?)))
+        .filter(|(pane, s)| listed(view, *pane, s))
+        .collect();
+    let mut agents = Vec::new();
+    let mut settled = Vec::new();
+    for (pane, s) in all.iter().copied() {
+        let found = hit || query.is_none_or(|q| matches(view, pane, s, q));
+        if !found || !shows(view.nav.filter, session_status(s, now_ms)) {
+            continue;
+        }
+        match section_of(s, now_ms) {
+            Section::Snoozed => snoozed.push((pane, s)),
+            Section::Settled => settled.push((pane, s)),
+            _ => agents.push((pane, s)),
+        }
+    }
+    let narrowed = query.is_some() || view.nav.filter != Filter::All;
+    if narrowed && !hit && agents.is_empty() && settled.is_empty() {
+        return None;
+    }
+    Some(Checkout {
+        id,
+        label: w.label.clone(),
+        machine,
+        agents,
+        settled,
+        latest: all.iter().map(|(_, s)| changed_at(s)).max(),
+        needs_you: all
+            .iter()
+            .any(|(_, s)| rank(s, now_ms) == Attention::NeedsYou),
+    })
+}
+
+/// The heading of checkout `c`; `nested` under its project's.
+fn checkout_row(
+    view: &ClientView,
+    c: &Checkout,
+    label: String,
+    folded: bool,
+    nested: bool,
+    now_ms: i64,
+) -> NavRow {
+    let git = view.model.git.get(&c.id);
+    NavRow::Project {
+        id: c.id,
+        // A worktree's name is its branch, so it is not said twice.
+        branch: git.map(|g| g.branch.clone()).filter(|b| *b != label),
+        label,
+        folded,
+        nested,
+        gap: false,
+        count: c.agents.len(),
+        holds: !c.agents.is_empty(),
+        status: workspace_status(view, c.id, now_ms),
+        behind: git.map_or(0, |g| g.behind),
+        ahead: git.map_or(0, |g| g.ahead),
+        path: None,
+        machine: c
+            .machine
+            .map(|m| (m.clone(), view.machine_state.get(m).copied())),
+    }
+}
+
+/// The machine and folder of checkout `c`.
+fn place<'a>(view: &'a ClientView, c: &Checkout<'a>) -> (Option<&'a String>, Option<&'a Path>) {
+    let folder = view.model.workspaces.get(&c.id).map(|w| w.cwd.as_path());
+    (c.machine, folder)
+}
+
+/// What checkout `c` is called under `main`'s heading: a worktree by its
+/// branch, one of another name by that, else by its machine or folder.
+fn checkout_name(view: &ClientView, main: &Checkout, c: &Checkout) -> String {
+    let git = view.model.git.get(&c.id);
+    if let Some(git) = git.filter(|g| g.linked) {
+        return git.branch.clone();
+    }
+    if c.label != main.label {
+        return c.label.clone();
+    }
+    match c.machine.filter(|m| Some(*m) != main.machine) {
+        Some(machine) => machine.clone(),
+        None => view
+            .model
+            .workspaces
+            .get(&c.id)
+            .map(|w| home_short(&w.cwd))
+            .unwrap_or_default(),
+    }
+}
+
+/// Puts pinned agents first, then those that need the user or failed, then
+/// the newest.
+fn newest_first(agents: &mut [(PaneId, &Session)], now_ms: i64) {
+    agents.sort_by_key(|(_, s)| (!s.pinned, !urgent(s, now_ms), Reverse(changed_at(s))));
+}
+
+/// The rows of `agents`, those of the project headed by `main`.
+fn project_agents(
+    view: &ClientView,
+    main: WorkspaceId,
+    agents: &[(PaneId, &Session)],
+    query: Option<&str>,
+    now_ms: i64,
+) -> Vec<NavRow> {
+    // The phone switcher lists every agent.
+    let all =
+        query.is_some() || view.nav.more.contains(&main) || view.width_class == WidthClass::Phone;
+    let shown: Vec<&(PaneId, &Session)> = agents
+        .iter()
+        .enumerate()
+        .filter(|(i, (_, s))| {
+            all || *i < PROJECT_SHOWS || section_of(s, now_ms) == Section::Working
+        })
+        .map(|(_, agent)| agent)
+        .collect();
+    let mut out = Vec::new();
+    for ((pane, session), fork) in fork_order(&shown) {
+        let mut row = session_row(view, (pane, session, fork), (1, Shape::Bare), now_ms);
+        // The heading speaks for the main checkout's machine.
+        if let NavRow::Session { machine, .. } = &mut row
+            && machine.as_ref() == view.machine_of.get(&main)
+        {
+            *machine = None;
+        }
+        out.push(row);
+        out.extend(subagent_rows(pane, session, 1));
+    }
+    if agents.len() > shown.len() {
+        out.push(NavRow::More {
+            workspace: main,
+            hidden: agents.len() - shown.len(),
+        });
+    }
+    out
+}
+
+/// The settled agents of the project headed by `main`, behind one line.
+fn settled_rows(
+    view: &ClientView,
+    main: WorkspaceId,
+    settled: Vec<(PaneId, &Session)>,
+    query: Option<&str>,
+    now_ms: i64,
+) -> Vec<NavRow> {
+    if settled.is_empty() {
+        return Vec::new();
+    }
+    let folded = query.is_none() && !view.nav.settled_open.contains(&main);
+    let mut out = vec![NavRow::Settled {
+        project: main,
+        count: settled.len(),
+        folded,
+    }];
+    if !folded {
+        out.extend(
+            settled
+                .into_iter()
+                .map(|(pane, s)| session_row(view, (pane, s, false), (2, Shape::Bare), now_ms)),
+        );
+    }
+    out
+}
+
+/// A row for each machine that stopped answering, to say so and try again
+/// from, and with `empty` for each that holds no project, to start a chat
+/// on. None with this machine alone, or while searching, which lists only
+/// what it matches.
+pub(super) fn machine_rows(view: &ClientView, query: Option<&str>, empty: bool) -> Vec<NavRow> {
     if view.machine_of.is_empty() || query.is_some() {
         return Vec::new();
     }
     view.machines
         .iter()
-        .filter(|m| !view.machine_of.values().any(|n| *n == m.name))
+        .filter(|m| {
+            let lost = matches!(
+                view.machine_state.get(&m.name),
+                Some(MachineState::Reconnecting | MachineState::Offline | MachineState::Attention)
+            );
+            lost || (empty && !view.machine_of.values().any(|n| *n == m.name))
+        })
         .map(|m| NavRow::Machine {
             name: m.name.clone(),
-            folded: machine_folded(view, &m.name),
             state: view.machine_state.get(&m.name).copied(),
         })
         .collect()

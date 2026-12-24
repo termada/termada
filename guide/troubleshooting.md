@@ -65,9 +65,8 @@ choose: add it to that issue, file a new one, have the agent prepare a fix as a
 pull request, or nothing. It shows you the exact text and posts only on your yes.
 
 With the daemon down, `termada triage --files-only` still writes the files and
-prints what to ask any agent. The bell lists agents' panes doctor would name
-under **LOOK INTO**; Enter on one starts triage beside it. Those that can lose
-work count on the bell.
+prints what to ask any agent. The bell lists the agents' panes that can lose
+work under **WORK AT RISK**; Enter on one starts triage beside it.
 
 ## Reporting and fixing
 
