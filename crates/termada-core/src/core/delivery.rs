@@ -53,25 +53,28 @@ impl Core {
                 continue;
             }
             let handle = self.runtime.panes.get(delivery.pane);
-            let facts = self.facts_tx.clone();
+            let (facts, store) = (self.facts_tx.clone(), self.store.clone());
             tokio::spawn(async move {
                 let (session, parcel, mid_turn) =
                     (delivery.session, delivery.parcel, delivery.mid_turn);
-                let pasted = match &handle {
-                    Some(handle) => paste(handle, delivery.prompt).await,
+                let sent = match &handle {
+                    Some(handle) => match paste(handle, delivery.prompt).await {
+                        Ok(()) => {
+                            tokio::time::sleep(ENTER_DELAY).await;
+                            submit(&store, handle, delivery.pane, session).await
+                        }
+                        Err(reason) => Err(reason),
+                    },
                     None => Err("the pane is not running".to_owned()),
                 };
-                let (Ok(()), Some(handle)) = (pasted.clone(), handle) else {
-                    let reason = pasted.err().unwrap_or_default();
+                if let Err(reason) = sent {
                     let _ = facts.send(Fact::ParcelNotTyped {
                         session,
                         parcel,
                         reason,
                     });
                     return;
-                };
-                tokio::time::sleep(ENTER_DELAY).await;
-                handle.send(PaneCmd::Keys(vec![KeyInput::press(KeyCode::Enter)]));
+                }
                 let _ = facts.send(Fact::ParcelEntered { session });
                 if mid_turn {
                     let _ = facts.send(Fact::ParcelMidTurnDelivered { parcel });

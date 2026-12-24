@@ -164,6 +164,10 @@ pub enum Command {
         keys: Vec<KeyInput>,
         /// Refuse unless the pane still shows this session.
         expect_session: Option<SessionId>,
+        /// Refuse while its agent waits on the user, whom these keys would
+        /// answer for. Daemons before protocol minor 43 press them anyway.
+        #[serde(default)]
+        unless_asking: bool,
     },
     /// Interrupt the agent in a pane: press Escape, taken as a person's
     /// Escape, so an agent that reports no interrupt reads as stopped.

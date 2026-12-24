@@ -414,6 +414,7 @@ pub(crate) fn send_keys(
         pane,
         keys,
         expect_session,
+        unless_asking: false,
     })?;
     Ok(())
 }

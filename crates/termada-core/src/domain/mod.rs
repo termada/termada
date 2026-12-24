@@ -279,6 +279,18 @@ fn refuse_waiting(model: &Model, target: PaneId, now_ms: i64) -> Result<(), Comm
     Err(CommandError::SessionBusy { state })
 }
 
+/// Whether an automatic Enter may still send what was typed for `session`:
+/// the pane still shows it, and it waits on nothing Enter would answer.
+pub fn may_submit(
+    model: &Model,
+    target: PaneId,
+    session: SessionId,
+    now_ms: i64,
+) -> Result<(), CommandError> {
+    input_accepted(model, target, Some(session), 1)?;
+    refuse_waiting(model, target, now_ms)
+}
+
 fn input_accepted(
     model: &Model,
     target: PaneId,

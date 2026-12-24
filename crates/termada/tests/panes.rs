@@ -911,6 +911,45 @@ fn kitty_keyboard_is_encoded_from_live_modes() {
 }
 
 #[test]
+fn a_prompt_does_not_answer_a_question_asked_as_it_is_typed() {
+    use common::{ok, termada};
+
+    let d = Daemon::start();
+    let mut c = Client::ready(&d.sock());
+    // An agent that asks for permission once it is given text.
+    let script = r#"
+        stty raw -echo
+        "$TERMADA_BIN_PATH" pane report-agent --agent codex --state working --source test
+        head -c 4 >/dev/null
+        "$TERMADA_BIN_PATH" pane request --kind permission --title "Delete the backups?"
+        head -c 2 | od -An -tx1
+        sleep 60
+    "#;
+    let pane = open(&mut c, d.path(), &["sh", "-c", script]);
+    let id = pane.to_string();
+    c.attach(pane, SMALL);
+    c.wait_model(5 * SECOND, |m| {
+        m.session_in(pane).is_some_and(|s| s.agent.is_some())
+    });
+
+    let out = termada(d.path(), &["agent", "prompt", &id, "task"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(err.contains("typed but not sent"), "{err}");
+
+    // The user's own Tab and Enter are the first keys it gets.
+    ok(termada(
+        d.path(),
+        &["agent", "send-keys", &id, "Tab", "Enter"],
+    ));
+    c.wait_screen(pane, 5 * SECOND, |s| {
+        s.lines()
+            .iter()
+            .any(|l| l.split_whitespace().eq(["09", "0d"]))
+    });
+}
+
+#[test]
 fn legacy_pane_gets_plain_enter_for_ctrl_enter() {
     let d = Daemon::start();
     let mut c = Client::ready(&d.sock());

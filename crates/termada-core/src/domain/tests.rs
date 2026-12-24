@@ -816,6 +816,7 @@ fn send_text_refuses_waiting_session() {
                 pane,
                 keys: vec![],
                 expect_session: None,
+                unless_asking: false,
             },
             2,
         )
