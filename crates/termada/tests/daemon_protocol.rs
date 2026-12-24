@@ -63,6 +63,35 @@ fn reply_arrives_after_event_is_durable() {
 }
 
 #[test]
+fn opening_a_folder_again_adds_a_tab_to_its_workspace() {
+    let d = Daemon::start();
+    let dir = tempfile::tempdir().unwrap();
+    let (folder, link) = (dir.path().join("api"), dir.path().join("link"));
+    std::fs::create_dir(&folder).unwrap();
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    let mut c = Client::ready(&d.sock());
+    let mut open = |cwd: &std::path::Path, label: Option<&str>| {
+        let new = Command::WorkspaceNew {
+            label: label.map(str::to_owned),
+            cwd: cwd.to_path_buf(),
+            argv: vec!["sleep".into(), "60".into()],
+        };
+        match c.command(new).unwrap() {
+            ReplyBody::Workspace { workspace, .. } => workspace,
+            other => panic!("workspace reply expected, got {other:?}"),
+        }
+    };
+    let first = open(&folder, None);
+    assert_eq!(open(&link, None), first, "the same folder by another path");
+    assert_eq!(open(&folder, Some("api")), first, "under the name it has");
+    let second = open(&folder, Some("api review"));
+    assert_ne!(second, first, "another name is another workspace");
+    let (_, model) = Client::ready(&d.sock()).snapshot();
+    assert_eq!(model.workspaces[&first].tabs.len(), 3);
+    assert_eq!(model.workspaces.len(), 2);
+}
+
+#[test]
 fn resubscribe_from_seq_has_no_gap() {
     let d = Daemon::start();
     let mut b = Client::ready(&d.sock());

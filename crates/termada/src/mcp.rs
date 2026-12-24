@@ -9,6 +9,8 @@
 //! reaches the right daemon. It never starts a daemon.
 
 mod clock;
+mod groups;
+pub(crate) mod handoff;
 mod leading;
 mod manage;
 mod reading;
@@ -56,9 +58,13 @@ const INSTRUCTIONS: &str = "\
 Termada runs coding agents side by side in keeper-backed terminals across this machine and paired machines.
 
 Workers:
+- When the user asks for another agent to take over this chat, use handoff_session right away with that agent and a short brief of what is next, then finish your turn; the new agent reads the chat itself.
 - start_agent opens a worker with a task; set worktree: true for file-editing tasks so agents never race on one checkout, pass result_schema when you want checked JSON via submit_result, or pass detached: true to start a standalone thread for the user without parent turn notifications.
 - wait_for_agent blocks until one worker (or any worker when agent is omitted) finishes a turn, raises a request, or an incoming message arrives for you (preventing A↔B deadlocks).
 - read_agent inspects a worker's status and diff (diff: true); send_message supports mode: auto (default: mid-turn steer when working), steer, queue (non-blocking), or interrupt (Esc + redirect); read_messages reads your unread inbox mid-turn; answer_request unblocks prompts; detach_agent unparents a running worker without stopping it; stop_agent interrupts/closes it and removes clean worktrees.
+
+Groups:
+- A group holds the chats on one job, across projects and machines; agents you start join yours. manage_group with action list shows who is in it, what state each is in and what it last said; it also renames, settles, snoozes, pins or breaks up the whole group. organize_session moves one chat to another group, and start_agent with group starts one there.
 
 Commands, PRs & Sessions:
 - run_command starts long-running servers/watchers in a background tab by default (auto-closes on exit; prefer your own shell tool for quick one-offs, and close_pane to stop servers).
@@ -153,6 +159,8 @@ struct StartArgs {
     result_schema: Option<Value>,
     #[serde(default)]
     detached: bool,
+    #[serde(default)]
+    group: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -433,6 +441,7 @@ fn call_tool(
             name: agent::name_of(&model, pane),
             agent: agent::row(&model, pane)?.agent,
             machine: termada_config::host_name(),
+            pane: Some(pane),
         })
     });
     // The caller's pane is on this machine only.
@@ -459,28 +468,12 @@ fn call_tool(
                 | "move_session"
         )
         && let Some(target) = call.arguments.get("agent").and_then(Value::as_str)
-        && agent::resolve(&model, target).is_err()
+        && agent::matching_pane(&model, target)?.is_none()
     {
-        match elsewhere(&paths, target)? {
-            Some(far) => {
-                machine = Some(far.machine);
-                client = far.client;
-                model = far.model;
-            }
-            None => {
-                let names: Vec<String> = crate::machine::targets(&paths)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|m| m.name)
-                    .collect();
-                if !names.is_empty() {
-                    return Err(anyhow!(
-                        "no agent named {target} on this machine or on {}; list_agents shows them",
-                        names.join(", ")
-                    ));
-                }
-            }
-        }
+        let far = elsewhere(&paths, target)?;
+        machine = Some(far.machine);
+        client = far.client;
+        model = far.model;
     }
     let caller = match &machine {
         None => Caller {
@@ -617,6 +610,13 @@ fn call_tool(
                      comes back to"
                 ));
             }
+            let group = match &args.group {
+                Some(name) => {
+                    agent::leads::can_group(&client)?;
+                    Some(groups::find_or_new(&paths, sock, here, &model, name)?)
+                }
+                None => None,
+            };
             let (pane, tree) = if args.worktree || args.branch.is_some() {
                 let folder = folder_for(&model, mine, args.folder, &machine)?;
                 let tree = new_worktree(&mut client, &model, &folder, &machine, args.branch)?;
@@ -639,6 +639,15 @@ fn call_tool(
                 )?;
                 (pane, None)
             };
+            // Before the lead is set: a worker in a group stays in it.
+            if group.is_some() {
+                let session = client
+                    .model()?
+                    .session_in(pane)
+                    .map(|s| s.id)
+                    .ok_or_else(|| anyhow!("pane {pane} closed"))?;
+                client.command(Command::SessionGroup { session, group })?;
+            }
             if args.scope == Some(termada_api::schema::AgentScope::Own) {
                 agent::limit(&mut client, pane)?;
             }
@@ -653,7 +662,19 @@ fn call_tool(
             };
             // Before the start, so a start that stops at a screen the agent
             // shows first still leaves a worker its lead can answer or close.
-            let led = lead.map(|lead| agent::leads::set(&mut client, pane, lead));
+            let led = lead.map(|lead| {
+                let far = matches!(lead, termada_proto::Lead::Far(_));
+                agent::leads::set(&mut client, pane, lead)?;
+                // It works as a worker all the same when this fails.
+                if let Some(here) = here.filter(|_| far)
+                    && let Err(e) = connect(sock).and_then(|mut home| {
+                        agent::leads::join_far_group(&mut home, here, &mut client, pane)
+                    })
+                {
+                    tracing::warn!("cannot put the worker in {pane} in its lead's group: {e:#}");
+                }
+                Ok::<(), anyhow::Error>(())
+            });
             let row = agent::start(
                 &mut client,
                 pane,
@@ -918,6 +939,18 @@ fn call_tool(
                 }
             }
         }
+        "handoff_session" | "read_handoff" | "accept_handoff" => {
+            let pane = mine.filter(|_| machine.is_none()).ok_or_else(|| {
+                anyhow!("only an agent in a Termada pane hands off or takes over a chat")
+            })?;
+            match call.name.as_str() {
+                "handoff_session" => {
+                    handoff::offer(&mut client, pane, serde_json::from_value(args())?)
+                }
+                "read_handoff" => handoff::read(&model, pane, &serde_json::from_value(args())?),
+                _ => handoff::accept(&mut client, pane),
+            }
+        }
         "submit_result" => {
             let args: SubmitArgs = serde_json::from_value(args())?;
             let pane =
@@ -960,8 +993,26 @@ fn call_tool(
             serde_json::from_value(args())?,
         ),
         "rename" => manage::rename(&mut client, &model, serde_json::from_value(args())?),
+        "manage_group" => {
+            anyhow::ensure!(
+                machine.is_none(),
+                "manage_group reaches every machine; omit machine"
+            );
+            groups::manage(
+                &paths,
+                client,
+                model,
+                mine,
+                &serde_json::from_value(args())?,
+            )
+        }
         "organize_session" => {
-            manage::organize(&mut client, &model, mine, serde_json::from_value(args())?)
+            let args: manage::OrganizeArgs = serde_json::from_value(args())?;
+            let group = match args.group_to_join()? {
+                Some(name) => Some(groups::find_or_new(&paths, sock, here, &model, name)?),
+                None => None,
+            };
+            manage::organize(&mut client, &model, mine, args, group)
         }
         "move_session" => {
             manage::move_session(&mut client, &model, serde_json::from_value(args())?)

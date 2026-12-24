@@ -52,6 +52,11 @@ fn title(target: &TextTarget) -> (&'static str, Option<&'static str>) {
         TextTarget::Workspace(_) => ("Rename project", Some("empty uses the folder's name")),
         TextTarget::Tab(_) => ("Rename tab", None),
         TextTarget::Pane(_) => ("Rename pane", None),
+        TextTarget::NewGroup(_) => (
+            "New group",
+            Some("its name; start it with an emoji if you like"),
+        ),
+        TextTarget::Group(_) => ("Rename group", None),
         TextTarget::NewTab(_) => ("New tab", Some("empty uses the next number")),
         TextTarget::NewWorkspace => ("New project", Some("empty uses the folder's name")),
         TextTarget::NewChatFolder { .. } => {

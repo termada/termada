@@ -46,6 +46,7 @@ mod tests {
             exited: None,
             history: 0,
             alt_screen: false,
+            reflow_alt: false,
             images: Vec::new(),
             number,
             base,

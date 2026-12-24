@@ -817,7 +817,7 @@ fn closing_a_linked_terminal_gives_the_remaining_window_its_size() {
 fn a_paired_machine_joins_the_sidebar_and_takes_typing() {
     // Declared first so it drops last: the client must be gone before its
     // daemon is killed, or it starts another.
-    let device = common::InnerHome::listing_workspaces();
+    let device = common::InnerHome(common::home());
     let port = free_port();
     let mut machine = machine(port);
     let far_cwd = machine.path().join("farcwd");
@@ -839,7 +839,7 @@ fn a_paired_machine_joins_the_sidebar_and_takes_typing() {
     // The far workspace is the one `open` labels "t". The device's own
     // daemon is empty, but with a machine paired the window opens no
     // workspace where it started.
-    c.wait_screen(pane, Duration::from_secs(15), |s| s.shows(" · t "));
+    c.wait_screen(pane, Duration::from_secs(15), |s| s.shows(" t   "));
     c.drain(Duration::from_secs(1));
     let screen = c.wait_screen(pane, Duration::from_secs(1), |_| true);
     assert!(
@@ -936,7 +936,7 @@ fn a_paired_machine_that_is_down_leaves_the_sidebar_working() {
 
 #[test]
 fn a_far_pane_shows_its_last_screen_while_its_machine_is_down() {
-    let device = common::InnerHome::listing_workspaces();
+    let device = common::InnerHome(common::home());
     let port = free_port();
     let mut machine = machine(port);
     let far_cwd = machine.path().join("farcwd");
@@ -962,8 +962,8 @@ fn a_far_pane_shows_its_last_screen_while_its_machine_is_down() {
     ];
     let first = common::open(&mut c, &cwd, &argv);
     c.attach(first, common::BIG);
-    // The far workspace, which `open` labels "t", joins the spaces list.
-    c.wait_screen(first, Duration::from_secs(15), |s| s.shows(" · t "));
+    // The far workspace, which `open` labels "t", joins the projects.
+    c.wait_screen(first, Duration::from_secs(15), |s| s.shows(" t   "));
     ok(termada(
         machine.path(),
         &["pane", "focus", &far_pane.to_string()],
@@ -1023,7 +1023,7 @@ fn a_far_pane_shows_its_last_screen_while_its_machine_is_down() {
 #[cfg(target_os = "linux")]
 #[test]
 fn ctrl_v_with_an_image_types_its_path_on_the_far_machine() {
-    let device = common::InnerHome::listing_workspaces();
+    let device = common::InnerHome(common::home());
     let port = free_port();
     let machine = machine(port);
     let far_cwd = machine.path().join("farcwd");
@@ -1066,8 +1066,8 @@ fn ctrl_v_with_an_image_types_its_path_on_the_far_machine() {
     ];
     let pane = common::open(&mut c, &cwd, &argv);
     c.attach(pane, common::BIG);
-    // The far workspace, which `open` labels "t", joins the spaces list.
-    c.wait_screen(pane, Duration::from_secs(15), |s| s.shows(" · t "));
+    // The far workspace, which `open` labels "t", joins the projects.
+    c.wait_screen(pane, Duration::from_secs(15), |s| s.shows(" t   "));
     ok(termada(
         machine.path(),
         &["pane", "focus", &far_pane.to_string()],
@@ -1228,7 +1228,7 @@ fn a_far_server_answers_through_a_forwarded_port() {
 
 #[test]
 fn the_preview_tab_opens_a_far_server_here() {
-    let device = common::InnerHome::listing_workspaces();
+    let device = common::InnerHome(common::home());
     let port = free_port();
     let machine = machine(port);
     let mut far = common::Client::ready(&machine.sock());
@@ -1279,8 +1279,8 @@ fn the_preview_tab_opens_a_far_server_here() {
     ];
     let pane = common::open(&mut c, &cwd, &argv);
     c.attach(pane, common::BIG);
-    // The far workspace, which `open` labels "t", joins the spaces list.
-    c.wait_screen(pane, Duration::from_secs(15), |s| s.shows(" · t "));
+    // The far workspace, which `open` labels "t", joins the projects.
+    c.wait_screen(pane, Duration::from_secs(15), |s| s.shows(" t   "));
     ok(termada(
         machine.path(),
         &["pane", "focus", &far_pane.to_string()],
@@ -1593,7 +1593,7 @@ fn search_all_finds_a_line_on_a_paired_machine() {
     let name = reached(device.path()).name;
     std::fs::write(
         device.path().join("config.toml"),
-        "[keys]\nsearch_all = \"f6\"\n[ui]\nagent_panel_sort = \"priority\"\n",
+        "[keys]\nsearch_all = \"f6\"\n",
     )
     .unwrap();
 
@@ -1604,7 +1604,7 @@ fn search_all_finds_a_line_on_a_paired_machine() {
     let home = format!("TERMADA_HOME={}", device.path().display());
     let pane = common::open(&mut c, &cwd, &["env", &home, "SHELL=/bin/sh", common::BIN]);
     c.attach(pane, common::BIG);
-    c.wait_screen(pane, Duration::from_secs(15), |s| s.shows(" · t "));
+    c.wait_screen(pane, Duration::from_secs(15), |s| s.shows(" t   "));
 
     c.key(pane, common::BIG, KeyInput::press(KeyCode::F(6)));
     c.wait_screen(pane, Duration::from_secs(5), |s| {
@@ -1681,7 +1681,7 @@ fn a_refused_pairing_leaves_no_ssh_key() {
 fn a_far_detach_leaves_a_window_focused_elsewhere() {
     // Declared first so it drops last: the client must be gone before its
     // daemon is killed, or it starts another.
-    let device = common::InnerHome::listing_workspaces();
+    let device = common::InnerHome(common::home());
     let port = free_port();
     let machine = machine(port);
     let far_cwd = machine.path().join("farcwd");
@@ -1699,7 +1699,7 @@ fn a_far_detach_leaves_a_window_focused_elsewhere() {
     let home = format!("TERMADA_HOME={}", device.path().display());
     let pane = common::open(&mut c, &cwd, &["env", &home, "SHELL=/bin/sh", common::BIN]);
     c.attach(pane, common::BIG);
-    c.wait_screen(pane, Duration::from_secs(15), |s| s.shows(" · t "));
+    c.wait_screen(pane, Duration::from_secs(15), |s| s.shows(" t   "));
     // The window's own machine holds no work, so the window opens none:
     // one is made there and shown.
     let new = ["workspace", "new", "--json", "--label", "mine", "--cwd"];
@@ -1883,4 +1883,92 @@ fn one_pairing_lets_each_side_reach_the_other() {
         &["--machine", name, "pane", "list", "--json"],
     ));
     assert!(listed.trim_start().starts_with('['), "{listed}");
+}
+
+/// An idle agent called `name` in a new pane of `home`; its pane.
+fn idle_agent(home: &Daemon, name: &str) -> String {
+    let mut c = common::Client::ready(&home.sock());
+    let pane = common::open(&mut c, home.path(), common::STAND_IN);
+    c.command(Command::PaneRename {
+        pane,
+        label: Some(name.into()),
+    })
+    .unwrap();
+    let args = [
+        "pane",
+        "report-agent",
+        "--agent=codex",
+        "--state=idle",
+        "--source=t",
+    ];
+    let socket = home.path().join("run/pane.sock");
+    ok(common::pane_cmd(&socket, &pane.to_string(), &args)
+        .output()
+        .unwrap());
+    pane.to_string()
+}
+
+#[test]
+fn a_name_two_agents_here_share_is_not_looked_up_on_another_machine() {
+    let port = free_port();
+    let far = machine(port);
+    let here = Daemon::start();
+    let (mut inviting, code) = invite(&far, false);
+    ok(pair(here.path(), &code, port));
+    assert!(inviting.wait().unwrap().success());
+    idle_agent(&far, "reviewer");
+    let (a, b) = (idle_agent(&here, "reviewer"), idle_agent(&here, "reviewer"));
+
+    let message = serde_json::json!({"agent": "reviewer", "message": "Review the login fix"});
+    let (said, failed) = common::mcp_tool(here.path(), "send_message", message);
+    assert!(failed && said.contains(&a) && said.contains(&b), "{said}");
+}
+
+#[test]
+fn a_group_is_one_across_paired_machines_and_changes_on_both() {
+    use serde_json::json;
+
+    let port = free_port();
+    let far = machine(port);
+    let desk = Daemon::start();
+    let (mut inviting, code) = invite(&far, false);
+    ok(pair(desk.path(), &code, port));
+    assert!(inviting.wait().unwrap().success());
+    let here = idle_agent(&desk, "builder");
+    let there = idle_agent(&far, "reviewer");
+    let tool = |name: &str, arguments| {
+        let (text, error) = common::mcp_tool(desk.path(), name, arguments);
+        assert!(!error, "{text}");
+        text
+    };
+    let session = |home: &Daemon, pane: &str| {
+        let model = common::Client::ready(&home.sock()).snapshot().1;
+        model.session_in(pane.parse().unwrap()).unwrap().clone()
+    };
+
+    for agent in [&here, &there] {
+        let args = json!({"action": "group", "agent": agent, "group": "Checkout"});
+        tool("organize_session", args);
+    }
+    let group = session(&desk, &here).group.unwrap();
+    assert_eq!(session(&far, &there).group.as_ref(), Some(&group));
+
+    let listed = tool(
+        "manage_group",
+        json!({"action": "list", "group": "checkout"}),
+    );
+    assert!(
+        listed.contains(&here) && listed.contains(&there),
+        "{listed}"
+    );
+    let rename = json!({"action": "rename", "group": "Checkout", "name": "Payments"});
+    tool("manage_group", rename);
+    tool(
+        "manage_group",
+        json!({"action": "settle", "group": "Payments"}),
+    );
+    for s in [session(&desk, &here), session(&far, &there)] {
+        assert_eq!(s.group.unwrap().name, "Payments");
+        assert!(s.settled);
+    }
 }

@@ -1,6 +1,8 @@
 //! Starts, prompts, messages and waits on agents.
 
 use super::*;
+use anyhow::Context as _;
+use termada_proto::{KeyCode, KeyInput};
 
 /// How long a new message is watched before saying where it is.
 pub(super) const MESSAGE_WATCH: Duration = Duration::from_secs(3);
@@ -45,7 +47,7 @@ pub(crate) fn message(
     let ReplyBody::Message { message: id } = client.command(Command::MessageSend {
         to,
         from,
-        far,
+        far: far.map(Box::new),
         text,
         mode,
         result_schema,
@@ -67,6 +69,17 @@ pub(crate) fn message(
         };
         return Ok(format!("Queued: {name} {why}."));
     }
+    delivery(client, (to, id), mode, was_working)
+}
+
+/// Waits a moment for message `id` to reach the agent in `to`, and says how
+/// far it got.
+pub(crate) fn delivery(
+    client: &mut Client,
+    (to, id): (PaneId, termada_proto::MessageId),
+    mode: termada_proto::MessageMode,
+    was_working: bool,
+) -> anyhow::Result<String> {
     let watch = match (mode, was_working) {
         (termada_proto::MessageMode::Auto, true) => AUTO_INBOX_WATCH,
         (termada_proto::MessageMode::Steer, true) => STEER_WATCH,
@@ -368,7 +381,14 @@ pub(crate) fn prompt(
         now: true,
     })?;
     std::thread::sleep(SUBMIT_DELAY);
-    script::send_keys(client, pane, &["Enter".to_owned()], Some(session.id))?;
+    client
+        .command(Command::PaneSendKeys {
+            pane,
+            keys: vec![KeyInput::press(KeyCode::Enter)],
+            expect_session: Some(session.id),
+            unless_asking: true,
+        })
+        .context("typed but not sent")?;
     let Some((until, timeout_ms)) = settle else {
         return Ok(None);
     };
@@ -405,7 +425,7 @@ pub(super) const MAX_START_MS: u64 = 300_000;
 /// How long `agent start` waits for an idle agent to show its prompt, on
 /// its screen or through its hooks, before taking idle as ready: some
 /// agents show neither.
-pub(super) const SHOWN_MS: u64 = 10_000;
+pub(crate) const SHOWN_MS: u64 = 10_000;
 
 /// The agent in `pane` shows that it is idle: its hooks said so, its
 /// screen rules matched its prompt, or it has no screen rules to match.

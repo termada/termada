@@ -10,7 +10,7 @@ pub(in crate::domain) fn decide(
 ) -> Result<Decision, CommandError> {
     match command {
         Command::WorkspaceNew { label, cwd, argv } => {
-            new_workspace(label.as_ref(), cwd, argv, now_ms)
+            new_workspace(model, label.as_ref(), cwd, argv, now_ms)
         }
         Command::WorkspaceImport { label, cwd, tabs } => {
             import_workspace(model, label, cwd, tabs, now_ms)
@@ -195,10 +195,17 @@ pub(in crate::domain) fn decide(
         }
         Command::PaneLead { pane: id, lead } => {
             pane(model, *id)?;
-            Ok(done(vec![Event::PaneLed {
+            let mut events = vec![Event::PaneLed {
                 pane: *id,
                 lead: lead.clone(),
-            }]))
+            }];
+            if let termada_proto::Lead::Pane(lead) = lead
+                && let (Some(lead), Some(worker)) = (model.session_in(*lead), model.session_in(*id))
+                && worker.group.is_none()
+            {
+                events.extend(groups::join(model, lead, worker.id));
+            }
+            Ok(done(events))
         }
         Command::PaneUnlead { pane: id } => {
             let p = pane(model, *id)?;
@@ -344,7 +351,11 @@ pub(in crate::domain) fn decide(
             pane: target,
             keys,
             expect_session,
+            unless_asking,
         } => {
+            if *unless_asking {
+                refuse_waiting(model, *target, now_ms)?;
+            }
             let units = u32::try_from(keys.len()).unwrap_or(u32::MAX);
             input_accepted(model, *target, *expect_session, units)
         }

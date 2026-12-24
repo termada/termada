@@ -284,9 +284,14 @@ impl Reader<'_> {
         };
         let p = "session";
         self.unknown(t, p, &[]);
+        let agents = "resume_agents_on_restore";
         set(
             &mut session.resume_agents_on_restore,
-            self.bool(t, p, "resume_agents_on_restore")?,
+            match t.get(agents) {
+                Some(Value::Boolean(true)) => Some(AgentRestore::Auto),
+                Some(Value::Boolean(false)) => Some(AgentRestore::Shell),
+                _ => self.choice(t, p, agents, AgentRestore::NAMES)?,
+            },
         );
         set(
             &mut session.resume_programs_on_restore,
@@ -295,6 +300,10 @@ impl Reader<'_> {
         set(
             &mut session.startup_per_agent_delay_ms,
             self.number(t, p, "startup_per_agent_delay_ms", 0)?,
+        );
+        set(
+            &mut session.sleep_after_minutes,
+            self.number(t, p, "sleep_after_minutes", 0)?,
         );
         Ok(session)
     }

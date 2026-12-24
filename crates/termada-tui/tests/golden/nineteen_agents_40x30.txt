@@ -1,5 +1,5 @@
  tab Refactor the session st… │
- ◉ 2 needs you …         ⁵  │ switch
+ ◉ 2 needs you …            │ switch
   claude   ⤢ ⋯ ×  │  claude  Approval
 $ claude           │
                    │

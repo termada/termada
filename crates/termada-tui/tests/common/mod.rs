@@ -352,6 +352,7 @@ pub fn add_turn(view: &mut ClientView) -> TurnId {
                 top: PathBuf::from("/srv/api"),
                 start: Some(checkpoint("a", NOW_MS - 240_000)),
                 end: Some(checkpoint("b", NOW_MS - 60_000)),
+                counts: None,
                 files: Some(vec![FileChange {
                     path: "src/store.rs".into(),
                     added: 2,
@@ -360,6 +361,7 @@ pub fn add_turn(view: &mut ClientView) -> TurnId {
             }],
             authored: vec![],
             checks: vec![],
+            changes_unavailable: false,
             restored: None,
             source: termada_proto::TurnSource::Report,
         },

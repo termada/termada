@@ -1,0 +1,11 @@
+home = "COPILOT_HOME"
+folder = ".copilot"
+file = "session-state/{id}/events.jsonl"
+
+[store.lines]
+role = "/type"
+content = "/data/content"
+roles = { "user.message" = "user", "assistant.message" = "assistant" }
+skip_if = ["/checkpoint", "/ephemeral", "/data/isAutopilotContinuation"]
+# Only subagents' records name their agent.
+if_present = { "/agentId" = [] }

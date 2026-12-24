@@ -1,7 +1,7 @@
 //! The Phone class: a two-line header with a `switch` button, and the
 //! switcher that button opens over the whole screen. The switcher is the
-//! sidebar, drawn and worked as on a wide screen; beside its `Agents`
-//! heading, `This chat` lists the messages of the chat on screen.
+//! sidebar, drawn and worked as on a wide screen, with one more tab:
+//! `This chat` lists the messages of the chat on screen.
 //!
 //! Adapted from Herdr 0.9.3 (`src/client/shell/mobile.rs`; Apache-2.0).
 //! Changed: the switcher shows the sidebar in place of Herdr's own list,
@@ -11,9 +11,11 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Clear, Widget};
+use termada_config::StatusIndicators;
 use termada_proto::WorkspaceId;
 use unicode_width::UnicodeWidthStr;
 
+use super::navigator::Tab;
 use super::{bars, fill, put, truncate};
 use crate::layout::{self, WidthClass};
 use crate::navigator::workspace_status;
@@ -26,15 +28,11 @@ const UPDATE_WIDTH: u16 = 9;
 /// The least the workspace's name and the agents' summary need.
 const MIN_STATUS_WIDTH: u16 = 20;
 
-/// The `Agents` and `This chat` tabs' columns on their line, and which
-/// lists the chat.
-pub const CHAT_TABS: [(u16, u16, bool); 2] = [(0, 8, false), (8, 19, true)];
-
 /// What a tap in the chat's list does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwitchTarget {
-    /// List the messages of the chat on screen (true) or the agents.
-    Chat(bool),
+    /// Open one of the tabs.
+    Tab(Tab),
     /// Scroll the chat on screen to a message, by its place in the chat.
     Message(usize),
 }
@@ -213,9 +211,12 @@ pub fn header(buf: &mut Buffer, area: Rect, view: &ClientView) {
         }
     }
     if area.height > 1 {
-        // The bell sits left of the button on this line.
+        // The chat's card button and the bell sit left of `switch` on this line.
+        let end = super::card::button_in_header(view, area)
+            .or_else(|| super::bell::button_in_header(view, area))
+            .map_or(status.right(), |button| button.x);
         let line = Rect {
-            width: status.width.saturating_sub(super::bell::WIDTH),
+            width: end.saturating_sub(area.x),
             ..row(1, status)
         };
         summary(buf, line, view);
@@ -260,13 +261,14 @@ pub fn header(buf: &mut Buffer, area: Rect, view: &ClientView) {
     );
 }
 
-fn indicators(view: &ClientView) -> termada_config::StatusIndicators {
+fn indicators(view: &ClientView) -> StatusIndicators {
     view.config.config.ui.status_indicators
 }
 
 /// The agent summary: `no agents`, `all idle`, or the counts of
 /// agents that need you, failed, finished, and work, the first in its
-/// state's colour.
+/// state's colour. Without room for every label, the last ones
+/// are a symbol and a number.
 fn summary(buf: &mut Buffer, line: Rect, view: &ClientView) {
     let p = view.palette;
     let panel = Style::new().bg(p.panel_bg);
@@ -274,7 +276,14 @@ fn summary(buf: &mut Buffer, line: Rect, view: &ClientView) {
         .model
         .sessions
         .values()
-        .filter(|s| s.agent.is_some())
+        .filter(|s| {
+            s.agent.is_some()
+                && !view
+                    .model
+                    .panes
+                    .get(&s.pane)
+                    .is_some_and(|p| p.waits_to_resume())
+        })
         .map(|s| session_status(s, view.now_ms))
         .collect();
     let count = |keep: fn(Status) -> bool| states.iter().filter(|s| keep(**s)).count();
@@ -292,65 +301,62 @@ fn summary(buf: &mut Buffer, line: Rect, view: &ClientView) {
         put(buf, line, 0, " all idle", panel.fg(p.overlay1));
         return;
     }
-    let dots = indicators(view) == termada_config::StatusIndicators::Dots;
+    let dots = indicators(view) == StatusIndicators::Dots;
+    let texts = |labels: usize| -> Vec<(Status, String)> {
+        counts
+            .into_iter()
+            .filter(|(_, _, n)| *n > 0)
+            .enumerate()
+            .map(|(i, (status, label, n))| {
+                let text = match (dots, status) {
+                    _ if i >= labels => {
+                        let symbol = status_icon(status, StatusIndicators::Symbols);
+                        format!("{symbol} {n}")
+                    }
+                    (true, Status::NeedsYou) => format!("◉ {n} {label}"),
+                    (true, Status::Working) => format!("{n} {label}"),
+                    (true, _) => format!("● {n} {label}"),
+                    (false, _) => {
+                        format!("{} {n} {label}", status_icon(status, indicators(view)))
+                    }
+                };
+                (status, text)
+            })
+            .collect()
+    };
+    let sep = " · ";
+    let room = line.width.saturating_sub(1);
+    let fits = |texts: &[(Status, String)]| {
+        let gaps = sep.width() * texts.len().saturating_sub(1);
+        layout::cells(gaps + texts.iter().map(|(_, t)| t.width()).sum::<usize>()) <= room
+    };
+    let texts = (1..=counts.len())
+        .rev()
+        .map(texts)
+        .find(|t| fits(t))
+        .unwrap_or_else(|| texts(1));
+    // Room for the mark that says some are left out.
+    let more = " …";
+    let end = if fits(&texts) {
+        line.width
+    } else {
+        line.width.saturating_sub(layout::cols(more))
+    };
     let mut col = 1;
-    let mut shown = 0;
-    for (status, label, n) in counts {
-        if n == 0 {
-            continue;
-        }
-        let symbol = match (dots, status) {
-            (true, Status::NeedsYou) => Some("◉"),
-            (true, Status::Working) => None,
-            (true, _) => Some("●"),
-            (false, _) => Some(status_icon(status, indicators(view))),
-        };
-        let text = symbol.map_or_else(
-            || format!("{n} {label}"),
-            |symbol| format!("{symbol} {n} {label}"),
-        );
-        let sep = if shown == 0 { "" } else { " · " };
-        if line.width.saturating_sub(col) < layout::cells(sep.width() + text.width()) {
-            if line.width.saturating_sub(col) >= 2 {
-                put(buf, line, col, " …", panel.fg(p.overlay0));
-            }
+    for (i, (status, text)) in texts.iter().enumerate() {
+        let sep = if i == 0 { "" } else { sep };
+        if end.saturating_sub(col) < layout::cells(sep.width() + text.width()) {
+            put(buf, line, col, more, panel.fg(p.overlay0));
             break;
         }
         col = put(buf, line, col, sep, panel.fg(p.overlay0));
-        let style = if shown == 0 {
-            panel.fg(p.status(status)).add_modifier(Modifier::BOLD)
+        let style = if i == 0 {
+            panel.fg(p.status(*status)).add_modifier(Modifier::BOLD)
         } else {
             panel.fg(p.overlay1)
         };
-        col = put(buf, line, col, &text, style);
-        shown += 1;
+        col = put(buf, line, col, text, style);
     }
-}
-
-/// The `Agents` and `This chat` tabs on `line`, `This chat` lit when
-/// `chat_open`. Returns the column after them.
-pub fn chat_tabs(buf: &mut Buffer, line: Rect, view: &ClientView, chat_open: bool) -> u16 {
-    let p = view.palette;
-    let lit = Style::new()
-        .fg(p.text)
-        .bg(p.surface0)
-        .add_modifier(Modifier::BOLD);
-    let dim = Style::new().fg(p.overlay1);
-    let [(agents, ..), (chat, ..)] = CHAT_TABS;
-    put(
-        buf,
-        line,
-        agents,
-        " Agents ",
-        if chat_open { dim } else { lit },
-    );
-    put(
-        buf,
-        line,
-        chat,
-        " This chat ",
-        if chat_open { lit } else { dim },
-    )
 }
 
 /// The chat of the pane on screen, when it has two or more messages to
@@ -363,7 +369,7 @@ pub fn chat(view: &ClientView) -> Option<&Chat> {
 
 /// The chat the switcher lists in place of the agents, when that tab is
 /// chosen.
-fn open_chat(view: &ClientView) -> Option<&Chat> {
+pub fn open_chat(view: &ClientView) -> Option<&Chat> {
     chat(view).filter(|_| view.nav.chat)
 }
 
@@ -515,15 +521,15 @@ pub fn layout(view: &ClientView, screen: Rect) -> Switcher {
     let height = usize::from(viewport.height);
     let scroll = view.nav.scroll.min(total.saturating_sub(height));
     let mut out = Switcher {
-        hits: CHAT_TABS
-            .iter()
-            .map(|(start, end, on)| {
+        hits: super::navigator::tabs(view)
+            .into_iter()
+            .map(|tab| {
                 let rect = Rect {
-                    x: tabs.x + start,
-                    width: end - start,
+                    x: tabs.x + tab.start,
+                    width: tab.end - tab.start,
                     ..tabs
                 };
-                (rect, SwitchTarget::Chat(*on))
+                (rect, SwitchTarget::Tab(tab.target))
             })
             .collect(),
         rows: Vec::new(),
@@ -576,14 +582,7 @@ pub fn switcher(buf: &mut Buffer, screen: Rect, view: &ClientView) {
         return;
     }
     let s = layout(view, screen);
-    let col = chat_tabs(buf, s.tabs, view, true);
-    put(
-        buf,
-        s.tabs,
-        col + 1,
-        &"─".repeat(usize::from(s.tabs.width.saturating_sub(col + 2))),
-        panel.fg(p.surface_dim),
-    );
+    super::navigator::draw_tabs(buf, s.tabs, view);
     for (y, pieces, background) in &s.rows {
         let line = Rect {
             y: *y,

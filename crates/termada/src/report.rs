@@ -463,6 +463,7 @@ fn body(cmd: ReportCmd) -> Option<(Origin, ReportBody)> {
                 prompt,
                 summary,
                 error,
+                wakes_itself: false,
             },
         ),
         ReportCmd::ReportFilesEdited { paths, from } => {

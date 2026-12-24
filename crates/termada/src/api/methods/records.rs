@@ -12,8 +12,10 @@ pub(super) fn session_snapshot(client: &mut Client) -> Answer {
 pub(super) fn turn_get(client: &mut Client, p: termada_api::schema::TurnTarget) -> Answer {
     let model = client_model(client)?;
     let turn = crate::turn::find(&model, &p.turn_id).map_err(|e| Fail::new("turn_not_found", e))?;
+    let turns =
+        crate::turn::with_files(client, &[turn]).map_err(|e| Fail::new("turn_not_found", e))?;
     done(ResponseResult::TurnInfo {
-        turn: record(turn)?,
+        turn: record(turns.first())?,
     })
 }
 

@@ -9,10 +9,8 @@ impl App {
     }
 
     pub(super) fn sync_attachments(&mut self) {
-        let shown: HashMap<_, _> = self
-            .pane_rects()
+        let shown: HashMap<_, _> = draw::program_sizes(&self.view, self.area)
             .into_iter()
-            .filter(|(_, r)| r.width > 0 && r.height > 0)
             // A pane whose machine is not connected is watched once it is.
             .filter_map(|(p, r)| {
                 let at = machines::of_pane(&self.machines, p)?;

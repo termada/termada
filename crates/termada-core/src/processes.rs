@@ -171,6 +171,32 @@ pub fn processes(
     })
 }
 
+/// How long after its agent a process may start and still be taken for one
+/// of the agent's own helpers, such as an MCP server.
+const HELPER_START_MS: i64 = 60_000;
+
+/// A command in `pane` that ending `agent` would cut off. Helpers start
+/// with their agent and serve only it; anything started later, or listening
+/// on a port, is work. `None` when nothing is.
+pub fn left_running(model: &Model, pane: PaneId, agent: u32) -> Option<String> {
+    let tree = Tree::of(model, pane).ok()??;
+    let agent_started = tree.get(agent)?.started_ms;
+    let pids: Vec<u32> = tree.all.iter().map(|t| t.process.pid).collect();
+    let listeners = process::listening(&pids);
+    tree.tops(Some(agent))
+        .into_iter()
+        .flat_map(|top| tree.under(top))
+        .filter_map(|pid| tree.get(pid))
+        .find(|t| {
+            let helper = t
+                .started_ms
+                .zip(agent_started)
+                .is_some_and(|(at, agent)| at - agent < HELPER_START_MS);
+            !helper || listeners.iter().any(|l| l.pid == t.process.pid)
+        })
+        .map(command)
+}
+
 /// Stops the command `pid` that `pane` lists now, and everything it
 /// started, children first.
 pub fn stop(model: &Model, pane: PaneId, agent: Option<u32>, pid: u32) -> Result<(), CommandError> {

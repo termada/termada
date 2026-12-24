@@ -26,6 +26,7 @@ const HELP_PHONE: &str = "enter · tab open · ^a agent · ^o machine";
 const MACHINES_HELP: &str = "enter add · esc back";
 const RUN_ON_HELP: &str = "enter choose · type to find · esc back";
 const AGENT_HELP: &str = "enter use · → machines · type to find · esc back";
+const HAND_OFF_HELP: &str = "enter hand off · type to find · esc close";
 const AGENT_ON_HELP: &str = "enter use · i install · u update · ← back";
 const ADD_HELP: &str = "enter add · esc close";
 /// The narrowest inside width that has room for the preview.
@@ -314,6 +315,7 @@ pub fn draw(buf: &mut Buffer, screen: Rect, view: &ClientView, nc: &NewChat) {
         NewChatPage::Projects => " New chat ".to_owned(),
         NewChatPage::Machines => " Add a machine ".to_owned(),
         NewChatPage::RunOn => " New chat › Run on ".to_owned(),
+        NewChatPage::Agent if nc.hand_off.is_some() => " Hand this chat to ".to_owned(),
         NewChatPage::Agent => match new_chat::chat_machine(view, nc) {
             Some(m) => format!(" New chat › Agent on {m} "),
             None => " New chat › Agent ".to_owned(),
@@ -610,7 +612,11 @@ fn agent_page(buf: &mut Buffer, at: &Layout, view: &ClientView, nc: &NewChat) {
         at,
         view,
         agent_says(view, nc, at.help.width),
-        AGENT_HELP,
+        if nc.hand_off.is_some() {
+            HAND_OFF_HELP
+        } else {
+            AGENT_HELP
+        },
     );
 }
 
@@ -880,6 +886,9 @@ fn agent_says(view: &ClientView, nc: &NewChat, width: u16) -> (Vec<String>, bool
     let machine = new_chat::chat_machine(view, nc).unwrap_or_default();
     let kind = match new_chat::agent_rows(view, nc).get(nc.picker.cursor) {
         Some(new_chat::AgentRow::Agent(kind)) => *kind,
+        None if nc.hand_off.is_some() && nc.picker.find.is_empty() => {
+            return (vec!["No other agent is installed here".into()], false);
+        }
         _ => return (Vec::new(), false),
     };
     let label = kind.label();
@@ -887,6 +896,13 @@ fn agent_says(view: &ClientView, nc: &NewChat, width: u16) -> (Vec<String>, bool
         _ if kind == AgentKind::Shell => {
             (format!("Enter starts your login shell on {machine}"), false)
         }
+        _ if nc.hand_off.is_some() => (
+            format!(
+                "{label} reads the whole conversation and carries on in its own tab. \
+                 This chat settles once it has"
+            ),
+            false,
+        ),
         None => (format!("Enter starts {label} on {machine}"), false),
         Some(t) if t.installing => (
             format!("{label} is installing on {machine}; Enter starts it once it is in"),

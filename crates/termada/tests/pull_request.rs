@@ -75,6 +75,51 @@ fn pull_request_reads_the_branch_pr() {
     );
 }
 
+#[test]
+fn a_cancelled_job_does_not_take_focus_from_a_failed_step() {
+    use termada_proto::PrCheckState;
+    use termada_proto::checks::{LogRequest, Target};
+
+    let bin = tempfile::tempdir().unwrap();
+    let gh = bin.path().join("gh");
+    std::fs::write(
+        &gh,
+        r#"#!/bin/sh
+test "$1 $2" = "run view" || exit 1
+cat <<'JSON'
+{"databaseId":7,"status":"completed","jobs":[
+  {"databaseId":11,"name":"docs","status":"completed","conclusion":"cancelled",
+   "steps":[{"number":1,"name":"build","status":"completed","conclusion":"cancelled"}]},
+  {"databaseId":12,"name":"test","status":"completed","conclusion":"failure",
+   "steps":[{"number":1,"name":"test","status":"completed","conclusion":"failure"}]}
+]}
+JSON
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let d = Daemon::start_with_path(bin.path());
+    let mut c = Client::ready(&d.sock());
+    let pane = open(&mut c, d.path(), common::STAND_IN);
+    let reply = c
+        .query(Query::PrChecks {
+            pane,
+            target: Target {
+                url: "https://github.com/example/app/pull/2".into(),
+                run: 7,
+                job: 11,
+            },
+            step: LogRequest::FirstFailure,
+        })
+        .unwrap();
+    let QueryReply::PrChecks(run) = reply else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(run.focus, Some((12, 1)));
+    assert_eq!(run.jobs[0].state, PrCheckState::Skipped);
+    assert_eq!(run.jobs[0].steps[0].state, PrCheckState::Skipped);
+}
+
 /// A slow question does not hold up the ones asked after it on the same
 /// connection: with `gh` taking seconds, the model still comes at once.
 #[test]

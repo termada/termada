@@ -592,6 +592,32 @@ fn a_lead_hears_a_turn_end_after_its_worker_messaged_it() {
 }
 
 #[test]
+fn a_worker_joins_its_leads_group_until_it_is_taken_out() {
+    let d = Daemon::start();
+    let mut c = Client::ready(&d.sock());
+    let lead = reported_agent(&d, &mut c, "idle");
+    let [first, second] = [(); 2].map(|()| open(&mut c, d.path(), common::STAND_IN));
+    let mut led = |pane| {
+        let lead = termada_proto::Lead::Pane(lead);
+        c.command(Command::PaneLead { pane, lead }).unwrap();
+    };
+    led(first);
+    led(second);
+    let group = |c: &mut Client, pane| c.snapshot().1.session_in(pane).unwrap().group.clone();
+    let shared = group(&mut c, lead).unwrap();
+    assert_eq!(group(&mut c, first).as_ref(), Some(&shared));
+    assert_eq!(group(&mut c, second).as_ref(), Some(&shared));
+
+    let first_id = first.to_string();
+    ok(termada(d.path(), &["pane", "group", &first_id, "--off"]));
+    assert_eq!(group(&mut c, first), None);
+    // Its name, in any case, puts it back in the same group.
+    let name = shared.name.to_uppercase();
+    ok(termada(d.path(), &["pane", "group", &first_id, &name]));
+    assert_eq!(group(&mut c, first), Some(shared));
+}
+
+#[test]
 fn agent_explain_names_the_rule_that_matched() {
     let home = common::home();
     let screen = home.path().join("screen.txt");

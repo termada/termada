@@ -1,55 +1,35 @@
-//! The bell: what wants the user on every machine shown, most urgent
-//! first. Pure.
+//! The bell: what is wrong or on offer on every machine shown, most urgent
+//! first. What agents are doing is the sidebar's. Pure.
 
-use termada_proto::attention::{Attention, rank};
-use termada_proto::{PaneId, PendingKind, Session, SessionId};
+use termada_proto::PaneId;
 
-use crate::navigator::{changed_at, title};
-use crate::theme::{FINISHED_KEPT_MS, Status, session_status};
-use crate::view::{ClientView, ConnectOffer, MachineState, OfferKind, UpdateStage};
-
-/// Maximum already-read `DONE` items kept in the bell dropdown so long
-/// sessions stay scannable. Unread completions are never capped.
-const MAX_READ_DONE: usize = 5;
+use crate::navigator::title;
+use crate::view::{ClientView, ConnectOffer, MachineState, OfferKind};
 
 /// What a bell item is about, most urgent first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BellKind {
-    /// An agent waits on the user.
-    NeedsYou,
-    /// An agent's turn failed; stays unread until visited, marked read, or
-    /// settled.
-    Failed,
-    /// Something is wrong with an agent's pane that `termada doctor`
-    /// names; it stays until it is repaired.
+    /// An agent's pane is at risk of losing work; it stays until it is
+    /// repaired.
     Trouble,
-    /// Termada itself has an update available, in progress, or recently
-    /// completed.
-    SystemUpdate,
+    /// A paired machine stopped answering.
+    MachineLost,
     /// Agents on a machine are not connected to Termada; it stays until
     /// the user connects them or says not now.
     Connect,
     /// Agents on a machine have a newer version on offer; it stays until
     /// the user updates them or says not now.
     Updates,
-    /// An agent finished a turn, read or not.
-    Finished,
-    /// A paired machine stopped answering.
-    MachineLost,
 }
 
 impl BellKind {
     /// Its section's heading.
     pub fn heading(self) -> &'static str {
         match self {
-            Self::NeedsYou => "NEEDS YOU",
-            Self::Failed => "FAILED",
-            Self::Trouble => "LOOK INTO",
-            Self::SystemUpdate => "TERMADA UPDATE",
+            Self::Trouble => "WORK AT RISK",
+            Self::MachineLost => "MACHINES",
             Self::Connect => "CONNECT AGENTS",
             Self::Updates => "UPDATE AGENTS",
-            Self::Finished => "DONE",
-            Self::MachineLost => "MACHINES",
         }
     }
 }
@@ -59,12 +39,8 @@ impl BellKind {
 pub struct BellItem {
     /// What it is about.
     pub kind: BellKind,
-    /// The agent's state; `None` for a machine.
-    pub status: Option<Status>,
     /// The agent's pane; `None` for a machine.
     pub pane: Option<PaneId>,
-    /// The agent's session; `None` for a machine.
-    pub session: Option<SessionId>,
     /// The machine, while several machines show, or the lost machine, or
     /// the machine whose agents to connect.
     pub machine: Option<String>,
@@ -76,128 +52,18 @@ pub struct BellItem {
     pub detail: Option<String>,
     /// When it happened (Unix milliseconds); `None` when age does not apply.
     pub at_ms: Option<i64>,
-    /// True until the user has seen it; only unread items count on the
-    /// bell.
-    pub unread: bool,
+    /// Something is wrong, rather than on offer: it counts on the bell.
+    pub wrong: bool,
 }
 
-/// What an agent waiting on the user wants, in its own words when it
-/// gave some.
-fn waiting(session: &Session) -> String {
-    let Some(p) = &session.pending else {
-        return "is waiting on you".into();
-    };
-    match (p.kind, p.message.as_deref()) {
-        (PendingKind::Permission, Some(m)) => format!("permission: {m}"),
-        (PendingKind::Plan, Some(m)) => format!("plan: {m}"),
-        (PendingKind::Question | PendingKind::Other, Some(m)) => m.to_owned(),
-        (PendingKind::Permission, None) => "asks permission".into(),
-        (PendingKind::Question, None) => "asks a question".into(),
-        (PendingKind::Plan, None) => "has a plan for you".into(),
-        (PendingKind::Other, None) => "needs you".into(),
-    }
-}
-
-/// The bell's items: agents that need the user, failed, or finished a
-/// turn (unread, or read within a day), then lost machines; unread first
-/// and newest first within each kind.
+/// The bell's items, by kind, what is wrong first and newest first in each.
 pub fn items(view: &ClientView) -> Vec<BellItem> {
     let now = view.now_ms;
-    let mut out: Vec<BellItem> = view
-        .model
-        .panes
-        .keys()
-        .filter_map(|pane| {
-            let session = view.model.session_in(*pane)?;
-            session.agent.as_ref()?;
-            // The title already shows, so only the agent's last words add.
-            let summary = || session.last_summary.clone();
-            let (kind, detail, at_ms, unread) = match rank(session, now) {
-                Attention::NeedsYou => (
-                    BellKind::NeedsYou,
-                    Some(waiting(session)),
-                    changed_at(session),
-                    true,
-                ),
-                Attention::Failed => (
-                    BellKind::Failed,
-                    summary(),
-                    session.last_change_ms,
-                    view.seen_failed.get(&session.id).copied() != Some(session.last_change_ms),
-                ),
-                Attention::FinishedUnseen => (
-                    BellKind::Finished,
-                    summary(),
-                    session.last_finished_ms.unwrap_or(session.last_change_ms),
-                    true,
-                ),
-                Attention::Idle => {
-                    let at = session
-                        .last_finished_ms
-                        .filter(|at| now.saturating_sub(*at) < FINISHED_KEPT_MS)?;
-                    (BellKind::Finished, summary(), at, false)
-                }
-                Attention::Settled | Attention::Working | Attention::Snoozed => return None,
-            };
-            let workspace = view.model.workspace_of(*pane);
-            let label = workspace
-                .and_then(|w| view.model.workspaces.get(&w))
-                .map(|w| w.label.clone());
-            let machine = workspace.and_then(|w| view.machine_of.get(&w)).cloned();
-            Some(BellItem {
-                kind,
-                status: Some(session_status(session, now)),
-                pane: Some(*pane),
-                session: Some(session.id),
-                title: title(view, *pane, session),
-                place: machine
-                    .iter()
-                    .cloned()
-                    .chain(label)
-                    .chain(session.agent.clone())
-                    .collect(),
-                machine,
-                detail: detail.map(|d| d.lines().next().unwrap_or_default().to_owned()),
-                at_ms: Some(at_ms),
-                unread,
-            })
-        })
-        .collect();
-    // Deduplicate doctor findings against panes already listed in NeedsYou or Failed.
-    let listed: std::collections::HashSet<PaneId> = out
-        .iter()
-        .filter(|i| matches!(i.kind, BellKind::NeedsYou | BellKind::Failed))
-        .filter_map(|i| i.pane)
-        .collect();
-    out.extend(
-        trouble(view)
-            .into_iter()
-            .filter(|t| t.pane.is_none_or(|p| !listed.contains(&p))),
-    );
-    if let Some(update) = &view.update {
-        let detail = match update.stage {
-            UpdateStage::Available => Some("Enter to update without ending panes".to_owned()),
-            UpdateStage::Updating => Some("Live update in progress".to_owned()),
-            UpdateStage::Updated => Some("Running the latest build".to_owned()),
-            UpdateStage::Differs => None,
-        };
-        out.push(BellItem {
-            kind: BellKind::SystemUpdate,
-            status: None,
-            pane: None,
-            session: None,
-            machine: None,
-            title: update.text.clone(),
-            place: Vec::new(),
-            detail,
-            at_ms: None,
-            unread: false,
-        });
-    }
+    let mut out = trouble(view);
     out.extend(view.machine_state.iter().filter_map(|(name, state)| {
         // An offline machine is listed but not counted: nothing is asked
         // of the user, and it connects again when it is back.
-        let (detail, unread, at_ms) = match state {
+        let (detail, wrong, at_ms) = match state {
             MachineState::Reconnecting => ("lost; reconnecting".to_owned(), true, Some(now)),
             MachineState::Offline => (
                 view.offline_why.get(name).map_or_else(
@@ -210,7 +76,7 @@ pub fn items(view: &ClientView) -> Vec<BellItem> {
             MachineState::Attention => {
                 ("not answering; Enter to retry".to_owned(), true, Some(now))
             }
-            // The Termada update item already shows build status.
+            // The build notice already shows build status.
             MachineState::Online
             | MachineState::Connecting
             | MachineState::Updating
@@ -220,22 +86,18 @@ pub fn items(view: &ClientView) -> Vec<BellItem> {
         };
         Some(BellItem {
             kind: BellKind::MachineLost,
-            status: None,
             pane: None,
-            session: None,
             machine: Some(name.clone()),
             title: name.clone(),
             place: Vec::new(),
             detail: Some(detail),
             at_ms,
-            unread,
+            wrong,
         })
     }));
     out.extend(view.offers.iter().map(|offer| BellItem {
         kind: offer_kind(offer),
-        status: None,
         pane: None,
-        session: None,
         machine: Some(offer.machine.clone()),
         title: offer_title(offer),
         place: if view.machine_state.is_empty() {
@@ -245,38 +107,25 @@ pub fn items(view: &ClientView) -> Vec<BellItem> {
         },
         detail: offer_detail(view, offer),
         at_ms: Some(offer.since_ms),
-        // Passive connect/update offers appear in the bell without inflating
-        // the urgent interrupt badge.
-        unread: false,
+        wrong: false,
     }));
     out.sort_by(|a, b| {
-        let time_ord = if a.kind == BellKind::NeedsYou && b.kind == BellKind::NeedsYou {
-            a.at_ms.cmp(&b.at_ms)
-        } else {
-            b.at_ms.cmp(&a.at_ms)
-        };
-        (a.kind, !a.unread)
-            .cmp(&(b.kind, !b.unread))
-            .then(time_ord)
+        (a.kind, !a.wrong)
+            .cmp(&(b.kind, !b.wrong))
+            .then(b.at_ms.cmp(&a.at_ms))
             .then_with(|| a.title.cmp(&b.title))
-    });
-    // Cap already-read DONE items so long sessions never bloat the dropdown.
-    let mut read_done = 0usize;
-    out.retain(|item| {
-        if item.kind == BellKind::Finished && !item.unread {
-            read_done += 1;
-            return read_done <= MAX_READ_DONE;
-        }
-        true
     });
     out
 }
 
-/// One item for each agent's pane `termada doctor` would name, counted
-/// on the bell when it can lose the user's work. Conversation files are
+/// One item for each agent's pane `termada doctor` says can lose the user's
+/// work. Conversation files are
 /// on the agents' machines, so a lost one is left to `termada doctor`.
 fn trouble(view: &ClientView) -> Vec<BellItem> {
-    let found = termada_proto::findings(&view.model, |_| true, termada_agents::can);
+    let found: Vec<_> = termada_proto::findings(&view.model, |_| true, termada_agents::can)
+        .into_iter()
+        .filter(|f| f.problem.loses_work())
+        .collect();
     let mut out: Vec<BellItem> = Vec::new();
     for f in &found {
         if out.iter().any(|i| i.pane == Some(f.pane)) {
@@ -294,9 +143,7 @@ fn trouble(view: &ClientView) -> Vec<BellItem> {
         let machine = workspace.and_then(|w| view.machine_of.get(&w)).cloned();
         out.push(BellItem {
             kind: BellKind::Trouble,
-            status: None,
             pane: Some(f.pane),
-            session: Some(session.id),
             title: title(view, f.pane, session),
             place: machine
                 .iter()
@@ -313,7 +160,7 @@ fn trouble(view: &ClientView) -> Vec<BellItem> {
                     .join(", ")
             )),
             at_ms: Some(session.last_change_ms),
-            unread: problems.iter().any(|p| p.loses_work()),
+            wrong: true,
         });
     }
     out
@@ -385,7 +232,7 @@ pub fn offer<'a>(view: &'a ClientView, item: &BellItem) -> Option<&'a ConnectOff
         .find(|o| o.machine == machine && offer_kind(o) == item.kind)
 }
 
-/// How many items the bell's badge counts: the unread ones.
-pub fn unread(items: &[BellItem]) -> usize {
-    items.iter().filter(|i| i.unread).count()
+/// How many items the bell's badge counts.
+pub fn wrong(items: &[BellItem]) -> usize {
+    items.iter().filter(|i| i.wrong).count()
 }

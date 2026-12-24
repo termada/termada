@@ -22,7 +22,7 @@ pub(super) fn send_comments(
     if model
         .panes
         .get(&s.pane)
-        .is_none_or(|p| matches!(p.status, PaneStatus::Exited { .. }))
+        .is_none_or(|p| matches!(p.status, PaneStatus::Exited { .. }) && !p.waits_to_resume())
     {
         return Err(CommandError::PaneExited);
     }
@@ -71,7 +71,7 @@ pub(super) fn send_message(
         .panes
         .get(&to)
         .ok_or_else(|| CommandError::not_found("pane", to))?;
-    if matches!(pane.status, PaneStatus::Exited { .. }) {
+    if matches!(pane.status, PaneStatus::Exited { .. }) && !pane.waits_to_resume() {
         return Err(CommandError::PaneExited);
     }
     let receiver = model
@@ -103,6 +103,7 @@ pub(super) fn send_message(
         mode,
         result_schema,
         result: None,
+        handoff: None,
         status: MessageStatus::Waiting,
         reason: None,
         created_ms: now_ms,
@@ -303,6 +304,21 @@ fn waiting_parcels(model: &Model) -> Vec<(SessionId, Parcel, String, Vec<Option<
     parcels
 }
 
+/// Whether anything still has to be typed for `session`'s agent.
+pub(super) fn waiting(model: &Model, session: SessionId) -> bool {
+    waiting_parcels(model).iter().any(|(to, ..)| *to == session)
+}
+
+/// Panes that wait to resume and have something to type, which starts them.
+pub fn to_wake(model: &Model) -> Vec<PaneId> {
+    waiting_parcels(model)
+        .iter()
+        .filter_map(|(to, ..)| model.panes.get(&model.sessions.get(to)?.pane))
+        .filter(|p| p.waits_to_resume())
+        .map(|p| p.id)
+        .collect()
+}
+
 /// The parcels that can be typed now (the agent idle and not waiting on
 /// the user), and the events for those that never can be: their pane
 /// exited or another conversation took it over. One written before the
@@ -318,6 +334,9 @@ pub fn deliveries(model: &Model, now_ms: i64) -> (Vec<Delivery>, Vec<Event>) {
             events.push(never("the pane closed"));
             continue;
         };
+        if pane.waits_to_resume() {
+            continue;
+        }
         if matches!(pane.status, PaneStatus::Exited { .. }) {
             events.push(never("the pane exited"));
         } else if pane.session != session

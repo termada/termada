@@ -10,7 +10,10 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail};
 use clap::Subcommand;
 use termada_core::Paths;
-use termada_proto::{Model, PaneId, PaneStatus, Turn, TurnId, TurnOutcome, TurnPlace};
+use termada_proto::{
+    Model, PaneId, PaneStatus, Query, QueryReply, TURN_FILES_MINOR, Turn, TurnId, TurnOutcome,
+    TurnPlace,
+};
 
 use crate::client::{Client, by_prefix, pane_id, print_json};
 use termada_proto::now_ms;
@@ -59,7 +62,7 @@ pub fn run(cmd: TurnCmd) -> anyhow::Result<()> {
             let pane = pane.as_deref().map(pane_id).transpose()?;
             let turns = listed(&model, pane);
             if json {
-                return print_json(&turns);
+                return print_json(&with_files(&mut client, &turns)?);
             }
             if turns.is_empty() {
                 println!("no turns yet");
@@ -97,7 +100,7 @@ pub fn run(cmd: TurnCmd) -> anyhow::Result<()> {
             let pane = crate::agent::find_pane(&model, &pane)?;
             let (model, turn) = wait_turn(&mut client, &model, pane, timeout)?;
             if json {
-                return print_json(&turn);
+                return print_json(&with_files(&mut client, &[&turn])?.first());
             }
             print_turn_line(&model, &turn, now_ms());
             if let Some(summary) = &turn.summary
@@ -108,6 +111,23 @@ pub fn run(cmd: TurnCmd) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+/// `turns` whole, with the files each changed and all their text, which the
+/// daemon sends only for the turns asked for.
+pub(crate) fn with_files(client: &mut Client, turns: &[&Turn]) -> anyhow::Result<Vec<Turn>> {
+    if client.server_minor() < TURN_FILES_MINOR {
+        return Ok(turns.iter().map(|&turn| turn.clone()).collect());
+    }
+    let queries = turns.iter().map(|turn| Query::Turn(turn.id)).collect();
+    client
+        .query_all(queries)?
+        .into_iter()
+        .map(|reply| match reply {
+            QueryReply::Turn(turn) => Ok(*turn),
+            other => bail!("the daemon answered a turn query with something else: {other:?}"),
+        })
+        .collect()
 }
 
 fn print_turn_line(model: &Model, t: &Turn, now: i64) {
@@ -205,6 +225,9 @@ fn every_change(turn: &Turn, also: bool) -> bool {
 /// What `turn` changed, as a patch: the files its agent edited, or every
 /// changed file (see [`every_change`]). Empty when nothing changed.
 pub(crate) fn diff(paths: &Paths, turn: &Turn, also: bool) -> anyhow::Result<Vec<u8>> {
+    if let Some(problem) = turn.review_problem() {
+        bail!("turn {}: {problem}", turn.id);
+    }
     let places: Vec<&TurnPlace> = turn.places.iter().filter(|p| p.start.is_some()).collect();
     if places.is_empty() {
         bail!(
@@ -218,9 +241,10 @@ pub(crate) fn diff(paths: &Paths, turn: &Turn, also: bool) -> anyhow::Result<Vec
     for place in &places {
         let Some(start) = &place.start else { continue };
         let files: Vec<PathBuf> = if also {
-            // A running turn has no file list yet: every change so far,
-            // which an empty list asks for.
+            // An empty list asks for every change between the checkpoints,
+            // or so far in a running turn.
             match &place.files {
+                _ if place.counts.is_some_and(|c| c.changed == 0) => continue,
                 Some(files) if files.is_empty() => continue,
                 Some(files) => files.iter().map(|f| f.path.clone()).collect(),
                 None => Vec::new(),
@@ -284,13 +308,13 @@ fn outcome(turn: &Turn) -> &'static str {
 fn counts(turn: &Turn) -> String {
     match turn.changed() {
         Some(n) => {
-            let files = || turn.places.iter().flat_map(|p| p.files.iter().flatten());
-            let added: u32 = files().map(|f| f.added).sum();
-            let removed: u32 = files().map(|f| f.removed).sum();
+            let lines = || turn.places.iter().filter_map(TurnPlace::lines);
+            let added: u32 = lines().map(|(added, _)| added).sum();
+            let removed: u32 = lines().map(|(_, removed)| removed).sum();
             let noun = if n == 1 { "file" } else { "files" };
             format!("{n} {noun} +{added} −{removed}")
         }
         None if turn.places.iter().all(|p| p.start.is_none()) => "no checkpoint".into(),
-        None => "not counted yet".into(),
+        None => turn.review_problem().unwrap_or("not counted yet").into(),
     }
 }

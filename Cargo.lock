@@ -4474,6 +4474,7 @@ dependencies = [
  "jsonc-parser",
  "libc",
  "regex",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

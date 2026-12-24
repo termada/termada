@@ -22,6 +22,7 @@ cli_params! {
         pub focus: bool => Field::new(false)
             .input(bindings::boolean("focus", true).order(3))
             .input(bindings::boolean("no-focus", false).order(4)),
+        /// A folder that already has a workspace gets a tab there, unless this is another name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub label: Option<String> => Field::new(None)
             .input(bindings::optional_text("label", "TEXT").order(1)),
