@@ -468,6 +468,7 @@ pub(super) fn organize(
     }
     let (command, said) = match args.action.as_str() {
         "group" | "ungroup" => {
+            agent::leads::can_group(client)?;
             let said = match &group {
                 Some(group) => format!("Put it in the group {}.", group.name),
                 None => "Took it out of its group.".to_owned(),
