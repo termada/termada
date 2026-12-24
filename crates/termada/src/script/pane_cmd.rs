@@ -265,6 +265,15 @@ pub fn pane(cmd: PaneCmd) -> anyhow::Result<()> {
                 pinned: !off,
             })?;
         }
+        PaneCmd::Group { pane, name, .. } => {
+            crate::agent::leads::can_group(&client)?;
+            let model = client.model()?;
+            let session = session_of(&model, pane_id(&pane)?)?;
+            client.command(Command::SessionGroup {
+                session,
+                group: name.map(|name| group_named(&model, &name)),
+            })?;
+        }
         PaneCmd::Settle { pane, off } => {
             let session = session_of(&client.model()?, pane_id(&pane)?)?;
             client.command(Command::SessionSettle {

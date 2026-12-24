@@ -250,9 +250,12 @@ pub(super) fn navigator_click(
     // On a phone, projects never fold: their switcher lists every agent.
     let phone = view.width_class == WidthClass::Phone;
     let folds = match row {
-        Some(NavRow::Section { .. } | NavRow::Settled { .. } | NavRow::ArchivedHeading { .. }) => {
-            true
-        }
+        Some(
+            NavRow::Section { .. }
+            | NavRow::Group { .. }
+            | NavRow::Settled { .. }
+            | NavRow::ArchivedHeading { .. },
+        ) => true,
         Some(NavRow::Project { holds: true, .. }) => {
             !phone && x >= nav_draw::fold_mark_from(view, list.width)
         }
@@ -274,6 +277,7 @@ pub(super) fn navigator_click(
         Some(
             NavRow::Machine { .. }
             | NavRow::Section { .. }
+            | NavRow::Group { .. }
             | NavRow::More { .. }
             | NavRow::Settled { .. }
             | NavRow::Subagent { .. }

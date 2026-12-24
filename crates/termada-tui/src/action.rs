@@ -2,7 +2,7 @@
 //! path reaches the same behaviour (conceptual compression).
 
 use termada_agents::detect::AgentId;
-use termada_proto::{Direction, MoveTarget, PaneId, SessionId, TabId, WorkspaceId};
+use termada_proto::{Direction, GroupId, MoveTarget, PaneId, SessionId, TabId, WorkspaceId};
 
 use crate::view::ClientView;
 
@@ -28,6 +28,27 @@ pub enum Sizing {
     Shorter,
 }
 
+/// A change to a group of chats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupAction {
+    /// Name a new group for the focused chat.
+    New,
+    /// Put the focused chat in this one.
+    Join(GroupId),
+    /// Take the focused chat out of its group.
+    Leave,
+    /// Rename it.
+    Rename(GroupId),
+    /// Pin all its chats, or unpin them when all are pinned.
+    Pin(GroupId),
+    /// Settle all its chats.
+    Settle(GroupId),
+    /// Snooze all its chats, or end their snooze.
+    Snooze(GroupId, Snooze),
+    /// Take every chat out of it.
+    Ungroup(GroupId),
+}
+
 /// How long a snooze lasts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Snooze {
@@ -37,6 +58,18 @@ pub enum Snooze {
     UntilNeeded,
     /// End the snooze now.
     Off,
+}
+
+impl Snooze {
+    /// When one started at `now_ms` ends, as a session keeps it.
+    pub fn until(self, now_ms: i64) -> Option<i64> {
+        const HOUR_MS: i64 = 3_600_000;
+        match self {
+            Self::Hour => Some(now_ms.saturating_add(HOUR_MS)),
+            Self::UntilNeeded => Some(i64::MAX),
+            Self::Off => None,
+        }
+    }
 }
 
 /// What a new chat runs: an agent Termada knows, or the login shell.
@@ -308,6 +341,8 @@ pub enum Action {
     SettleSession,
     /// Snooze the focused session, or end its snooze.
     SnoozeSession(Snooze),
+    /// Change a group of chats, or the focused chat's.
+    Group(GroupAction),
     /// Keep the focused pane's size when the window resizes, or stop.
     PinPaneSize,
     /// Detach the focused worker from its lead so it stops notifying it.
@@ -420,6 +455,8 @@ impl Action {
             Self::SnoozeSession(Snooze::Off),
             Self::MovePane(MoveTarget::NewTab),
             Self::MovePane(MoveTarget::NewWorkspace),
+            Self::Group(GroupAction::New),
+            Self::Group(GroupAction::Leave),
             Self::ArchiveSession,
             Self::UndoTurn,
             Self::ForkSession,
@@ -542,6 +579,16 @@ impl Action {
             Self::MoveTabTo(w) => format!("Move tab to project {w}"),
             Self::PinSession => "Pin or unpin session".into(),
             Self::SettleSession => "Settle or unsettle session".into(),
+            Self::Group(change) => match change {
+                GroupAction::New => "Put session in a new group".into(),
+                GroupAction::Leave => "Take session out of its group".into(),
+                GroupAction::Join(g) => format!("Put session in {g}"),
+                GroupAction::Rename(g) => format!("Rename {g}"),
+                GroupAction::Pin(g) => format!("Pin or unpin {g}"),
+                GroupAction::Settle(g) => format!("Settle {g}"),
+                GroupAction::Snooze(g, _) => format!("Snooze {g}"),
+                GroupAction::Ungroup(g) => format!("Ungroup {g}"),
+            },
             Self::SnoozeSession(s) => match s {
                 Snooze::Hour => "Snooze for an hour".into(),
                 Snooze::UntilNeeded => "Snooze until needed".into(),

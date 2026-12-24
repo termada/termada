@@ -304,6 +304,7 @@ pub fn dispatch(view: &mut ClientView, area: Rect, action: Action) -> Vec<Effect
         | Action::PinSession
         | Action::SettleSession
         | Action::SnoozeSession(..)
+        | Action::Group(..)
         | Action::OpenNavigator
         | Action::SearchAgents
         | Action::ShowChat(..)

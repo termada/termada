@@ -99,6 +99,7 @@ fn has_row_menu(view: &ClientView, row: &NavRow) -> bool {
         && matches!(
             row,
             NavRow::Project { .. }
+                | NavRow::Group { .. }
                 | NavRow::Session { .. }
                 | NavRow::Subagent { .. }
                 | NavRow::Archived { .. }
@@ -245,6 +246,7 @@ fn row_gap(view: &ClientView, row: &NavRow) -> u16 {
     let wide = view.width_class != WidthClass::Phone && laid_out(view, row).is_none();
     u16::from(match row {
         NavRow::Section { gap, .. } | NavRow::Project { gap, .. } => *gap,
+        NavRow::Group { .. } => wide,
         NavRow::Session { shape, .. } => wide && *shape == Shape::Card,
         _ => false,
     })

@@ -20,7 +20,7 @@ use crate::request::Request;
 use crate::screen::Size;
 use crate::turn::Turn;
 pub use layout::{Direction, Layout, SplitDirection, split_permille};
-pub use session::{Session, Subagent, Usage, task_title};
+pub use session::{Group, Session, Subagent, Usage, task_title};
 
 /// Everything the daemon knows about layout and sessions.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

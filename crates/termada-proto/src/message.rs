@@ -24,7 +24,7 @@ use crate::search::TextMatch;
 /// Protocol major version. A different major is refused.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// Protocol minor version. Adding a field or message raises it.
-pub const PROTOCOL_MINOR: u16 = 47;
+pub const PROTOCOL_MINOR: u16 = 48;
 
 /// What kind of program is connecting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -622,6 +622,10 @@ pub const HANDOFF_MINOR: u16 = 46;
 
 /// The first protocol minor whose daemon takes [`crate::Job::Handoff`].
 pub const HANDOFF_JOB_MINOR: u16 = 47;
+
+/// The first protocol minor whose daemon takes
+/// [`crate::Command::SessionGroup`], and whose clients read what it records.
+pub const GROUP_MINOR: u16 = 48;
 
 /// From a client to the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

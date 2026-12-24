@@ -281,6 +281,18 @@ pub enum PaneCmd {
         #[arg(long)]
         off: bool,
     },
+    /// Put a pane's session in a group of related ones, by name; a name no
+    /// group has starts one.
+    Group {
+        /// The pane.
+        pane: String,
+        /// The group's name.
+        #[arg(required_unless_present = "off")]
+        name: Option<String>,
+        /// Take it out of its group instead.
+        #[arg(long, conflicts_with = "name")]
+        off: bool,
+    },
     /// Rank a pane's session last until its agent works, needs you, or
     /// fails again.
     Settle {

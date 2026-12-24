@@ -197,6 +197,7 @@ fn pane_menu_lists_herdr_items_and_moves() {
             "Pin to top",
             "Settle",
             "Snooze ›",
+            "Group ›",
             "Hand off to…",
             "Agent ›",
             "Terminal ›",

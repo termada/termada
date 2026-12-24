@@ -25,6 +25,19 @@ impl App {
                         );
                         continue;
                     }
+                    if let Command::SessionGroup { session, .. } = &command
+                        && let Some(at) = self
+                            .view
+                            .model
+                            .sessions
+                            .get(session)
+                            .and_then(|s| crate::machines::of_pane(&self.machines, s.pane))
+                        && !self.supports_minor(at, termada_proto::GROUP_MINOR)
+                    {
+                        self.view
+                            .tell("Reconnect or update that machine to group its chats.");
+                        continue;
+                    }
                     self.command(command, after);
                 }
                 Effect::Forward(input) => self.forward_or_paste(input),

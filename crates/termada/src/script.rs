@@ -458,3 +458,18 @@ fn last_lines(text: &str, n: u32) -> String {
         .saturating_sub(usize::try_from(n).unwrap_or(usize::MAX));
     lines[skip..].join("\n")
 }
+
+/// The group called `name`, in any case, or a new one.
+pub(crate) fn group_named(model: &Model, name: &str) -> termada_proto::Group {
+    let name = name.trim();
+    model
+        .sessions
+        .values()
+        .filter_map(|s| s.group.as_ref())
+        .find(|g| g.name.to_lowercase() == name.to_lowercase())
+        .cloned()
+        .unwrap_or_else(|| termada_proto::Group {
+            id: termada_proto::GroupId::new(),
+            name: name.to_owned(),
+        })
+}

@@ -500,6 +500,7 @@ pub(super) fn entered(view: &mut ClientView, target: TextTarget, text: &str) -> 
         }
         TextTarget::Search(workspace) => search::entered(view, workspace, text),
         TextTarget::Tab(_) | TextTarget::Pane(_) => one_name(view, &target, text),
+        TextTarget::NewGroup(_) | TextTarget::Group(_) => groups::named(view, &target, text),
         TextTarget::Commit(pane, action) => match text.trim() {
             "" => Vec::new(),
             message => vec![card::run_git(view, pane, action, Some(message))],
@@ -591,6 +592,8 @@ pub(super) fn rename(view: &ClientView, target: TextTarget, text: &str) -> Optio
         TextTarget::Commit(..)
         | TextTarget::Tab(_)
         | TextTarget::Pane(_)
+        | TextTarget::NewGroup(_)
+        | TextTarget::Group(_)
         | TextTarget::PairCode
         | TextTarget::CloneInto { .. }
         | TextTarget::Search(_) => {

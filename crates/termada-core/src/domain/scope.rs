@@ -223,6 +223,7 @@ fn acts_on(model: &Model, command: &Command) -> Acts {
         },
         Command::PaneSwap { a, b } | Command::PaneDivider { a, b, .. } => panes(&[*a, *b]),
         Command::SessionPin { session, .. }
+        | Command::SessionGroup { session, .. }
         | Command::SessionSetBase { session, .. }
         | Command::SessionSnooze { session, .. }
         | Command::SessionSettle { session, .. }

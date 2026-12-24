@@ -195,10 +195,17 @@ pub(in crate::domain) fn decide(
         }
         Command::PaneLead { pane: id, lead } => {
             pane(model, *id)?;
-            Ok(done(vec![Event::PaneLed {
+            let mut events = vec![Event::PaneLed {
                 pane: *id,
                 lead: lead.clone(),
-            }]))
+            }];
+            if let termada_proto::Lead::Pane(lead) = lead
+                && let (Some(lead), Some(worker)) = (model.session_in(*lead), model.session_in(*id))
+                && worker.group.is_none()
+            {
+                events.extend(groups::join(model, lead, worker.id));
+            }
+            Ok(done(events))
         }
         Command::PaneUnlead { pane: id } => {
             let p = pane(model, *id)?;

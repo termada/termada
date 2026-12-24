@@ -32,6 +32,22 @@ leaves an agent with either alone.
 A click on a heading folds it, on a phone too; Snoozed and Settled start
 folded. A chat that needs you or failed shows even in a folded section.
 
+**Groups** keep the chats on one job together under one heading in the Inbox,
+whatever their project, agent or machine. **Group** in a chat's row menu starts
+one or puts the chat in one, and dragging it onto a group does too. Chats an
+agent starts with `start_agent`, and forks, join the group of the chat they came
+from; when that has none, both go in a new one named after it. A chat you take
+out stays out.
+
+In Active, groups come above single chats, one with a chat that needs you or
+failed first, and a group keeps its running chats there while any of its chats
+is your turn. A click on the heading folds the group, and it then shows its most
+urgent state. The heading's own menu, a right-click or `⋯` on a phone, renames
+the group and pins, settles, snoozes or ungroups all its chats. Snoozed and
+settled chats are listed on their own and go back to the group when they wake.
+`termada pane group <pane> <name>` puts a chat in a group from a shell. A
+machine on an older version cannot group its chats.
+
 **Projects** lists each repository once, the one touched last first. Its chats
 come under it, one line each, from its worktrees and its checkouts on other
 machines too: pinned ones first, then those that need you or failed, then the

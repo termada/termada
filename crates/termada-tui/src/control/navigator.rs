@@ -38,7 +38,12 @@ pub(super) fn open_row(view: &mut ClientView, i: usize) {
     match nav_rows(view).get(i) {
         Some(NavRow::Project { id, .. }) => view.show_workspace(*id),
         Some(NavRow::Session { pane, .. } | NavRow::Subagent { pane, .. }) => view.reveal(*pane),
-        Some(NavRow::ArchivedHeading { .. } | NavRow::Section { .. } | NavRow::Settled { .. }) => {
+        Some(
+            NavRow::ArchivedHeading { .. }
+            | NavRow::Section { .. }
+            | NavRow::Group { .. }
+            | NavRow::Settled { .. },
+        ) => {
             return fold_row(view, i, None);
         }
         Some(NavRow::More { workspace, .. }) => {
@@ -53,7 +58,7 @@ pub(super) fn open_row(view: &mut ClientView, i: usize) {
     close_navigator(view);
 }
 
-/// Folds or unfolds the section, project or settled chats at row `i`, or
+/// Folds or unfolds the section, group, project or settled chats at row `i`, or
 /// the project of the chat there. `fold` picks, `None` toggles. The cursor
 /// lands on the folded row.
 pub(super) fn fold_row(view: &mut ClientView, i: usize, fold: Option<bool>) {
@@ -70,6 +75,15 @@ pub(super) fn fold_row(view: &mut ClientView, i: usize, fold: Option<bool>) {
             show_agents_from(view, i);
         } else {
             keep_heading_in_view(view, i);
+        }
+        view.nav.cursor = i;
+        return;
+    }
+    if let Some(NavRow::Group { id, folded, .. }) = rows.get(i) {
+        if fold.unwrap_or(!folded) {
+            view.nav.folded_groups.insert(*id);
+        } else {
+            view.nav.folded_groups.remove(id);
         }
         view.nav.cursor = i;
         return;
@@ -149,6 +163,7 @@ pub(super) fn row_target(view: &ClientView, i: usize) -> Option<MenuTarget> {
             Some(MenuTarget::Pane(*pane))
         }
         NavRow::Archived { session, .. } => Some(MenuTarget::Archived(*session)),
+        NavRow::Group { id, .. } => Some(MenuTarget::Group(*id)),
         NavRow::Machine { name, .. } => view
             .machines
             .iter()
@@ -355,6 +370,7 @@ fn heading(row: &NavRow) -> bool {
         row,
         NavRow::Machine { .. }
             | NavRow::Section { .. }
+            | NavRow::Group { .. }
             | NavRow::Project { .. }
             | NavRow::ArchivedHeading { .. }
     )

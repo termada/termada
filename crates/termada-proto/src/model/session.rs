@@ -39,6 +39,9 @@ pub struct Session {
     /// Kept at the top of its workspace in every order.
     #[serde(default)]
     pub pinned: bool,
+    /// The group of related chats it is in, if any.
+    #[serde(default)]
+    pub group: Option<Group>,
     /// Ranked last until this time (Unix milliseconds) unless it needs
     /// the user; `i64::MAX` until it does.
     #[serde(default)]
@@ -120,6 +123,33 @@ pub struct Session {
     pub history: Vec<crate::HandoffPart>,
 }
 
+/// A group of related chats, across projects and machines. Each chat in it
+/// carries it whole, so no machine has to know another's groups.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Group {
+    /// ID.
+    pub id: crate::GroupId,
+    /// Its name.
+    pub name: String,
+}
+
+impl Group {
+    /// The group `lead` is in, else a new one named after it.
+    pub fn of(model: &Model, lead: &Session) -> Self {
+        lead.group.clone().unwrap_or_else(|| {
+            let title = model.row_title(lead, None);
+            Self {
+                id: crate::GroupId::new(),
+                name: if title.trim().is_empty() {
+                    "Group".to_owned()
+                } else {
+                    title
+                },
+            }
+        })
+    }
+}
+
 /// A subagent a session's agent started. It has no pane or session of its
 /// own; it shows under its parent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +195,7 @@ impl Session {
             last_finished_ms: None,
             last_change_ms: now_ms,
             pinned: false,
+            group: None,
             snoozed_until_ms: None,
             settled: false,
             asleep: false,

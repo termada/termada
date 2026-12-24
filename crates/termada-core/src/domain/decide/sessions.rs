@@ -19,6 +19,9 @@ pub(in crate::domain) fn decide(
                 pinned: *pinned,
             }]))
         }
+        Command::SessionGroup { session, group } => {
+            groups::put(find_session(model, *session)?, group.as_ref())
+        }
         Command::SessionFork { session } | Command::SessionStartFresh { session } => start_like(
             model,
             *session,

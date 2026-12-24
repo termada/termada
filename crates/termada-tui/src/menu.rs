@@ -2,9 +2,9 @@
 //! item or a drop does exactly what its key does. Pure.
 
 use termada_proto::attention::{Attention, rank};
-use termada_proto::{Direction, MoveTarget, PaneId, SessionId, TabId, WorkspaceId};
+use termada_proto::{Direction, MoveTarget, PaneId, Session, SessionId, TabId, WorkspaceId};
 
-use crate::action::{Action, Snooze};
+use crate::action::{Action, GroupAction, Snooze};
 use crate::navigator::Section;
 use crate::view::ClientView;
 
@@ -19,6 +19,8 @@ pub enum MenuTarget {
     Pane(PaneId),
     /// An archived session's row.
     Archived(SessionId),
+    /// A group's heading in the inbox.
+    Group(termada_proto::GroupId),
     /// Actions that need no pane: the sidebar's ⋯, or the palette.
     Global,
     /// A machine's heading, by its place in the window's machines.
@@ -202,6 +204,7 @@ pub fn items(view: &ClientView, target: MenuTarget) -> Vec<MenuItem> {
                     .then(|| leaf(view, "Add machine…", Action::AddMachine)),
             ])
         }
+        MenuTarget::Group(id) => group_items(view, id),
         MenuTarget::Workspace(ws) => {
             // From the daemon the workspace is on, as its folder may not be
             // on this machine.
@@ -423,6 +426,56 @@ fn move_items(view: &ClientView, pane: PaneId) -> Vec<MenuItem> {
     tidy(out)
 }
 
+/// The groups chat `session` can go in, and the way out of its own.
+fn join_items(view: &ClientView, session: &Session) -> Vec<MenuItem> {
+    let own = session.group.as_ref().map(|g| g.id);
+    let mut out = vec![Some(leaf(
+        view,
+        "New group…",
+        Action::Group(GroupAction::New),
+    ))];
+    out.extend(
+        crate::navigator::groups(view)
+            .into_iter()
+            .filter(|g| Some(g.id) != own)
+            .map(|g| Some(leaf(view, &g.name, Action::Group(GroupAction::Join(g.id))))),
+    );
+    out.push(Some(SEPARATOR));
+    out.push(own.map(|_| leaf(view, "Take out of group", Action::Group(GroupAction::Leave))));
+    tidy(out)
+}
+
+/// What a group's heading offers: each acts on all its chats.
+fn group_items(view: &ClientView, id: termada_proto::GroupId) -> Vec<MenuItem> {
+    let act = |label: &str, change| Some(leaf(view, label, Action::Group(change)));
+    let all = |of: fn(&Session) -> bool| crate::navigator::group_chats(view, id).all(of);
+    let snoozed =
+        crate::navigator::group_chats(view, id).all(|s| rank(s, view.now_ms) == Attention::Snoozed);
+    tidy([
+        act("Rename group…", GroupAction::Rename(id)),
+        Some(SEPARATOR),
+        act(
+            if all(|s| s.pinned) {
+                "Unpin all"
+            } else {
+                "Pin all to top"
+            },
+            GroupAction::Pin(id),
+        ),
+        act("Settle all", GroupAction::Settle(id)),
+        if snoozed {
+            act("End snooze", GroupAction::Snooze(id, Snooze::Off))
+        } else {
+            act(
+                "Snooze all until needed",
+                GroupAction::Snooze(id, Snooze::UntilNeeded),
+            )
+        },
+        Some(SEPARATOR),
+        act("Ungroup", GroupAction::Ungroup(id)),
+    ])
+}
+
 fn pane_items(view: &ClientView, pane: PaneId) -> Vec<MenuItem> {
     let Some(p) = view.model.panes.get(&pane) else {
         return Vec::new();
@@ -579,6 +632,7 @@ fn pane_items(view: &ClientView, pane: PaneId) -> Vec<MenuItem> {
             )
         }),
         snooze,
+        session.and_then(|s| submenu("Group", join_items(view, s))),
         p.lead
             .is_some()
             .then(|| leaf(view, "Detach from lead", Action::DetachWorker)),
@@ -618,6 +672,7 @@ pub fn point_at(view: &mut ClientView, target: MenuTarget) {
             }
         }
         MenuTarget::Archived(_)
+        | MenuTarget::Group(_)
         | MenuTarget::Global
         | MenuTarget::TabBar
         | MenuTarget::Filter
@@ -757,6 +812,8 @@ pub enum DropTarget {
     NewTab,
     /// A section's heading.
     Section(Section),
+    /// A group's heading, or one of its chats.
+    Group(termada_proto::GroupId),
     /// A shown pane, and the edge whose fifth of it the mouse is in;
     /// `None` is the middle. See [`pane_drop`].
     Pane {
@@ -822,6 +879,10 @@ pub fn drop_action(view: &ClientView, from: DragSource, onto: DropTarget) -> Opt
                 _ => return None,
             };
             (settled != wanted).then_some(Action::SettleSession)
+        }
+        (DragSource::Session(pane), DropTarget::Group(id)) => {
+            let own = view.model.session_in(pane)?.group.as_ref().map(|g| g.id);
+            (own != Some(id)).then_some(Action::Group(GroupAction::Join(id)))
         }
         (DragSource::Tab(tab), DropTarget::Tab(other)) if tab != other => {
             let ws = view.model.tabs.get(&tab)?.workspace;
