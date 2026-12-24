@@ -235,6 +235,10 @@ fn restore_leaves_a_file_both_sessions_wrote_alone() {
     };
     a.hook("UserPromptSubmit", json!({"prompt":"write"}));
     hook("UserPromptSubmit", json!({"prompt":"write"}));
+    a.c.wait_model(Duration::from_secs(5), |m| {
+        let started = |t: &termada_proto::Turn| t.places.iter().any(|p| p.start.is_some());
+        m.turns.len() == 2 && m.turns.values().all(started)
+    });
     std::fs::write(a.repo.join("own.txt"), "first").unwrap();
     a.hook("PostToolUse", edit("own.txt"));
     std::fs::write(a.repo.join("a.txt"), "first").unwrap();

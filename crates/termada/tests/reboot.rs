@@ -230,6 +230,10 @@ fn a_sleeping_chat_stays_asleep_through_a_reboot_and_wakes_for_a_message() {
     let mut d = Daemon::start_with_path(bin.path());
     let mut c = Client::ready(&d.sock());
     let pane = open(&mut c, d.path(), &["claude"]);
+    // Starting a program can take a moment, and sleep would end it before it is recorded.
+    let log = d.path().join("starts");
+    let starts = || std::fs::read_to_string(&log).unwrap_or_default();
+    wait_for("the first start", || starts().lines().count() == 1);
     let file = d.path().join("chat.jsonl");
     let hook = |d: &Daemon, event: &str, crons: serde_json::Value| {
         common::claude_hook(
@@ -271,12 +275,7 @@ fn a_sleeping_chat_stays_asleep_through_a_reboot_and_wakes_for_a_message() {
         &["agent", "message", &to, "is the build green?"],
     ));
     c.wait_model(Duration::from_secs(5), |m| running(m, pane).is_some());
-    let starts = || std::fs::read_to_string(d.path().join("starts")).unwrap_or_default();
-    let limit = Instant::now() + Duration::from_secs(10);
-    while starts().lines().count() < 2 {
-        assert!(Instant::now() < limit, "started: {:?}", starts());
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_for("the second start", || starts().lines().count() == 2);
     assert_eq!(starts().lines().last(), Some("--resume chat"));
     hook(&d, "Stop", serde_json::json!([]));
     read_until(d.path(), pane, |text| text.contains("is the build green?"));
