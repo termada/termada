@@ -731,6 +731,24 @@ fn a_phone_keeps_the_update_in_reach() {
 }
 
 #[test]
+fn a_phones_header_shortens_its_counts_to_the_room_beside_its_buttons() {
+    for (cols, shown) in [
+        (46, "◉ 2 needs you · × 1 …"),
+        (56, "◉ 2 needs you · × 1 · ✓ 2 · ◐ 6 "),
+        (90, "◉ 2 needs you · ● 1 failed · ● 2 done · 6 working "),
+    ] {
+        let view = view_at(cols);
+        let screen = render(&view, cols, 30);
+        let counts = screen.lines().nth(1).unwrap();
+        assert!(counts.contains(shown), "{cols} columns: {counts}");
+        let header = ratatui::layout::Rect::new(0, 0, cols, 2);
+        let button = draw::card::button_in_header(&view, header).unwrap();
+        let icon = counts.chars().skip(usize::from(button.x)).take(4);
+        assert!(icon.collect::<String>().contains('\u{f0ca}'), "{counts}");
+    }
+}
+
+#[test]
 fn the_bell_counts_only_what_the_sidebar_does_not_show() {
     use termada_tui::view::MachineState;
 
