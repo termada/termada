@@ -11,10 +11,18 @@ impl Actor {
     /// leaves or as both reconnect. Cropping the alternate screen loses cells
     /// a later resize cannot recover. User input still resizes immediately.
     pub(super) fn resize_for_views(&mut self) {
+        self.width_kept = false;
         let Some(want) = self.desired_size() else {
             self.pending_resize = None;
             return;
         };
+        // An agent draws its whole conversation again at a new width, so a
+        // chat waits for the narrower window to be used.
+        if self.pinned.is_none() && self.wraps_chat() && want.cols < self.size.cols {
+            self.pending_resize = None;
+            self.width_kept = true;
+            return;
+        }
         if (want.cols < self.size.cols || want.rows < self.size.rows) && self.in_alt_screen() {
             self.last_resize = Instant::now();
             self.pending_resize = Some(want);
@@ -56,12 +64,21 @@ impl Actor {
             .is_ok_and(|s| s == ghostty_vt::ActiveScreen::Alternate)
     }
 
+    pub(super) fn chat_in_front(&self) -> bool {
+        self.detector.as_ref().is_some_and(Detector::chat_in_front)
+    }
+
+    /// True while a chat is in front and every window can wrap it.
+    fn wraps_chat(&self) -> bool {
+        self.chat_in_front() && self.views.values().all(|view| view.reflows_chats)
+    }
+
     /// Focus may arrive before or after the attachment. A returning window
     /// can reclaim room, but a smaller viewer must interact before shrinking it.
     pub(super) fn reclaim_size(&mut self, from: ConnId) {
         if self.pinned.is_none()
             && self.focus.get(&from) == Some(&true)
-            && let Some(&view) = self.views.get(&from)
+            && let Some(view) = self.views.get(&from).map(|view| view.size)
             && let Some(current) = self.desired_size()
             && view != current
             && fits(view, current)
@@ -81,21 +98,19 @@ impl Actor {
     }
 
     /// The size the PTY should have: pinned size if set; otherwise the active
-    /// attached client on the alternate screen (since full-screen TUIs cannot
-    /// reflow locally), or the widest attached client (tie-broken by tallest)
-    /// on the normal screen so narrower clients reflow locally.
+    /// attached client on the alternate screen (since full-screen programs
+    /// other than chats cannot reflow locally), or the widest attached client
+    /// (tie-broken by tallest), so narrower clients reflow locally.
     pub(super) fn desired_size(&self) -> Option<Size> {
         self.pinned.or_else(|| {
-            let full_screen = self.in_alt_screen();
-            if full_screen
-                && let Some(view) = self.active.and_then(|id| self.views.get(&id).copied())
-            {
-                return Some(view);
+            let full_screen = self.in_alt_screen() && !self.wraps_chat();
+            if full_screen && let Some(view) = self.active.and_then(|id| self.views.get(&id)) {
+                return Some(view.size);
             }
             // Before anyone types, prefer a window that can show the whole grid.
             self.views
                 .values()
-                .copied()
+                .map(|view| view.size)
                 .max_by_key(|&view| (full_screen && fits(view, self.size), view.cols, view.rows))
         })
     }

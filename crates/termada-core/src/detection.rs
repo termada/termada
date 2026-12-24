@@ -137,6 +137,12 @@ impl Detector {
         self.agent
     }
 
+    /// True while the agent has the terminal, not one stopped behind another
+    /// program or yet to start.
+    pub fn chat_in_front(&self) -> bool {
+        self.agent.is_some() && !self.in_background && self.expected.is_none()
+    }
+
     /// The name of the program in front, as the last look saw it.
     pub fn front_name(&self) -> Option<&str> {
         self.occupant.as_ref()?.1.as_deref()

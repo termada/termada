@@ -175,10 +175,8 @@ impl Actor {
             history: self.term.scrollbar().map_or(0, |b| {
                 u32::try_from(b.total.saturating_sub(b.len)).unwrap_or(u32::MAX)
             }),
-            alt_screen: self
-                .term
-                .active_screen()
-                .is_ok_and(|s| s == ghostty_vt::ActiveScreen::Alternate),
+            alt_screen: self.in_alt_screen(),
+            reflow_alt: self.in_alt_screen() && self.chat_in_front(),
             images: self.images(),
         })
     }

@@ -240,15 +240,23 @@ pub(super) fn pane(view: &mut ClientView, area: Rect, m: MouseInput, at: Positio
         panel.focused = false;
     }
     let (vis_x, vis_y) = (m.col - rect.x, m.row - rect.y);
-    let mapped = draw::pane_cell(view, pane, rect, vis_x, vis_y);
+    let screen = view.screens.get(&pane);
+    let mapped = draw::pane_cell(view, pane, rect, vis_x, vis_y).or_else(|| {
+        // Wrapped text leaves gaps with no cell of the program's. The wheel
+        // scrolls there too; a click needs a real target.
+        let wheel = matches!(m.kind, MouseKind::ScrollUp | MouseKind::ScrollDown);
+        screen
+            .filter(|s| wheel && draw::reflow::should_reflow(s, rect))
+            .map(|s| (vis_x, vis_y.min(s.size.rows.saturating_sub(1))))
+    });
     let (x, y) = mapped.unwrap_or_else(|| {
         let (ox, oy) = draw::pane_pan(view, pane, rect);
         (vis_x + ox, vis_y + oy)
     });
-    let tracking = view.screens.get(&pane).is_some_and(|s| s.mouse_tracking);
+    let tracking = screen.is_some_and(|s| s.mouse_tracking);
     // A screen smaller than its slot (pinned, or not yet resized) leaves
     // a margin with no cells; clicks there only focus or open the menu.
-    let in_grid = !view.screens.contains_key(&pane) || mapped.is_some();
+    let in_grid = screen.is_none() || mapped.is_some();
     let cell = MouseInput {
         col: x,
         row: y,

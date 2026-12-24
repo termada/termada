@@ -548,6 +548,44 @@ fn the_first_key_after_attaching_uses_the_new_windows_size() {
 }
 
 #[test]
+fn typing_in_a_full_screen_chat_keeps_the_desktop_wide() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let d = Daemon::start();
+    let agent = d.path().join("claude");
+    let program =
+        "#!/bin/sh\nprintf '\\033[?1049hREADY\\n'\nwhile read -r line; do stty size; done\n";
+    std::fs::write(&agent, program).unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut desktop = Client::ready(&d.sock());
+    let pane = open(&mut desktop, d.path(), &[agent.to_str().unwrap()]);
+    desktop.attach(pane, BIG);
+    desktop.wait_model(5 * SECOND, |m| {
+        m.session_in(pane).is_some_and(|s| s.agent.is_some())
+    });
+    desktop.wait_screen(pane, 5 * SECOND, |s| s.alt_screen && s.has_line("READY"));
+
+    let mut phone = Client::ready(&d.sock());
+    let narrow = termada_proto::Size { cols: 46, rows: 20 };
+    phone.attach(pane, narrow);
+    phone.type_text(pane, narrow, "hello\n");
+    let wide = format!("{} {}", BIG.rows, BIG.cols);
+    let seen = desktop.wait_screen(pane, 2 * SECOND, |s| s.has_line(&wide));
+    assert_eq!(seen.size, BIG);
+
+    // The desktop leaving changes nothing until the phone is typed in.
+    desktop.send(&ClientMsg::Detach { pane });
+    phone.drain(Duration::from_millis(500));
+    assert_eq!(phone.screens[&pane].size, BIG);
+    phone.type_text(pane, narrow, "alone\n");
+    phone.wait_screen(pane, 2 * SECOND, |s| {
+        s.size == narrow && s.has_line("20 46")
+    });
+    desktop.attach(pane, BIG);
+    phone.wait_screen(pane, 2 * SECOND, |s| s.size == BIG);
+}
+
+#[test]
 fn alt_screen_pane_sizes_to_the_active_attached_window() {
     let d = Daemon::start();
     let mut desktop = Client::ready(&d.sock());
