@@ -92,7 +92,7 @@ pub(crate) fn run(from: Option<&Path>) -> anyhow::Result<()> {
         id: paths.machine_id()?,
     });
 
-    let mut answers = Vec::new();
+    let mut targets = Vec::new();
     for machine in &machines {
         let answer = machine.connect(&paths)?;
         println!(
@@ -101,14 +101,15 @@ pub(crate) fn run(from: Option<&Path>) -> anyhow::Result<()> {
             answer.target,
             answer.build.as_deref().unwrap_or("unknown build")
         );
-        answers.push((machine, answer));
+        targets.push(answer.target);
     }
     let staging = tempfile::tempdir()?;
-    let targets = answers.iter().map(|(_, a)| a.target.as_str()).collect();
-    let (build, binaries) = binaries(targets, from, staging.path())?;
+    let (build, binaries) = binaries(&targets, from, staging.path())?;
 
     let mut behind = Vec::new();
-    for (machine, mut answer) in answers {
+    for machine in &machines {
+        // Connected again: a download can take minutes.
+        let mut answer = machine.connect(&paths)?;
         if answer.build.as_ref() == Some(&build) {
             continue;
         }
@@ -121,13 +122,11 @@ pub(crate) fn run(from: Option<&Path>) -> anyhow::Result<()> {
                 machine.name()
             ),
             None => {
+                let binary = binaries
+                    .get(&answer.target)
+                    .with_context(|| format!("{} now runs on another platform", machine.name()))?;
                 println!("installing {build} on {}", machine.name());
-                send(
-                    &mut answer.client,
-                    &answer.target,
-                    &binaries[&answer.target],
-                )
-                .with_context(|| {
+                send(&mut answer.client, &answer.target, binary).with_context(|| {
                     format!("cannot install on {}; no machine switched", machine.name())
                 })?;
             }
@@ -166,7 +165,7 @@ fn names(machines: &[Machine]) -> String {
 /// can run only its own, so that one names the build; every other machine
 /// says which it received before it switches.
 fn binaries(
-    targets: Vec<&str>,
+    targets: &[String],
     from: Option<&Path>,
     staging: &Path,
 ) -> anyhow::Result<(String, BTreeMap<String, Vec<u8>>)> {
@@ -205,14 +204,14 @@ fn binaries(
         };
         let bytes =
             std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
-        if target == termada_proto::target() {
+        if *target == termada_proto::target() {
             let says = match &release {
                 Some(release) => super::check(&path, release.version)?,
                 None => super::version(&path)?,
             };
             build = termada_proto::build_in_version(&says);
         }
-        binaries.insert(target.to_owned(), bytes);
+        binaries.insert(target.clone(), bytes);
     }
     let build = build.context("the new binary does not name its build")?;
     Ok((build, binaries))
