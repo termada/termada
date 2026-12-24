@@ -50,6 +50,12 @@ pub fn buttons(
                     x += cols;
                 }
             }
+            Line::UpdateButton => {
+                if let Some(label) = super::update::action(view) {
+                    let x = super::update::TEXT_COL;
+                    out.push((*y, at(x, label.to_owned(), NavTarget::Update)));
+                }
+            }
             Line::Tabs => out.extend(
                 tabs(view)
                     .into_iter()

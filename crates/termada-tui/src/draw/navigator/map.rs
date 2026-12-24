@@ -168,7 +168,13 @@ pub fn lines(view: &ClientView, area: Rect) -> NavLayout {
     };
     // With the mouse, the last line holds the quick actions.
     let footer = view.mouse_capture && area.height >= FOOTER_FROM;
-    let height = area.height - u16::from(footer);
+    let mut foot = if area.height >= FOOTER_FROM {
+        super::update::lines(view, area)
+    } else {
+        Vec::new()
+    };
+    foot.extend(footer.then_some(Line::Footer));
+    let height = area.height - layout::cells(foot.len());
     let start = Start {
         anchor,
         scrolled: view.nav.list_top,
@@ -182,7 +188,7 @@ pub fn lines(view: &ClientView, area: Rect) -> NavLayout {
     );
     let mut lines = vec![(0, Line::Tabs), (TOOLS, Line::Tools)];
     lines.extend(list);
-    lines.extend(footer.then_some((height, Line::Footer)));
+    lines.extend((height..).zip(foot));
     lines.retain(|(y, _)| *y < area.height);
     NavLayout { rows, lines, body }
 }

@@ -218,6 +218,7 @@ pub(super) fn navigator_click(
         }
         Some(NavTarget::Menu) => open_global_menu(view, area, list, at),
         Some(NavTarget::TryMachine(i)) => return dispatch(view, area, Action::TryMachine(i)),
+        Some(NavTarget::Update) => return dispatch(view, area, Action::Update),
         Some(NavTarget::Settings) => return dispatch(view, area, Action::Settings),
         Some(NavTarget::Keys) => return dispatch(view, area, Action::Help),
         Some(NavTarget::NotSaving) => return dispatch(view, area, Action::SaveNotSaving),

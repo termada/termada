@@ -756,7 +756,7 @@ fn bell_renders_at_desktop_phone_and_empty_states() {
 }
 
 #[test]
-fn bell_hides_settled_acknowledges_failed_and_shows_live_updates() {
+fn bell_hides_settled_and_acknowledges_failed() {
     let mut view = view_at(140);
     let area = ratatui::layout::Rect::new(0, 0, 140, 40);
 
@@ -776,16 +776,7 @@ fn bell_hides_settled_acknowledges_failed_and_shows_live_updates() {
         "settled sessions leaked into DONE: {items:?}"
     );
 
-    // Termada live update status shows inside the bell and Enter starts it.
-    view.update = Some(termada_tui::view::UpdateNotice {
-        stage: termada_tui::view::UpdateStage::Available,
-        text: "Termada 10488aa is available".into(),
-    });
     control::dispatch(&mut view, area, Action::Bell);
-    let rendered = render(&view, 140, 40);
-    assert!(rendered.contains("TERMADA UPDATE"), "{rendered}");
-    assert!(rendered.contains("[ Update now ]"), "{rendered}");
-
     // Pressing `r` marks failed items seen so they stop keeping the bell unread.
     let before_unread = termada_tui::bell::unread(&termada_tui::bell::items(&view));
     control::key(
@@ -801,26 +792,43 @@ fn bell_hides_settled_acknowledges_failed_and_shows_live_updates() {
 }
 
 #[test]
-fn bell_enter_on_system_update_triggers_update() {
-    let mut view = view_at(60);
-    let area = ratatui::layout::Rect::new(0, 0, 60, 30);
-    for s in view.model.sessions.values_mut() {
-        s.pending = None;
-        s.activity = termada_proto::AgentState::Idle;
-        s.finished_unseen = false;
-        s.last_finished_ms = None;
+fn the_sidebars_foot_offers_an_update_and_shows_its_progress() {
+    use termada_tui::view::{UpdateNotice, UpdateStage};
+
+    for cols in [46, 140] {
+        let mut view = view_at(cols);
+        let area = ratatui::layout::Rect::new(0, 0, cols, 30);
+        if cols == 46 {
+            control::dispatch(&mut view, area, Action::OpenNavigator);
+        }
+        let mut shown = |stage, text: &str| {
+            view.update = Some(UpdateNotice {
+                stage,
+                text: text.into(),
+            });
+            render(&view, cols, area.height)
+        };
+        let updating = shown(UpdateStage::Updating, "Updating worker to Termada abc1234…");
+        assert!(updating.contains("Updating worker"), "{updating}");
+        assert!(!updating.contains("Update now"), "{updating}");
+        let offered = shown(UpdateStage::Available, "Termada abc1234 is available");
+        let (row, line) = offered
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains("Update now"))
+            .unwrap_or_else(|| panic!("no button: {offered}"));
+        let at = line.find("Update now").unwrap();
+        let click = termada_proto::MouseInput {
+            kind: termada_proto::MouseKind::Down(termada_proto::MouseButton::Left),
+            col: u16::try_from(line[..at].chars().count()).unwrap(),
+            row: u16::try_from(row).unwrap(),
+            mods: termada_proto::Mods::NONE,
+        };
+        assert_eq!(
+            control::mouse(&mut view, area, click),
+            vec![control::Effect::Update]
+        );
     }
-    view.update = Some(termada_tui::view::UpdateNotice {
-        stage: termada_tui::view::UpdateStage::Available,
-        text: "Termada 10488aa is available".into(),
-    });
-    control::dispatch(&mut view, area, Action::Bell);
-    let effects = control::key(
-        &mut view,
-        area,
-        termada_proto::KeyInput::press(termada_proto::KeyCode::Enter),
-    );
-    assert_eq!(effects, vec![termada_tui::control::Effect::Update]);
 }
 
 /// Regression: a click on the search box, then anywhere else, left an
