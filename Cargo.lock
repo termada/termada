@@ -1677,7 +1677,7 @@ dependencies = [
 
 [[package]]
 name = "ghostty-vt"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -4429,7 +4429,7 @@ dependencies = [
 
 [[package]]
 name = "termada"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "age",
  "anyhow",
@@ -4468,7 +4468,7 @@ dependencies = [
 
 [[package]]
 name = "termada-agents"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jiff",
  "jsonc-parser",
@@ -4490,7 +4490,7 @@ dependencies = [
 
 [[package]]
 name = "termada-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "regex",
@@ -4504,7 +4504,7 @@ dependencies = [
 
 [[package]]
 name = "termada-archive"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "age",
  "ciborium",
@@ -4531,7 +4531,7 @@ dependencies = [
 
 [[package]]
 name = "termada-config"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jiff",
  "serde",
@@ -4545,7 +4545,7 @@ dependencies = [
 
 [[package]]
 name = "termada-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "age",
  "base64 0.22.1",
@@ -4573,11 +4573,11 @@ dependencies = [
 
 [[package]]
 name = "termada-fake-s3"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "termada-keeper"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "termada-agents",
@@ -4587,7 +4587,7 @@ dependencies = [
 
 [[package]]
 name = "termada-link"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hmac",
  "quinn",
@@ -4608,7 +4608,7 @@ dependencies = [
 
 [[package]]
 name = "termada-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ciborium",
  "schemars",
@@ -4622,7 +4622,7 @@ dependencies = [
 
 [[package]]
 name = "termada-review"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "similar",
  "syntect",
@@ -4651,7 +4651,7 @@ dependencies = [
 
 [[package]]
 name = "termada-support"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ring",
  "rustix",
@@ -4665,7 +4665,7 @@ dependencies = [
 
 [[package]]
 name = "termada-tui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "crossterm",

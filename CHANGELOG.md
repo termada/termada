@@ -3,6 +3,59 @@
 Each release's section is its release notes. A release is tagged only once
 its section has a date.
 
+## 0.2.0 - 2026-12-24
+
+The sidebar
+
+- The sidebar has two tabs: Inbox, with every chat by what it needs from
+  you, and Projects.
+- Chats on one job can be kept in a group, across projects and machines. A
+  worker joins the group of the chat that started it, and a whole group can
+  be renamed, pinned, snoozed or settled at once.
+- The bell shows only what the sidebar does not: a chat that could lose
+  work, a machine that stopped answering, and agents to connect or update.
+- An update to Termada shows at the bottom of the sidebar, with its
+  progress.
+- Opening a folder that is already a project adds a tab to it instead of a
+  second project.
+- On a phone, the header's counts stop at the buttons beside them.
+
+Agents
+
+- A chat can be handed to another agent with its whole conversation, from
+  its menu or by asking the agent.
+- Two settings free memory: `resume_agents_on_restore = "on_demand"` leaves
+  chats waiting after a restart until you resume them, and
+  `sleep_after_minutes` lets idle chats sleep. Both are off by default.
+- Agents can steer working agents, read their messages during a turn, start
+  chats that stand on their own, and list and manage a group of chats.
+- A message to an agent waits while it asks a question, and a reply finds
+  its sender after a restart.
+- Questions and command approvals stay in the sidebar until answered.
+
+Pull requests and review
+
+- Pull requests open in the panel beside the chat: summary, timeline, code
+  and actions such as merge.
+- A failed GitHub Actions check opens at the step that failed, with its log,
+  and can be sent to the agent or rerun.
+- Pull requests are found across worktrees, repositories, longer commands
+  and filtered output, and stay with the chat that owns the work.
+- Restoring a turn keeps files another chat has changed since, and a turn
+  that cannot be compared says why.
+
+Machines and updates
+
+- `termada update --fleet` updates every paired machine and this one.
+- A window too narrow for a chat reflows it instead of resizing it for
+  everyone, and chats keep their size beside the review panel.
+- A machine whose projects cannot be loaded says why, and long histories
+  no longer keep a window from opening.
+
+This version changes how windows and machines talk to each other. Update
+paired machines together; until then, a machine on 0.1.0 still shows its
+chats, and says so where a feature needs the newer version.
+
 ## 0.1.0 - 2026-11-29
 
 The first release.

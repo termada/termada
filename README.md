@@ -4,11 +4,11 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/built%20with-Rust%20%2B%20libghostty--vt-orange.svg)](guide/architecture.md)
-[![Agents](https://img.shields.io/badge/coding%20agents-31%20signed%20manifests-green.svg)](guide/agents.md)
+[![Agents](https://img.shields.io/badge/coding%20agents-30%20signed%20manifests-green.svg)](guide/agents.md)
 
 [Install](#install) · [Why Termada](#why-termada) · [Agent Skill & MCP](#agent-skill--mcp) · [Guide](guide/README.md) · [Changelog](CHANGELOG.md) · [termada.dev](https://termada.dev)
 
-![Termada on two paired machines, workstation and build-box: the sidebar lists their projects, then Claude Code agents waiting on a plan, an approval and a question, one done, one working on build-box and one settled; beside it, two Claude Code panes, one done and one asking to run the tests](assets/desktop.png)
+![The Termada window: the Inbox lists chats from five projects on two machines, two groups of them named Checkout and Release 3.2; beside it, a Claude Code chat asking to run the checkout tests, and the diff of its latest turn](assets/desktop.png)
 
 Termada is a single native Rust binary built on Ghostty's `libghostty-vt` terminal engine. It runs on **Linux** (static `musl` binaries across every distro), **macOS** (Apple Silicon & Intel), and **Windows**, and adapts down to **46 columns** over SSH or mosh on a phone.
 
@@ -18,10 +18,10 @@ Termada is a single native Rust binary built on Ghostty's `libghostty-vt` termin
 
 - **Per-turn isolated git checkpoints, diffs & undo.** Every agent turn is snapshotted into Termada's own object store — never mutating your branch, index, stash, or `.git/objects`. Review only what the agent changed across worktrees, queue diff comments straight back to the agent, or undo/redo any turn (`R` / `E` / `U`). See [Review](guide/review.md).
 - **Zero-downtime process survival (`termada-keeper`).** Each pane's PTY lives in its own lightweight keeper process. Detach, lose SSH, crash the daemon, or run `termada upgrade` to jump to a new build — every running agent and shell survives untouched.
-- **31 coding agents via Ed25519-signed manifests.** Zero agent special-casing: 19 agents connect with deep hooks/plugins and MCP (`claude`, `codex`, `opencode`, `cursor`, `gemini`, `copilot`, `agy`, `droid`, `kiro`, `cline`, `amp`, `aider`, `pi`, `qwen`, `kimi`, `letta`, `mastracode`, `grok`, `hermes`) and 12 more are detected from screen/OSC rules — updated out-of-band without upgrading the binary. See [Agents](guide/agents.md).
+- **30 coding agents via Ed25519-signed manifests.** Zero agent special-casing: 19 agents connect with deep hooks/plugins and MCP (`claude`, `codex`, `opencode`, `cursor`, `gemini`, `copilot`, `agy`, `droid`, `devin`, `grok`, `kilo`, `kimi`, `letta`, `mastracode`, `omp`, `pi`, `qodercli`, `qwen`, `hermes`) and 11 more are detected from screen/OSC rules — updated out-of-band without upgrading the binary. See [Agents](guide/agents.md).
 - **Every machine in one sidebar (Termada Link).** Pair machines over direct QUIC with tailnet discovery or attach over SSH. Manage every agent in one sidebar, open remote `localhost` dev servers in your local browser through Link, paste local clipboard images into remote panes, and target any machine with `--machine`. See [Other machines](guide/machines.md).
-- **True session states & actionable bell inbox.** Know which agent is waiting for approval, an answer, a plan, failed, working, or done. The bell groups urgent interrupts with keyboard triage (`e` settle, `s` snooze, `r` read) and live update progress; `prefix o` jumps straight to the next agent that needs you.
-- **Agent-native control plane (22 MCP tools + self-documenting API + NDJSON events).** Agents can spawn worktree-isolated workers, wait for results with JSON Schema validation, track verified GitHub PRs, run background servers, subscribe to live `termada events`, prompt you with native desktop/phone dialogs (`termada prompt`), and call all 100+ daemon RPCs via `termada api list | describe | call`.
+- **An inbox of true session states.** Know which agent is waiting for approval, an answer, a plan, failed, working, or done. Keep the chats on one job in a group, hand a chat to another agent with its whole conversation, and let idle chats sleep until you come back. `prefix o` jumps straight to the next agent that needs you; the bell keeps what the inbox cannot show, such as a machine that stopped answering.
+- **Agent-native control plane (28 MCP tools + self-documenting API + NDJSON events).** Agents can spawn worktree-isolated workers, wait for results with JSON Schema validation, track verified GitHub PRs, run background servers, subscribe to live `termada events`, prompt you with native desktop/phone dialogs (`termada prompt`), and call all 100+ daemon RPCs via `termada api list | describe | call`.
 - **Hackable by you or your agent.** One-file themes, named layouts, drop-in event hooks, OSC 7501/7577 status reporting, and plugins that draw their own docks or replace the sidebar, tab bar, and status line. See [Customizing](guide/customize.md) and [Plugins](guide/plugins.md).
 
 ### How Termada compares
@@ -31,14 +31,14 @@ Termada is a single native Rust binary built on Ghostty's `libghostty-vt` termin
 | Runs inside any terminal, SSH & mosh (down to 46 cols) | Yes | No (desktop-only / macOS-only) | **Yes** |
 | Survives daemon crashes & live upgrades | No (server restart kills panes) | No | **Yes (`termada-keeper`)** |
 | Per-turn isolated git checkpoints, diff comments & undo | No | Varies (mutates worktrees) | **Yes (separate object store)** |
-| Structured agent states & interactive approval prompts | Scripts only | Yes (few agents) | **Yes (31 signed manifests)** |
+| Structured agent states & interactive approval prompts | Scripts only | Yes (few agents) | **Yes (30 signed manifests)** |
 | Multi-machine sidebar + remote localhost forwarding | No | No | **Yes (QUIC Link + SSH)** |
-| 22-tool MCP + self-documenting RPC API + NDJSON events | No | Partial | **Yes** |
+| 28-tool MCP + self-documenting RPC API + NDJSON events | No | Partial | **Yes** |
 
 ### Architecture
 
 ```text
-Desktop Terminal · Phone (SSH/mosh) · CLI (`--json`) · 22-Tool MCP · Plugins
+Desktop Terminal · Phone (SSH/mosh) · CLI (`--json`) · 28-Tool MCP · Plugins
                                    │
                                    ▼
        termada daemon  (SQLite event log · QUIC Link · PR & turn engine)
@@ -54,25 +54,25 @@ Desktop Terminal · Phone (SSH/mosh) · CLI (`--json`) · 22-Tool MCP · Plugins
 
 ## A look around
 
-Every picture below is Termada running real Claude Code and Codex agents across two machines paired over Termada Link (`workstation` and `build-box`), drawn in the host terminal's own palette (TokyoNight on desktop, Moshi on phone).
+Every picture below is what Termada draws, in a demo with made-up projects on two paired machines (`workstation` and `build-box`) and the terminal's own colours.
 
-**Review.** `prefix d` opens what the agent's latest turn changed, file by file, beside live chats. Drag its edge to widen it.
+**Review.** `prefix d` opens what the agent's latest turn changed, file by file, beside the chat. Full screen, it can show both sides of a change.
 
-![The review panel on the guest-checkout agent's latest turn: its two files with added and removed lines, beside the cart-badge and guest-checkout chats](assets/review.png)
+![The review panel in full screen: three changed files, each with the old code on the left and the new code on the right](assets/review.png)
 
-**Chat menu.** Right-click a chat, or tap `⋯` on a phone, to rename, split, move, pin, settle, snooze, undo a turn, or archive it.
+**Hand off.** Right-click a chat, or tap `⋯` on a phone, for its menu: rename, group, pin, settle, snooze, undo a turn, archive, or hand it to another agent with its whole conversation.
 
-![A chat's menu open over the window, on Settle](assets/actions.png)
+![Choosing which agent takes over the cart badge chat, from a list of the agents installed](assets/hand-off.png)
 
-**Keys & settings.** `prefix ?` searches every key and setting live; press Enter to rebind.
+**Settings & keys.** `prefix ?` searches every key and setting live; press Enter to change one in place.
 
-![The keys panel: General, Chats and projects, and each key with its prefix](assets/keys.png)
+![The settings panel open on Look: theme, icons, borders and scrollbars, each with its value](assets/settings.png)
 
 **Phone over SSH or mosh.** Full-width panes under a compact header counting who needs you, with **switch** for every agent on every paired machine.
 
 <p align="center">
-  <img src="assets/phone.png" width="300" alt="The phone layout through mosh: the guest-checkout agent asking to run its tests, under a header saying three agents need you">
-  <img src="assets/phone-agents.png" width="300" alt="The phone's agent list: workstation and build-box, then the agents that need you and those done">
+  <img src="assets/phone.png" width="300" alt="A chat on a phone: Claude Code asking to run the checkout tests, under a header saying three chats need you">
+  <img src="assets/phone-agents.png" width="300" alt="The Inbox on a phone: a pinned chat, two groups, then the rest, each with what it needs">
 </p>
 
 ---
@@ -91,7 +91,7 @@ curl -fsSL https://termada.dev/install.sh | sh
 irm https://termada.dev/install.ps1 | iex
 ```
 
-Every archive is verified against `SHA256SUMS` and smoke-tested before atomic placement. Subsequent updates use `termada update` (verified against the Ed25519-signed release feed) and `termada upgrade` (restarts the daemon without ending a single pane). To build from source, see [Install from source](guide/install.md#install-from-source).
+Every archive is verified against `SHA256SUMS` and smoke-tested before atomic placement. Subsequent updates use `termada update` (verified against the Ed25519-signed release feed) and `termada upgrade` (restarts the daemon without ending a single pane), or `termada update --fleet` for every paired machine at once. To build from source, see [Install from source](guide/install.md#install-from-source).
 
 ## Quick start
 
@@ -131,7 +131,7 @@ termada prompt "Ship?" --confirm --json
 
 - [Install](guide/install.md) — Linux, macOS, Windows, terminals, and building from source
 - [Using Termada](guide/use.md) — workspaces, tabs, panes, sidebar, bell, search, and keys
-- [Agents](guide/agents.md) — all 31 supported agents, hooks, MCP tools, workers, and schedules
+- [Agents](guide/agents.md) — all 30 supported agents, hooks, MCP tools, workers, and schedules
 - [Review](guide/review.md) — per-turn diffs, diff comments, undo, worktrees, and verified PR tracking
 - [Other machines](guide/machines.md) — Termada Link, SSH, remote localhost links, and clipboard images
 - [Customizing](guide/customize.md) — themes, layouts, drop-in hooks, and OSC status reporting
