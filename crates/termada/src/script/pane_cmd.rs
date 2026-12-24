@@ -270,7 +270,10 @@ pub fn pane(cmd: PaneCmd) -> anyhow::Result<()> {
             let session = session_of(&model, pane_id(&pane)?)?;
             client.command(Command::SessionGroup {
                 session,
-                group: name.map(|name| group_named(&model, &name)),
+                group: name.map(|name| {
+                    termada_proto::Group::named(&model, &name)
+                        .unwrap_or_else(|| termada_proto::Group::new(&name))
+                }),
             })?;
         }
         PaneCmd::Settle { pane, off } => {

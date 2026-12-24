@@ -47,6 +47,21 @@ pub(super) struct OrganizeArgs {
     session: Option<String>,
     #[serde(default)]
     minutes: Option<u32>,
+    #[serde(default)]
+    group: Option<String>,
+}
+
+impl OrganizeArgs {
+    /// The name of the group to put the session in, when that is asked.
+    pub(super) fn group_to_join(&self) -> anyhow::Result<Option<&str>> {
+        if self.action != "group" {
+            return Ok(None);
+        }
+        let name = self.group.as_deref();
+        Ok(Some(
+            name.ok_or_else(|| anyhow!("give group, the group's name"))?,
+        ))
+    }
 }
 
 /// `move_session`'s arguments.
@@ -401,62 +416,63 @@ fn session_named(model: &Model, args: &OrganizeArgs) -> anyhow::Result<SessionId
     }
 }
 
-/// Runs `organize_session`.
+/// The command that ranks `session` in the sidebar as `action` asks; `None`
+/// for any other action. A snooze lasts `minutes`, else until it needs the
+/// user.
+pub(super) fn ranking(action: &str, session: SessionId, minutes: Option<u32>) -> Option<Command> {
+    Some(match action {
+        "pin" | "unpin" => Command::SessionPin {
+            session,
+            pinned: action == "pin",
+        },
+        "snooze" => Command::SessionSnooze {
+            session,
+            until_ms: Some(minutes.map_or(i64::MAX, |m| now_ms() + i64::from(m) * 60_000)),
+        },
+        "wake" => Command::SessionSnooze {
+            session,
+            until_ms: None,
+        },
+        "settle" | "unsettle" => Command::SessionSettle {
+            session,
+            settled: action == "settle",
+        },
+        _ => return None,
+    })
+}
+
+/// Runs `organize_session`, with the group `args` name.
 pub(super) fn organize(
     client: &mut Client,
     model: &Model,
     mine: Option<PaneId>,
     args: OrganizeArgs,
+    group: Option<termada_proto::Group>,
 ) -> anyhow::Result<String> {
     let session = session_named(model, &args)?;
     let mine = mine.and_then(|p| model.session_in(p)).map(|s| s.id);
+    if let Some(command) = ranking(&args.action, session, args.minutes) {
+        client.command(command)?;
+        return Ok(match (args.action.as_str(), args.minutes) {
+            ("pin", _) => "Pinned it to the top of its workspace.".to_owned(),
+            ("unpin", _) => "Unpinned it.".to_owned(),
+            ("snooze", Some(m)) => format!("Snoozed it for {m} minutes, unless it needs the user."),
+            ("snooze", None) => "Snoozed it until it needs the user.".to_owned(),
+            ("wake", _) => "Ended its snooze.".to_owned(),
+            ("settle", _) => {
+                "Settled it: it ranks last until it works, needs the user, or fails again."
+                    .to_owned()
+            }
+            _ => "It is no longer settled.".to_owned(),
+        });
+    }
     let (command, said) = match args.action.as_str() {
-        "pin" | "unpin" => {
-            let pinned = args.action == "pin";
-            (
-                Command::SessionPin { session, pinned },
-                if pinned {
-                    "Pinned it to the top of its workspace."
-                } else {
-                    "Unpinned it."
-                }
-                .to_owned(),
-            )
-        }
-        "snooze" => {
-            let (until_ms, said) = match args.minutes {
-                Some(m) => (
-                    now_ms() + i64::from(m) * 60_000,
-                    format!("Snoozed it for {m} minutes, unless it needs the user."),
-                ),
-                None => (i64::MAX, "Snoozed it until it needs the user.".to_owned()),
+        "group" | "ungroup" => {
+            let said = match &group {
+                Some(group) => format!("Put it in the group {}.", group.name),
+                None => "Took it out of its group.".to_owned(),
             };
-            (
-                Command::SessionSnooze {
-                    session,
-                    until_ms: Some(until_ms),
-                },
-                said,
-            )
-        }
-        "wake" => (
-            Command::SessionSnooze {
-                session,
-                until_ms: None,
-            },
-            "Ended its snooze.".to_owned(),
-        ),
-        "settle" | "unsettle" => {
-            let settled = args.action == "settle";
-            (
-                Command::SessionSettle { session, settled },
-                if settled {
-                    "Settled it: it ranks last until it works, needs the user, or fails again."
-                } else {
-                    "It is no longer settled."
-                }
-                .to_owned(),
-            )
+            (Command::SessionGroup { session, group }, said)
         }
         "seen" => (
             Command::SessionSeen { session },
@@ -492,8 +508,8 @@ pub(super) fn organize(
         }
         other => {
             return Err(anyhow!(
-                "no action {other}; pin, unpin, snooze, wake, settle, unsettle, seen, archive or \
-                 unarchive"
+                "no action {other}; pin, unpin, group, ungroup, snooze, wake, settle, unsettle, \
+                 seen, archive or unarchive"
             ));
         }
     };

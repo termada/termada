@@ -454,6 +454,9 @@ pub(crate) struct AgentRow {
     pub(crate) name: Option<String>,
     pub(crate) agent: String,
     pub(crate) status: Status,
+    /// The name of the group it is in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) group: Option<String>,
     pub(crate) pane: String,
     session: String,
     workspace: String,
@@ -473,6 +476,7 @@ pub(crate) fn row(model: &Model, pane: PaneId) -> Option<AgentRow> {
         name: p.label.clone(),
         agent: session.agent.clone()?,
         status: status(session),
+        group: session.group.as_ref().map(|g| g.name.clone()),
         pane: pane.to_string(),
         session: session.id.to_string(),
         workspace: model.workspace_of(pane)?.to_string(),

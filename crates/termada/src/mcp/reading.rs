@@ -54,6 +54,9 @@ pub(super) fn list(model: &Model, query: Option<&str>, caller: Caller) -> String
         if let Some(title) = &a.title {
             out.push(format!("    title: {title}"));
         }
+        if let Some(group) = &a.group {
+            out.push(format!("    group: {group}"));
+        }
         if let Some(prompt) = &f.prompt {
             out.push(format!("    prompt: {prompt}"));
         }
