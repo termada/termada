@@ -1,7 +1,7 @@
 //! The bell in the top-right corner at every width, and its list: a card
-//! under it on a desktop, the whole screen on a phone. The bell shows only
-//! while it has something, in the colour of the most urgent, with a small
-//! raised count of what is wrong.
+//! under it on a desktop, the whole screen on a phone. The bell is dim until
+//! something is wrong, then in the colour of the most urgent, with a small
+//! raised count.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -36,16 +36,11 @@ pub(crate) fn spinner(now_ms: i64) -> &'static str {
     FRAMES[step % FRAMES.len()]
 }
 
-/// The bell button on `screen`, while it has something to show.
-pub fn button(view: &ClientView, screen: Rect) -> Option<Rect> {
-    place(view, screen).filter(|_| !bell::items(view).is_empty())
-}
-
 /// Where the bell button sits on `screen`: in a phone's header left of
 /// `switch`, on its label's line, else at the right end of a top tab
 /// line, else at the right of the sidebar's first line, else over the
 /// panes' top-right corner.
-fn place(view: &ClientView, screen: Rect) -> Option<Rect> {
+pub fn button(view: &ClientView, screen: Rect) -> Option<Rect> {
     let r = super::regions(view, screen);
     let screen = super::custom::docks(view, screen).1;
     let at = |x: u16, y: u16| Rect {
@@ -68,8 +63,7 @@ fn place(view: &ClientView, screen: Rect) -> Option<Rect> {
 }
 
 /// Where the bell sits in a phone's `header`: left of its buttons, on
-/// their labels' line, when there is room. Kept free while the bell is
-/// hidden, so the button beside it never moves.
+/// their labels' line, when there is room.
 pub fn button_in_header(view: &ClientView, header: Rect) -> Option<Rect> {
     let buttons = phone::buttons_x(view, header);
     let y = header.y + header.height.saturating_sub(1).min(1);
@@ -241,7 +235,7 @@ pub fn layout(view: &ClientView, screen: Rect, cursor: usize) -> BellLayout {
     let outer = if phone {
         screen
     } else {
-        let anchor = place(view, screen).unwrap_or(Rect {
+        let anchor = button(view, screen).unwrap_or(Rect {
             x: screen.right(),
             y: screen.y,
             width: 0,

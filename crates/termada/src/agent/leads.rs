@@ -18,6 +18,16 @@ pub(crate) fn set(client: &mut Client, pane: PaneId, lead: Lead) -> anyhow::Resu
     Ok(())
 }
 
+/// Fails on a daemon too old to keep groups of chats.
+pub(crate) fn can_group(client: &Client) -> anyhow::Result<()> {
+    if client.server_minor() < termada_proto::GROUP_MINOR {
+        return Err(anyhow!(
+            "that machine's Termada is too old to group chats; update it"
+        ));
+    }
+    Ok(())
+}
+
 /// Puts the worker in pane `worker` on the machine of `far` in the group of
 /// its lead, pane `lead` on the machine of `home`, as a daemon does for a
 /// worker of its own. Nothing when either is too old to keep groups.
@@ -27,10 +37,7 @@ pub(crate) fn join_far_group(
     far: &mut Client,
     worker: PaneId,
 ) -> anyhow::Result<()> {
-    if [&*home, &*far]
-        .iter()
-        .any(|c| c.server_minor() < termada_proto::GROUP_MINOR)
-    {
+    if can_group(home).is_err() || can_group(far).is_err() {
         return Ok(());
     }
     let (model, there) = (home.model()?, far.model()?);

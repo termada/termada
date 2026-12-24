@@ -611,7 +611,10 @@ fn call_tool(
                 ));
             }
             let group = match &args.group {
-                Some(name) => Some(groups::find_or_new(&paths, sock, here, &model, name)?),
+                Some(name) => {
+                    agent::leads::can_group(&client)?;
+                    Some(groups::find_or_new(&paths, sock, here, &model, name)?)
+                }
                 None => None,
             };
             let (pane, tree) = if args.worktree || args.branch.is_some() {
