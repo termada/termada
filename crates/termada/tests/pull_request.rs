@@ -362,6 +362,7 @@ esac
         "gh pr create --fill | cat <<< \"$other\"",
         "gh pr create | cat another",
         "gh pr create --title Other",
+        "gh pr create --title Other; gh pr view --json url --jq .url",
     ] {
         report(
             viewer,
@@ -383,7 +384,8 @@ esac
     let redirected = open(&mut c, shared.path(), common::STAND_IN);
     let unrelated = open(&mut c, shared.path(), common::STAND_IN);
     let guarded = open(&mut c, shared.path(), common::STAND_IN);
-    let publish = r#"set -e; cd /home/me && test -f notes.md && runner release:open --title="Billing" --body-file=notes.md >result 2>&1 || { exit 1; }; cat result; gh pr list --json number"#;
+    let continued = open(&mut c, shared.path(), common::STAND_IN);
+    let publish = r#"set -e; cd /home/me && test -f notes.md && runner release:open --title="Billing" --body-file=notes.md >result 2>&1 || { tail -4 result | cut -c1-99; exit 1; }; tail -4 result | cut -c1-99; gh pr list --json number"#;
     let redirect = format!(
         "cd '{}' && gh pr create --head fix/billing >result 2>&1; head result",
         shared.path().display()
@@ -433,6 +435,12 @@ done"#;
         ),
         (redirected, "redirected", redirect.as_str(), output),
         (
+            continued,
+            "continued",
+            "cd /home/me && /opt/bin/gh pr create -R acme/other --head fix/billing --title Billing --body-file notes 2>/dev/null; sleep 5; /opt/bin/gh pr view fix/billing --json url,state 2>/dev/null",
+            "https://github.com/acme/other/pull/77\nhttps://github.com/acme/other/pull/77 OPEN\n",
+        ),
+        (
             unrelated,
             "unrelated",
             "runner publish --title=Other --body-file=notes.md",
@@ -468,7 +476,7 @@ done"#;
         model.session_in(batch).is_some_and(|s| s.prs.len() == 4)
             && [
                 creator, second, chained, recorded, filtered, nested, published, redirected,
-                guarded,
+                guarded, continued,
             ]
             .iter()
             .all(|pane| {

@@ -201,9 +201,9 @@ card has three sections:
   after several successful checks or inside a subshell. The command can
   also save its output and immediately show it with `head`, `tail` or `cat`.
   Use `gh pr create >result && cat result` so a failed command cannot
-  display an old result. Keep PR lookups in a separate command. If the
-  lookup and the create share output, Termada cannot tell which one
-  printed a link.
+  display an old result. Give the create a literal `--title`, or keep PR
+  lookups in a separate command: without a title Termada cannot tell which
+  of the two printed a link.
   For a batch, use separate `gh pr create -R owner/repo` commands or a
   `for` loop over a literal list ending each iteration with that command.
   Termada needs a successful exit and one distinct URL per creation (up
@@ -215,7 +215,10 @@ card has three sections:
   `Created pull request: URL`. The script must take a literal `--title`
   and either `--body` or `--body-file`. For both scripts and direct commands
   with a literal title, the title must match on GitHub and the PR must have
-  been created within 30 seconds of completion. If GitHub times out or is
+  been created within 30 seconds of completion, or within 10 minutes when
+  the command also names its branch with `--head`. The command may go on to
+  other work, such as waiting for checks, if it prints no other PR's URL.
+  If GitHub times out or is
   temporarily unavailable, Termada retries verification up to four times
   while the daemon is running. It never repeats the create command.
   Mentioning a PR in a reply does not attach it to the session.
