@@ -184,16 +184,14 @@ Agent rows take `state_icon`, `state_text`, `machine`, `workspace`,
 `tab`, `pane`, `agent`, `terminal_title` and `terminal_title_stripped`;
 space rows take `state_icon`, `state_text`, `workspace`, `branch` and
 `git_status`. A token's `fg`, `bold` and `dim` change only that token.
-Agent layouts apply in the Recent and Attention orders, where each agent
-has a row of its own; in the Projects order an agent keeps its one line
-under its project. A `$name` token shows the value a plugin last reported under that name, with
+Agent layouts apply in the Inbox. In Projects an agent keeps its one line
+under its project, and space rows lay out the projects. A `$name` token shows the value a plugin last reported under that name, with
 `pane.report_metadata` for an agent row or `workspace.report_metadata` for
 a space row, until its `ttl_ms` runs out.
 
-A plugin can also set a view on the agents list with `agent.view.set`. In
-the Attention and Recent orders the list then shows only the agents its
-filter keeps, in its order, and the heading shows its label; the Projects
-order is unchanged. `agent.view.clear` takes it off, and it goes too when
+A plugin can also set a view on the Inbox with `agent.view.set`. It then
+shows only the agents its filter keeps, in its order, and the tab shows its
+label; Projects is unchanged. `agent.view.clear` takes it off, and it goes too when
 the plugin that set it is turned off or removed.
 
 `[ui] tab_bar_right` lists what the tab row shows at its right end:

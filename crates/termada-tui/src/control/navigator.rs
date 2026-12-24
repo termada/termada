@@ -1,10 +1,11 @@
 //! The navigator's keys, and the row actions its clicks share.
 
 use ratatui::layout::{Position, Rect};
+use termada_proto::attention::Sort;
 use termada_proto::{KeyCode, KeyInput, Mods};
 
 use super::Effect;
-use crate::draw::navigator as nav_draw;
+use crate::draw::navigator::{self as nav_draw, Tab};
 use crate::draw::phone::{self, SwitchTarget};
 use crate::menu::MenuTarget;
 use crate::navigator::{self, Narrow, NavRow};
@@ -35,9 +36,9 @@ pub(super) fn stop_typing(view: &mut ClientView) {
 /// gives the keys back.
 pub(super) fn open_row(view: &mut ClientView, i: usize) {
     match nav_rows(view).get(i) {
-        Some(NavRow::Workspace { id, .. } | NavRow::Project { id, .. }) => view.show_workspace(*id),
+        Some(NavRow::Project { id, .. }) => view.show_workspace(*id),
         Some(NavRow::Session { pane, .. } | NavRow::Subagent { pane, .. }) => view.reveal(*pane),
-        Some(NavRow::ArchivedHeading { .. } | NavRow::Section { .. }) => {
+        Some(NavRow::ArchivedHeading { .. } | NavRow::Section { .. } | NavRow::Settled { .. }) => {
             return fold_row(view, i, None);
         }
         Some(NavRow::More { workspace, .. }) => {
@@ -52,10 +53,9 @@ pub(super) fn open_row(view: &mut ClientView, i: usize) {
     close_navigator(view);
 }
 
-/// Folds or unfolds the machine, section, or workspace at row `i`, or the
-/// workspace of the session there: a folded machine's workspaces leave
-/// the spaces list, a folded section's or workspace's agents the agents
-/// list. `fold` picks, `None` toggles. The cursor lands on the folded row.
+/// Folds or unfolds the section, project or settled chats at row `i`, or
+/// the project of the chat there. `fold` picks, `None` toggles. The cursor
+/// lands on the folded row.
 pub(super) fn fold_row(view: &mut ClientView, i: usize, fold: Option<bool>) {
     let rows = nav_rows(view);
     if let Some(NavRow::Section {
@@ -63,25 +63,26 @@ pub(super) fn fold_row(view: &mut ClientView, i: usize, fold: Option<bool>) {
     }) = rows.get(i)
     {
         let opens = *folded && !fold.unwrap_or(!folded);
-        if section.foldable()
-            && fold.unwrap_or(!folded) != *folded
-            && !view.nav.toggled.remove(section)
-        {
+        if fold.unwrap_or(!folded) != *folded && !view.nav.toggled.remove(section) {
             view.nav.toggled.insert(*section);
         }
         if opens {
-            show_agents_from(view, &rows, i);
+            show_agents_from(view, i);
         } else {
-            keep_heading_in_view(view, &rows, i);
+            keep_heading_in_view(view, i);
         }
         view.nav.cursor = i;
         return;
     }
-    if let Some(NavRow::Machine { name, folded, .. }) = rows.get(i) {
-        if fold.unwrap_or(!folded) != *folded && !view.nav.machines_toggled.remove(name) {
-            view.nav.machines_toggled.insert(name.clone());
+    if let Some(NavRow::Settled {
+        project, folded, ..
+    }) = rows.get(i)
+    {
+        if fold.unwrap_or(!folded) {
+            view.nav.settled_open.remove(project);
+        } else {
+            view.nav.settled_open.insert(*project);
         }
-        keep_heading_in_view(view, &rows, i);
         view.nav.cursor = i;
         return;
     }
@@ -92,30 +93,29 @@ pub(super) fn fold_row(view: &mut ClientView, i: usize, fold: Option<bool>) {
     {
         view.nav.archived_open = !fold.unwrap_or(view.nav.archived_open);
         if view.nav.archived_open {
-            show_agents_from(view, &rows, at);
+            show_agents_from(view, at);
         } else {
-            keep_heading_in_view(view, &rows, at);
+            keep_heading_in_view(view, at);
         }
         view.nav.cursor = at;
         return;
     }
-    let workspace = match rows.get(i) {
-        Some(NavRow::Workspace { id, .. } | NavRow::Project { id, .. }) => Some(*id),
-        Some(NavRow::More { workspace, .. }) => Some(*workspace),
-        Some(NavRow::Session { pane, .. } | NavRow::Subagent { pane, .. }) => {
-            view.model.workspace_of(*pane)
-        }
-        _ => None,
-    };
-    let Some((at, id, collapsed)) = rows.iter().enumerate().find_map(|(at, r)| match r {
-        NavRow::Workspace { id, collapsed, .. }
-        | NavRow::Project {
-            id,
-            folded: collapsed,
-            ..
-        } if Some(*id) == workspace => Some((at, *id, *collapsed)),
-        _ => None,
-    }) else {
+    let Some((at, id, collapsed)) = rows
+        .iter()
+        .enumerate()
+        .take(i + 1)
+        .rev()
+        .take_while(|(_, r)| !matches!(r, NavRow::Section { .. }))
+        .find_map(|(at, r)| match r {
+            NavRow::Project {
+                id,
+                folded: collapsed,
+                nested: false,
+                ..
+            } => Some((at, *id, *collapsed)),
+            _ => None,
+        })
+    else {
         return;
     };
     if fold.unwrap_or(!collapsed) {
@@ -126,36 +126,25 @@ pub(super) fn fold_row(view: &mut ClientView, i: usize, fold: Option<bool>) {
     view.nav.cursor = at;
 }
 
-/// Scrolls the agents list to start at row `i`, as far as it goes, so a
+/// Scrolls the list to start at row `i`, as far as it goes, so a
 /// group just opened shows its rows.
-fn show_agents_from(view: &mut ClientView, rows: &[NavRow], i: usize) {
-    let first = rows
-        .iter()
-        .position(|r| !r.is_space())
-        .unwrap_or(rows.len());
-    view.nav.list_top[1] = Some(i.saturating_sub(first));
+fn show_agents_from(view: &mut ClientView, i: usize) {
+    view.nav.list_top = Some(i);
 }
 
 /// Scrolls the list holding heading row `i`, just folded, back to it
 /// when it was scrolled past: a heading kept on the list's top line while
 /// its rows scrolled under it stays there, its next rows below.
-fn keep_heading_in_view(view: &mut ClientView, rows: &[NavRow], i: usize) {
-    let split = rows
-        .iter()
-        .position(|r| !r.is_space())
-        .unwrap_or(rows.len());
-    let (list, at) = if i < split { (0, i) } else { (1, i - split) };
-    if view.nav.list_top[list].is_some_and(|top| top > at) {
-        view.nav.list_top[list] = Some(at);
+fn keep_heading_in_view(view: &mut ClientView, i: usize) {
+    if view.nav.list_top.is_some_and(|top| top > i) {
+        view.nav.list_top = Some(i);
     }
 }
 
 /// The menu for navigator row `i`.
 pub(super) fn row_target(view: &ClientView, i: usize) -> Option<MenuTarget> {
     match nav_rows(view).get(i)? {
-        NavRow::Workspace { id, .. } | NavRow::Project { id, .. } => {
-            Some(MenuTarget::Workspace(*id))
-        }
+        NavRow::Project { id, .. } => Some(MenuTarget::Workspace(*id)),
         NavRow::Session { pane, .. } | NavRow::Subagent { pane, .. } => {
             Some(MenuTarget::Pane(*pane))
         }
@@ -165,7 +154,10 @@ pub(super) fn row_target(view: &ClientView, i: usize) -> Option<MenuTarget> {
             .iter()
             .position(|m| m.name == *name)
             .map(MenuTarget::Machine),
-        NavRow::ArchivedHeading { .. } | NavRow::Section { .. } | NavRow::More { .. } => None,
+        NavRow::ArchivedHeading { .. }
+        | NavRow::Section { .. }
+        | NavRow::Settled { .. }
+        | NavRow::More { .. } => None,
     }
 }
 
@@ -178,7 +170,7 @@ pub(super) fn narrow(view: &mut ClientView, narrow: Narrow) {
         }
         Narrow::Project(project) => view.nav.project = project,
     }
-    view.nav.list_top = [None; 2];
+    view.nav.list_top = None;
 }
 
 /// Opens row `cursor`'s menu beside it.
@@ -195,23 +187,30 @@ fn row_menu(view: &mut ClientView, area: Rect, cursor: usize) {
     }
 }
 
-/// Lists the chat on screen (`on`) or the agents in the phone switcher,
-/// the chat at the message on screen.
-pub(super) fn list_chat(view: &mut ClientView, area: Rect, on: bool) {
-    view.nav.chat = on;
-    view.nav.cursor = if on {
-        phone::chat(view).and_then(|c| c.current).unwrap_or(0)
+/// Opens `tab`: the agents in its order, from the row on screen, or the
+/// chat on screen, at the message on screen.
+pub(super) fn open_tab(view: &mut ClientView, area: Rect, tab: Tab) {
+    match tab {
+        Tab::Inbox => view.nav.sort = Sort::Attention,
+        Tab::Projects => view.nav.sort = Sort::Manual,
+        Tab::ThisChat => {}
+    }
+    view.nav.chat = tab == Tab::ThisChat;
+    view.nav.list_top = None;
+    if view.nav.chat {
+        view.nav.cursor = phone::chat(view).and_then(|c| c.current).unwrap_or(0);
+        view.nav.scroll = phone::reveal(view, area);
     } else {
-        nav_draw::highlight(view, &nav_rows(view)).unwrap_or(0)
-    };
-    view.nav.scroll = if on { phone::reveal(view, area) } else { 0 };
+        view.nav.cursor = nav_draw::highlight(view, &nav_rows(view)).unwrap_or(0);
+        view.nav.scroll = 0;
+    }
 }
 
 /// Does what a tap in the chat's list names: a tab changes the list, a
 /// message closes the switcher and scrolls the chat to it.
 pub(super) fn switch_to(view: &mut ClientView, area: Rect, target: SwitchTarget) {
     match target {
-        SwitchTarget::Chat(on) => list_chat(view, area, on),
+        SwitchTarget::Tab(tab) => open_tab(view, area, tab),
         SwitchTarget::Message(i) => {
             close_navigator(view);
             if let Some(pane) = view.focused() {
@@ -260,7 +259,10 @@ fn switcher_key(view: &mut ClientView, area: Rect, key: &KeyInput) {
                 switch_to(view, area, target);
             }
         }
-        KeyCode::Tab | KeyCode::BackTab => list_chat(view, area, false),
+        KeyCode::Tab | KeyCode::BackTab => {
+            view.nav.chat = false;
+            open_tab(view, area, Tab::open(view));
+        }
         KeyCode::Esc | KeyCode::Char('q') => close_navigator(view),
         _ => {}
     }
@@ -275,13 +277,8 @@ pub(super) fn start_search(view: &mut ClientView) {
 
 /// Lets the list holding `view.nav.cursor` follow it again after a
 /// keyboard move.
-fn reveal_cursor(view: &mut ClientView, rows: &[NavRow]) {
-    let split = rows
-        .iter()
-        .position(|r| !r.is_space())
-        .unwrap_or(rows.len());
-    let list = usize::from(view.nav.cursor >= split);
-    view.nav.list_top[list] = None;
+fn reveal_cursor(view: &mut ClientView) {
+    view.nav.list_top = None;
 }
 
 /// Puts the cursor on the first agent the list shows, else its top.
@@ -291,7 +288,7 @@ fn first_agent(view: &mut ClientView) {
         .iter()
         .position(|r| matches!(r, NavRow::Session { .. }))
         .unwrap_or(0);
-    view.nav.list_top = [None; 2];
+    view.nav.list_top = None;
 }
 
 /// A key while typing into the search: the list narrows as it is typed,
@@ -305,16 +302,16 @@ fn search_key(view: &mut ClientView, key: &KeyInput) {
     match key.code {
         KeyCode::Up => {
             view.nav.cursor = step(&rows, cursor, false, agent);
-            reveal_cursor(view, &rows);
+            reveal_cursor(view);
         }
         KeyCode::Down => {
             view.nav.cursor = step(&rows, cursor, true, agent);
-            reveal_cursor(view, &rows);
+            reveal_cursor(view);
         }
         KeyCode::Enter => {
             let opens = matches!(
                 nav_rows(view).get(cursor),
-                Some(NavRow::Session { .. } | NavRow::Project { .. } | NavRow::Workspace { .. })
+                Some(NavRow::Session { .. } | NavRow::Project { .. })
             );
             stop_typing(view);
             if opens {
@@ -380,23 +377,23 @@ pub(super) fn navigator_key(view: &mut ClientView, area: Rect, key: &KeyInput) -
     match key.code {
         KeyCode::Up | KeyCode::Char('k') => {
             view.nav.cursor = step(&rows, cursor, false, row);
-            reveal_cursor(view, &rows);
+            reveal_cursor(view);
         }
         KeyCode::Down | KeyCode::Char('j') => {
             view.nav.cursor = step(&rows, cursor, true, row);
-            reveal_cursor(view, &rows);
+            reveal_cursor(view);
         }
         KeyCode::BackTab => {
             view.nav.cursor = step(&rows, cursor, false, heading);
-            reveal_cursor(view, &rows);
+            reveal_cursor(view);
         }
         KeyCode::Tab if key.mods.contains(Mods::SHIFT) => {
             view.nav.cursor = step(&rows, cursor, false, heading);
-            reveal_cursor(view, &rows);
+            reveal_cursor(view);
         }
         KeyCode::Tab => {
             view.nav.cursor = step(&rows, cursor, true, heading);
-            reveal_cursor(view, &rows);
+            reveal_cursor(view);
         }
         KeyCode::Enter if matches!(rows.get(cursor), Some(NavRow::Archived { .. })) => {
             row_menu(view, area, cursor);

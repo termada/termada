@@ -159,10 +159,9 @@ pub(super) fn drop_target(view: &ClientView, area: Rect, at: Position) -> Option
     if let Some(list) = nav_draw::area(view, area).filter(|l| l.contains(at)) {
         let i = nav_draw::row_at(view, list, at.y)?;
         return match nav_rows(view).get(i)? {
-            NavRow::Workspace { id, .. } | NavRow::Project { id, .. } => {
-                Some(DropTarget::Workspace(*id))
-            }
+            NavRow::Project { id, .. } => Some(DropTarget::Workspace(*id)),
             NavRow::Section { section, .. } => Some(DropTarget::Section(*section)),
+            NavRow::Settled { .. } => Some(DropTarget::Section(crate::navigator::Section::Settled)),
             NavRow::Session { .. }
             | NavRow::Machine { .. }
             | NavRow::More { .. }

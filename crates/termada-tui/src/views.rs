@@ -294,15 +294,14 @@ impl SavedPanel {
     }
 }
 
-/// The sidebar as the person left it: whether it shows, the agents list's
-/// order and filter, the machine or project it narrows to, and what they
-/// folded.
+/// The sidebar as the person left it: whether it shows, its tab
+/// and filter, the machine or project it narrows to, and what they folded.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sidebar {
     /// Folded to the narrow strip.
     #[serde(default)]
     pub hidden: bool,
-    /// The agents list's order.
+    /// The open tab.
     #[serde(default)]
     pub sort: Sort,
     /// Which agents it shows.
@@ -314,11 +313,6 @@ pub struct Sidebar {
     /// The one project it shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<WorkspaceId>,
-    /// Machines folded or unfolded against how they start, by name: open
-    /// on a desktop, folded on a phone. Saved under this name since only
-    /// desktops folded them.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub folded_machines: BTreeSet<String>,
     /// Projects whose agents are folded away.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub folded_projects: BTreeSet<WorkspaceId>,
@@ -333,6 +327,9 @@ pub struct Sidebar {
     /// Projects showing all their agents.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub expanded_projects: BTreeSet<WorkspaceId>,
+    /// Projects showing their settled agents.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub open_settled: BTreeSet<WorkspaceId>,
     /// The Archived group unfolded.
     #[serde(default)]
     pub archived_open: bool,
@@ -361,10 +358,10 @@ impl Sidebar {
             filter: nav.filter,
             machine: nav.machine.clone(),
             project: nav.project,
-            folded_machines: nav.machines_toggled.iter().cloned().collect(),
             folded_projects: nav.collapsed.iter().copied().collect(),
             sections: nav.toggled.iter().copied().collect(),
             expanded_projects: nav.more.iter().copied().collect(),
+            open_settled: nav.settled_open.iter().copied().collect(),
             archived_open: nav.archived_open,
         }
     }
@@ -373,14 +370,18 @@ impl Sidebar {
     fn apply(&self, view: &mut ClientView) {
         view.show_sidebar(!self.hidden);
         let nav = &mut view.nav;
-        nav.sort = self.sort;
+        // Recent, an order of its own before, is the inbox too.
+        nav.sort = match self.sort {
+            Sort::Recent => Sort::Attention,
+            sort => sort,
+        };
         nav.filter = self.filter;
         nav.machine = self.machine.clone();
         nav.project = self.project;
-        nav.machines_toggled = self.folded_machines.iter().cloned().collect();
         nav.collapsed = self.folded_projects.iter().copied().collect();
         nav.toggled = self.sections.iter().copied().collect();
         nav.more = self.expanded_projects.iter().copied().collect();
+        nav.settled_open = self.open_settled.iter().copied().collect();
         nav.archived_open = self.archived_open;
     }
 }
@@ -997,7 +998,6 @@ mod tests {
         let mut before = ClientView::new(Default::default(), WidthClass::Docked, "h".into());
         before.nav.sort = Sort::Attention;
         before.nav.filter = Filter::Working;
-        before.nav.machines_toggled.insert("worker".into());
         before.nav.toggled.insert(Section::Settled);
         before.nav.archived_open = true;
         before.sidebar = false;
@@ -1013,7 +1013,6 @@ mod tests {
         shown.restore_settings(&mut after);
         assert_eq!(after.nav.sort, Sort::Attention);
         assert_eq!(after.nav.filter, Filter::Working);
-        assert!(after.nav.machines_toggled.contains("worker"));
         assert!(after.nav.toggled.contains(&Section::Settled));
         assert!(after.nav.archived_open);
         assert!(!after.sidebar);

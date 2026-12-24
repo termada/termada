@@ -20,7 +20,7 @@ use crate::view::{ClientView, MachineState};
 pub use archived::archived_title;
 use archived::{archived_rows, fork_order};
 pub use projects::{home_short, machine_workspace};
-use projects::{machines_without_projects, project_rows};
+use projects::{machine_rows, project_rows};
 pub use session_rows::{age, ago, clock, mode_and_context, shorten_middle, title};
 use session_rows::{matches, session_row, subagent_rows};
 use termada_config::{AgentPanelSort, UiConfig};
@@ -32,7 +32,7 @@ pub struct NavState {
     pub search: Option<String>,
     /// True while keys type into the search.
     pub typing: bool,
-    /// Workspaces whose agents are left out of the agents list.
+    /// Projects folded in the Projects tab.
     pub collapsed: HashSet<WorkspaceId>,
     /// The highlighted row, while the navigator has the keys.
     pub cursor: usize,
@@ -40,18 +40,13 @@ pub struct NavState {
     pub archived_open: bool,
     /// Lines the phone switcher is scrolled down.
     pub scroll: usize,
-    /// Machines folded or unfolded against how they start in the spaces
-    /// list: open on a desktop, folded on a phone, where the list has
-    /// little room. See [`machine_folded`].
-    pub machines_toggled: HashSet<String>,
-    /// Sections of the agents list folded or unfolded against how they
-    /// start: the Snoozed and Settled shelves start folded, the rest open.
+    /// Sections folded or unfolded against how they start: Snoozed and
+    /// Settled start folded, the rest open.
     pub toggled: HashSet<Section>,
-    /// The row the spaces list and the agents list start at once scrolled
-    /// by hand, counted from each list's first row; `None` follows the
+    /// The row the list starts at once scrolled by hand; `None` follows the
     /// highlighted row.
-    pub list_top: [Option<usize>; 2],
-    /// The agents list's order.
+    pub list_top: Option<usize>,
+    /// The open tab: `Manual` is Projects, the rest the Inbox.
     pub sort: Sort,
     /// Which agents the list shows.
     pub filter: Filter,
@@ -61,6 +56,8 @@ pub struct NavState {
     /// Projects showing all their agents, not just the newest
     /// [`PROJECT_SHOWS`].
     pub more: HashSet<WorkspaceId>,
+    /// Projects showing their settled agents, by their main checkout.
+    pub settled_open: HashSet<WorkspaceId>,
     /// The one machine shown, by name; `None` shows every machine.
     pub machine: Option<String>,
     /// The one project shown; `None` shows every project.
@@ -113,14 +110,14 @@ pub fn narrowed(view: &ClientView) -> bool {
 /// `workspace` out.
 fn left_out(view: &ClientView, workspace: WorkspaceId) -> bool {
     only_machine(view).is_some_and(|m| view.machine_of.get(&workspace) != Some(m))
-        || only_project(view).is_some_and(|p| p != workspace)
+        || only_project(view).is_some_and(|p| !crate::projects::same_family(view, p, workspace))
 }
 
 /// Agents a project shows before a `N more` row.
 pub const PROJECT_SHOWS: usize = 5;
 
-/// The order the agents list starts in: grouped by project for
-/// `agent_panel_sort = "spaces"`, else most urgent first.
+/// The tab the sidebar starts on: Projects for
+/// `agent_panel_sort = "spaces"`, else the Inbox.
 pub fn start_sort(ui: &UiConfig) -> Sort {
     match ui.agent_panel_sort {
         AgentPanelSort::Spaces => Sort::Manual,
@@ -128,24 +125,17 @@ pub fn start_sort(ui: &UiConfig) -> Sort {
     }
 }
 
-/// The agents list's sections in the order they show: first what wants
-/// you, then done, working, idle, snoozed and settled.
+/// The inbox's sections in the order they show.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub enum Section {
     /// Kept at the top by hand.
     Pinned,
-    /// Waiting on the user.
-    NeedsYou,
-    /// The turn failed.
-    Failed,
-    /// Finished a turn nobody has looked at.
-    Done,
     /// Running, or finished a turn under [`REGROUP_AFTER_MS`] ago.
     Working,
-    /// Resting, or not yet known.
-    Resting,
+    /// The user's turn: waiting on them, failed, finished, or resting.
+    Active,
     /// Put aside by the user for now.
     Snoozed,
     /// Settled by the user until its agent does something new.
@@ -158,13 +148,10 @@ pub const REGROUP_AFTER_MS: i64 = 2_000;
 
 impl Section {
     /// Every section, in the order they show.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 5] = [
         Self::Pinned,
-        Self::NeedsYou,
-        Self::Failed,
-        Self::Done,
         Self::Working,
-        Self::Resting,
+        Self::Active,
         Self::Snoozed,
         Self::Settled,
     ];
@@ -173,26 +160,11 @@ impl Section {
     pub fn label(self) -> &'static str {
         match self {
             Self::Pinned => "Pinned",
-            Self::NeedsYou => "Needs you",
-            Self::Failed => "Failed",
-            Self::Done => "Done",
-            Self::Resting => "Idle",
+            Self::Active => "Active",
             Self::Working => "Working",
             Self::Snoozed => "Snoozed",
             Self::Settled => "Settled",
         }
-    }
-
-    /// True for the sections a click folds; what needs you or failed
-    /// always shows.
-    pub fn foldable(self) -> bool {
-        !matches!(self, Self::Pinned | Self::NeedsYou | Self::Failed)
-    }
-
-    /// True for the shelves below the agents that want you, which the
-    /// Projects order lists after its projects.
-    pub fn shelf(self) -> bool {
-        matches!(self, Self::Working | Self::Snoozed | Self::Settled)
     }
 }
 
@@ -209,9 +181,7 @@ fn project_folded(view: &ClientView, id: WorkspaceId, needs_you: bool, searching
 /// True when `section` is folded in `view`; never while searching.
 pub fn section_folded(view: &ClientView, section: Section) -> bool {
     let starts_folded = matches!(section, Section::Snoozed | Section::Settled);
-    section.foldable()
-        && view.nav.search.is_none()
-        && starts_folded != view.nav.toggled.contains(&section)
+    view.nav.search.is_none() && starts_folded != view.nav.toggled.contains(&section)
 }
 
 /// When a session's state began: when it started waiting on the user,
@@ -223,39 +193,18 @@ pub fn changed_at(session: &Session) -> i64 {
         .map_or(session.last_change_ms, |p| p.since_ms)
 }
 
-/// One navigator row. The spaces list comes first (every workspace, in
-/// manual order, under its machine's heading when several machines show),
-/// then the agents list by section, then the Archived group.
+/// One navigator row: the open tab's, then the Archived group's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NavRow {
-    /// A machine's heading, when several machines show.
+    /// A machine that stopped answering or, in the Projects order, has no
+    /// project.
     Machine {
         /// Its name.
         name: String,
-        /// True when its workspaces are folded away.
-        folded: bool,
         /// How its connection stands; `None` for this window's machine.
         state: Option<MachineState>,
     },
-    /// A workspace in the spaces list.
-    Workspace {
-        /// The workspace.
-        id: WorkspaceId,
-        /// Its label.
-        label: String,
-        /// True when its agents are left out of the agents list; never
-        /// while one needs you.
-        collapsed: bool,
-        /// Its most urgent agent's state.
-        status: Status,
-        /// Its folder's branch, when in a repository.
-        branch: Option<String>,
-        /// Commits its branch's upstream has that it does not.
-        behind: u32,
-        /// Commits its branch has that its upstream does not.
-        ahead: u32,
-    },
-    /// A section heading in the agents list.
+    /// A section's heading.
     Section {
         /// Which.
         section: Section,
@@ -266,7 +215,8 @@ pub enum NavRow {
         /// True when a blank line comes before it.
         gap: bool,
     },
-    /// A workspace heading its agents in the Projects order.
+    /// A project, or one of its other checkouts, heading its agents in the
+    /// Projects order.
     Project {
         /// The workspace.
         id: WorkspaceId,
@@ -274,6 +224,12 @@ pub enum NavRow {
         label: String,
         /// True when its agents are folded away; never while one needs you.
         folded: bool,
+        /// True for a checkout without agents, under its project's heading.
+        nested: bool,
+        /// True when a blank line comes before it.
+        gap: bool,
+        /// Its agents that are neither snoozed nor settled.
+        count: usize,
         /// True when it lists agents under it, so it folds.
         holds: bool,
         /// Its most urgent agent's state.
@@ -284,8 +240,6 @@ pub enum NavRow {
         behind: u32,
         /// Commits its branch has that its upstream does not.
         ahead: u32,
-        /// Its newest agent change (Unix milliseconds), if it has agents.
-        at_ms: Option<i64>,
         /// Its folder, `~` for a home folder, while unfolded and another
         /// project shown has the same name.
         path: Option<String>,
@@ -296,10 +250,19 @@ pub enum NavRow {
     /// Stands for a project's agents past [`PROJECT_SHOWS`]; a click shows
     /// them.
     More {
-        /// The project.
+        /// The project's main checkout.
         workspace: WorkspaceId,
         /// Agents not shown.
         hidden: usize,
+    },
+    /// Stands for a project's settled agents; a click shows or hides them.
+    Settled {
+        /// The project's main checkout.
+        project: WorkspaceId,
+        /// Its settled agents.
+        count: usize,
+        /// True while they are hidden.
+        folded: bool,
     },
     /// A session running an agent, by its pane.
     Session {
@@ -312,20 +275,23 @@ pub enum NavRow {
         at_ms: i64,
         /// True while it waits on the user, failed, or finished unseen.
         unread: bool,
-        /// Its machine, when several machines show.
+        /// Its machine, when several machines show and most chats are on
+        /// another; under a project's heading, only when it is not the
+        /// heading's.
         machine: Option<String>,
-        /// Its workspace's label.
+        /// Its project's name.
         workspace: String,
-        /// True in the Projects order, where it takes one line under its
-        /// project.
-        tree: bool,
+        /// Headings it is under, such as a project's; 0 right in a section.
+        level: u16,
+        /// How much of it shows.
+        shape: Shape,
         agent: Option<String>,
         /// True when it is a fork of the session above it.
         fork: bool,
         /// Its state in a word, or the work it left running counted
         /// (`2 shells`).
         word: String,
-        /// Its folder's branch when it is not its workspace's.
+        /// Its folder's branch, when in a worktree or not its workspace's.
         branch: Option<String>,
         /// True when the row shows how long ago its state began; a
         /// snoozed one says when it wakes instead.
@@ -337,8 +303,8 @@ pub enum NavRow {
         pane: PaneId,
         /// `↳ <kind>`, with its worktree's name when it has its own.
         title: String,
-        /// True under a session in a project, not on a shelf.
-        tree: bool,
+        /// Headings its session is under.
+        level: u16,
     },
     /// The Archived group's heading, after the agents.
     ArchivedHeading {
@@ -356,13 +322,8 @@ pub enum NavRow {
 }
 
 impl NavRow {
-    /// True for the rows of the spaces list.
-    pub fn is_space(&self) -> bool {
-        matches!(self, Self::Machine { .. } | Self::Workspace { .. })
-    }
-
-    /// True for a row that heads the rows under it: a machine, a section
-    /// of the agents list, or the Archived group.
+    /// True for a row that stands alone or heads the rows under it: a
+    /// machine, a section, or the Archived group.
     pub fn is_heading(&self) -> bool {
         matches!(
             self,
@@ -371,25 +332,20 @@ impl NavRow {
     }
 }
 
-/// Whether machine `name`'s workspaces are folded away in the spaces
-/// list: open on a desktop and folded on a phone until toggled.
-pub fn machine_folded(view: &ClientView, name: &str) -> bool {
-    view.nav.machines_toggled.contains(name) != (view.width_class == WidthClass::Phone)
-}
-
 /// The navigator's rows, searched and folded as `view.nav` says. A search
 /// keeps the workspaces it matches or whose agents it matches.
 pub fn rows(view: &ClientView, now_ms: i64) -> Vec<NavRow> {
-    rows_in(view, view.nav.sort, now_ms)
-}
-
-/// The spaces list's rows, whatever the agents list's order: machines and
-/// their workspaces, for the collapsed strip and the phone switcher.
-pub fn spaces(view: &ClientView, now_ms: i64) -> Vec<NavRow> {
-    rows_in(view, Sort::Attention, now_ms)
-        .into_iter()
-        .take_while(NavRow::is_space)
-        .collect()
+    let query = view
+        .nav
+        .search
+        .as_deref()
+        .map(str::to_lowercase)
+        .filter(|q| !q.is_empty());
+    let query = query.as_deref();
+    match view.nav.sort {
+        Sort::Manual => project_rows(view, query, now_ms),
+        Sort::Attention | Sort::Recent => inbox_rows(view, query, now_ms),
+    }
 }
 
 /// The agent reading `source`'s chat to take it over, until it has or stops.
@@ -432,103 +388,92 @@ fn listed(view: &ClientView, pane: PaneId, session: &Session) -> bool {
             })
 }
 
-/// [`rows`] in `sort`.
-fn rows_in(view: &ClientView, sort: Sort, now_ms: i64) -> Vec<NavRow> {
-    let query = view
-        .nav
-        .search
-        .as_deref()
-        .map(str::to_lowercase)
-        .filter(|q| !q.is_empty());
-    let mut spaces = Vec::new();
+/// How a session's row is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// Its project and state, its title, then its branch and pull request
+    /// when it has either.
+    Card,
+    /// One line: its title, its project, and its state.
+    Line,
+    /// One line under its project's heading: its title and its state.
+    Bare,
+}
+
+/// The inbox: every project's agents in [`Section`]s, those that need the
+/// user or failed first in theirs, then the newest change. A project folded
+/// in the Projects order keeps its agents here.
+fn inbox_rows(view: &ClientView, query: Option<&str>, now_ms: i64) -> Vec<NavRow> {
     let mut agents: Vec<(PaneId, &Session)> = Vec::new();
-    let mut machine = None;
     for group in navigator(&view.model, Sort::Manual, Filter::All, now_ms).groups {
-        let on = view.machine_of.get(&group.workspace);
-        let label = match on {
-            Some(name) => format!("{name} · {}", group.label),
-            None => group.label.clone(),
-        };
-        let group_hit = query
-            .as_ref()
-            .is_some_and(|q| label.to_lowercase().contains(q));
-        let with_agent: Vec<(PaneId, &Session)> = group
-            .panes
-            .iter()
-            .filter_map(|p| Some((*p, view.model.session_in(*p)?)))
-            .filter(|(pane, s)| listed(view, *pane, s))
-            .collect();
-        let shown: Vec<(PaneId, &Session)> = with_agent
-            .iter()
-            .copied()
-            .filter(|(pane, s)| match &query {
-                Some(q) if !group_hit => matches(view, *pane, s, q),
-                _ => true,
-            })
-            .collect();
-        if query.is_some() && !group_hit && shown.is_empty() {
+        if left_out(view, group.workspace) {
             continue;
         }
-        // A folded machine keeps its agents in the agents list; a search
-        // shows every workspace it matches.
-        let machine_folded = on.is_some_and(|m| machine_folded(view, m)) && query.is_none();
-        if on.is_some() && on != machine {
-            machine = on;
-            spaces.push(NavRow::Machine {
-                name: on.cloned().unwrap_or_default(),
-                folded: machine_folded,
-                state: on.and_then(|m| view.machine_state.get(m)).copied(),
-            });
-        }
-        let needs_you = with_agent
-            .iter()
-            .any(|(_, s)| rank(s, now_ms) == Attention::NeedsYou);
-        let collapsed =
-            view.nav.collapsed.contains(&group.workspace) && !needs_you && query.is_none();
-        let git = view.model.git.get(&group.workspace);
-        if !machine_folded {
-            spaces.push(NavRow::Workspace {
-                id: group.workspace,
-                label: group.label.clone(),
-                collapsed,
-                status: workspace_status(view, group.workspace, now_ms),
-                branch: git.map(|g| g.branch.clone()),
-                behind: git.map_or(0, |g| g.behind),
-                ahead: git.map_or(0, |g| g.ahead),
-            });
-        }
-        // The filter's machine or project narrows the agents, never the
-        // spaces list, whose numbers the workspace keys use.
-        if !collapsed && !left_out(view, group.workspace) {
-            agents.extend(shown);
-        }
+        let name = match view.machine_of.get(&group.workspace) {
+            Some(machine) => format!("{machine} · {}", group.label),
+            None => group.label.clone(),
+        };
+        let hit = query.is_none_or(|q| name.to_lowercase().contains(q));
+        agents.extend(
+            group
+                .panes
+                .iter()
+                .filter_map(|p| Some((*p, view.model.session_in(*p)?)))
+                .filter(|(pane, s)| listed(view, *pane, s))
+                .filter(|(pane, s)| hit || query.is_some_and(|q| matches(view, *pane, s, q)))
+                .filter(|(_, s)| shows(view.nav.filter, session_status(s, now_ms))),
+        );
     }
-    spaces.extend(machines_without_projects(view, query.as_deref()));
-    // The Projects order is a tree of every project, so it lists no
-    // workspaces above it.
-    if sort == Sort::Manual {
-        return project_rows(view, query.as_deref(), now_ms);
-    }
-    let mut out = spaces;
-    agents.retain(|(_, s)| shows(view.nav.filter, session_status(s, now_ms)));
-    let ordered = plugin_view(view, &mut agents, now_ms);
-    if sort == Sort::Recent || ordered {
-        if !ordered {
-            agents.sort_by_key(|(_, s)| Reverse(changed_at(s)));
-        }
+    let mut out = Vec::new();
+    if plugin_view(view, &mut agents, now_ms) {
         for (pane, session) in agents {
-            out.push(session_row(view, (pane, session, false), false, now_ms));
-            out.extend(subagent_rows(pane, session, false));
+            out.push(session_row(
+                view,
+                (pane, session, false),
+                (0, Shape::Card),
+                now_ms,
+            ));
+            out.extend(subagent_rows(pane, session, 0));
         }
-        out.extend(archived_rows(view, query.as_deref()));
-        return out;
+    } else {
+        agents.sort_by_key(|(_, s)| (!urgent(s, now_ms), Reverse(changed_at(s))));
+        out.extend(section_rows(view, &agents, &Section::ALL, false, now_ms));
     }
-    // Newest first in each section; the sort is stable, so ties keep the
-    // spaces list's order.
-    agents.sort_by_key(|(_, s)| (section_of(s, now_ms), std::cmp::Reverse(changed_at(s))));
-    out.extend(section_rows(view, &agents, &Section::ALL, false, now_ms));
-    out.extend(archived_rows(view, query.as_deref()));
+    let usual = usual_machine(view);
+    for row in &mut out {
+        if let NavRow::Session { machine, .. } = row
+            && machine.as_deref() == usual
+        {
+            *machine = None;
+        }
+    }
+    out.extend(machine_rows(view, query, false));
+    out.extend(archived_rows(view, query));
     out
+}
+
+/// The machine more than half of the chats are on, which cards leave
+/// unsaid; only a chat elsewhere names its machine.
+fn usual_machine(view: &ClientView) -> Option<&str> {
+    let machines: Vec<Option<&str>> = view
+        .model
+        .sessions
+        .values()
+        .filter_map(|s| view.model.panes.get(&s.pane))
+        .filter_map(|p| view.model.tabs.get(&p.tab))
+        .map(|t| view.machine_of.get(&t.workspace).map(String::as_str))
+        .collect();
+    let most = |m: &&str| machines.iter().filter(|n| **n == Some(*m)).count() * 2 > machines.len();
+    machines.iter().copied().flatten().find(most)
+}
+
+/// True when `session` waits on the user or failed: it leads its section,
+/// and shows through a fold.
+fn urgent(session: &Session, now_ms: i64) -> bool {
+    matches!(
+        rank(session, now_ms),
+        Attention::NeedsYou | Attention::Failed
+    )
 }
 
 /// Narrows `agents` to those the plugin view on the list keeps, and puts
@@ -612,32 +557,51 @@ fn section_rows(
     now_ms: i64,
 ) -> Vec<NavRow> {
     let mut out = Vec::new();
-    for (n, section) in sections
-        .iter()
-        .copied()
-        .filter(|sec| agents.iter().any(|(_, s)| section_of(s, now_ms) == *sec))
-        .enumerate()
-    {
+    for section in sections.iter().copied() {
         let shown: Vec<&(PaneId, &Session)> = agents
             .iter()
             .filter(|(_, s)| section_of(s, now_ms) == section)
             .collect();
-        let folded = section_folded(view, section);
-        out.push(NavRow::Section {
-            section,
-            count: shown.len(),
-            folded,
-            gap: after || n > 0,
-        });
-        if folded {
+        if shown.is_empty() {
             continue;
         }
-        for ((pane, session), fork) in fork_order(&shown) {
-            out.push(session_row(view, (pane, session, fork), false, now_ms));
-            out.extend(subagent_rows(pane, session, false));
+        let folded = section_folded(view, section);
+        let count = shown.len();
+        out.push(NavRow::Section {
+            section,
+            count,
+            folded,
+            gap: after || !out.is_empty(),
+        });
+        let shape = match section {
+            Section::Snoozed | Section::Settled => Shape::Line,
+            _ => Shape::Card,
+        };
+        let (first, rest) = urgent_first(&shown, now_ms);
+        for ((pane, session), fork) in first
+            .into_iter()
+            .chain(rest.into_iter().filter(|_| !folded))
+        {
+            out.push(session_row(view, (pane, session, fork), (0, shape), now_ms));
+            out.extend(subagent_rows(pane, session, 0));
         }
     }
     out
+}
+
+/// A chat, and whether it is listed under the one it was forked from.
+type Placed<'a> = ((PaneId, &'a Session), bool);
+
+/// `shown` split into the chats that need the user or failed and the rest,
+/// each in [`fork_order`]: apart, so a fork that needs the user is not under
+/// a quiet parent.
+fn urgent_first<'a>(
+    shown: &[&(PaneId, &'a Session)],
+    now_ms: i64,
+) -> (Vec<Placed<'a>>, Vec<Placed<'a>>) {
+    let (first, rest): (Vec<_>, Vec<_>) =
+        shown.iter().copied().partition(|(_, s)| urgent(s, now_ms));
+    (fork_order(&first), fork_order(&rest))
 }
 
 /// The section a session goes in: Pinned when pinned, else by its state.
@@ -646,17 +610,13 @@ pub fn section_of(session: &Session, now_ms: i64) -> Section {
     if session.pinned {
         return Section::Pinned;
     }
-    let status = session_status(session, now_ms);
-    let rank = rank(session, now_ms);
-    match status {
-        s if s.needs_you() => Section::NeedsYou,
-        _ if rank == Attention::Snoozed => Section::Snoozed,
-        _ if rank == Attention::Settled => Section::Settled,
-        Status::Failed => Section::Failed,
-        Status::Working => Section::Working,
+    match rank(session, now_ms) {
+        Attention::Snoozed => Section::Snoozed,
+        Attention::Settled => Section::Settled,
+        Attention::Working => Section::Working,
+        Attention::NeedsYou | Attention::Failed => Section::Active,
         _ if just_finished(session, now_ms) => Section::Working,
-        Status::Done => Section::Done,
-        _ => Section::Resting,
+        _ => Section::Active,
     }
 }
 
@@ -678,16 +638,6 @@ pub fn next_regroup_ms(view: &ClientView, now_ms: i64) -> Option<i64> {
         .filter_map(|s| s.last_finished_ms)
         .map(|at| at + REGROUP_AFTER_MS)
         .min()
-}
-
-/// The order after `sort`: Projects (`Manual`), Recent, Attention, and
-/// round again.
-pub fn next_sort(sort: Sort) -> Sort {
-    match sort {
-        Sort::Manual => Sort::Recent,
-        Sort::Recent => Sort::Attention,
-        Sort::Attention => Sort::Manual,
-    }
 }
 
 /// True when `filter` keeps an agent in `status`.
@@ -835,7 +785,7 @@ mod tests {
             });
         }
         let mut v = ClientView::new(model, WidthClass::Docked, "devbox".into());
-        // These cases are about the spaces list and the attention order.
+        // These cases are about the inbox.
         v.nav.sort = Sort::Attention;
         v
     }
@@ -849,7 +799,7 @@ mod tests {
             .unwrap_or_default()
     }
 
-    /// The agents list's session titles, a fork's after an arrow.
+    /// The listed sessions' titles, a fork's after an arrow.
     fn titles(v: &ClientView, rows: &[NavRow]) -> Vec<String> {
         rows.iter()
             .filter_map(|r| match r {
@@ -863,46 +813,29 @@ mod tests {
     }
 
     #[test]
-    fn collapsed_workspace_keeps_its_state() {
+    fn a_project_folded_in_projects_keeps_its_chats_in_the_inbox() {
         let mut v = view(&[
-            ("shop", Some("claude"), AgentState::Working, "Orders"),
-            ("shop", Some("claude"), AgentState::Idle, "MISC"),
-            ("shop", Some("claude"), AgentState::Idle, "Website"),
+            ("shop", Some("claude"), AgentState::Idle, "Orders"),
+            ("docs", Some("claude"), AgentState::Idle, "Guide"),
         ]);
         let shop = workspace(&v, "shop");
         v.nav.collapsed.insert(shop);
-        let rows = rows(&v, 0);
-        assert_eq!(
-            rows,
-            vec![NavRow::Workspace {
-                id: shop,
-                label: "shop".into(),
-                collapsed: true,
-                status: Status::Working,
-                branch: None,
-                behind: 0,
-                ahead: 0,
-            }]
-        );
+        assert_eq!(titles(&v, &rows(&v, 0)), vec!["Orders", "Guide"]);
+        v.nav.sort = Sort::Manual;
+        assert_eq!(titles(&v, &rows(&v, 0)), vec!["Guide"]);
     }
 
     #[test]
-    fn needs_you_opens_a_collapsed_workspace() {
+    fn a_folded_pinned_section_still_shows_what_needs_you() {
         let mut v = view(&[
-            ("shop", Some("claude"), AgentState::Blocked, "Orders"),
-            ("shop", Some("claude"), AgentState::Idle, "MISC"),
+            ("shop", Some("claude"), AgentState::Idle, "Orders"),
+            ("shop", Some("claude"), AgentState::Blocked, "Billing"),
         ]);
-        let shop = workspace(&v, "shop");
-        v.nav.collapsed.insert(shop);
-        let rows = rows(&v, 0);
-        assert_eq!(titles(&v, &rows), vec!["Orders", "MISC"]);
-        assert!(matches!(
-            rows[0],
-            NavRow::Workspace {
-                collapsed: false,
-                ..
-            }
-        ));
+        for s in v.model.sessions.values_mut() {
+            s.pinned = true;
+        }
+        v.nav.toggled.insert(Section::Pinned);
+        assert_eq!(titles(&v, &rows(&v, 0)), vec!["Billing"]);
     }
 
     #[test]
@@ -913,14 +846,6 @@ mod tests {
             ("docs", Some("codex"), AgentState::Idle, "Reference"),
         ]);
         let rows = rows(&v, 0);
-        let spaces: Vec<&str> = rows
-            .iter()
-            .filter_map(|r| match r {
-                NavRow::Workspace { label, .. } => Some(label.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(spaces, vec!["shop", "docs"]);
         let places: Vec<&str> = rows
             .iter()
             .filter_map(|r| match r {
@@ -999,11 +924,11 @@ mod tests {
         ]);
         fork_of(&mut v, "Orders retry", "Orders");
         fork_of(&mut v, "Orders retry again", "Orders");
-        // Within a section a fork follows its parent; one in another
-        // section keeps its own place. Working comes before Idle.
+        // Within a section a fork follows its parent; one that needs you
+        // comes first on its own.
         assert_eq!(
             titles(&v, &rows(&v, 0)),
-            vec!["Orders retry", "Billing", "Orders", "↳ Orders retry again"]
+            vec!["Billing", "Orders retry", "Orders", "↳ Orders retry again"]
         );
     }
 

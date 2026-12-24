@@ -192,7 +192,6 @@ pub fn items(view: &ClientView, target: MenuTarget) -> Vec<MenuItem> {
             // A machine the window has not reached shows no projects yet:
             // its menu still offers to try it now.
             let ws = crate::navigator::machine_workspace(view, &machine.name);
-            let folded = crate::navigator::machine_folded(view, &machine.name);
             let trying = machine.state.retryable();
             tidy([
                 trying.then(|| leaf(view, "Try now", Action::TryMachine(index))),
@@ -201,14 +200,6 @@ pub fn items(view: &ClientView, target: MenuTarget) -> Vec<MenuItem> {
                 ws.map(|_| leaf(view, "Clone repository…", Action::CloneProject)),
                 view.can_add_machines
                     .then(|| leaf(view, "Add machine…", Action::AddMachine)),
-                Some(SEPARATOR),
-                ws.map(|ws| {
-                    leaf(
-                        view,
-                        if folded { "Expand" } else { "Collapse" },
-                        Action::FoldMachine(ws),
-                    )
-                }),
             ])
         }
         MenuTarget::Workspace(ws) => {
@@ -362,19 +353,15 @@ fn filter_items(view: &ClientView) -> Vec<MenuItem> {
         "All projects".into(),
         Narrow::Project(None),
     ))
-    .chain(
-        view.model
-            .workspace_order
-            .iter()
-            .filter_map(|ws| view.model.workspaces.get(ws))
-            .map(|w| {
-                let label = match view.machine_of.get(&w.id) {
-                    Some(m) => format!("{} · {m}", w.label),
-                    None => w.label.clone(),
-                };
-                pick(project == Some(w.id), label, Narrow::Project(Some(w.id)))
-            }),
-    )
+    .chain(crate::projects::families(view).iter().filter_map(|family| {
+        let w = view.model.workspaces.get(family.first()?)?;
+        let label = match view.machine_of.get(&w.id) {
+            Some(m) => format!("{} · {m}", w.label),
+            None => w.label.clone(),
+        };
+        let on = project.is_some_and(|p| family.contains(&p));
+        Some(pick(on, label, Narrow::Project(Some(w.id))))
+    }))
     .collect();
     let project_label = project
         .and_then(|p| view.model.workspaces.get(&p))
@@ -543,6 +530,23 @@ fn pane_items(view: &ClientView, pane: PaneId) -> Vec<MenuItem> {
             })
             .collect(),
     );
+    // The sidebar lists a worktree's chats under its project, so what is
+    // done to the worktree itself is here.
+    let worktree = view
+        .model
+        .workspace_of(pane)
+        .filter(|ws| view.model.git.get(ws).is_some_and(|git| git.linked))
+        .and_then(|ws| {
+            submenu(
+                "Worktree",
+                vec![
+                    leaf(view, "New chat", Action::NewChatIn(ws)),
+                    leaf(view, "Copy path", Action::CopyPath),
+                    risky(view, "Remove worktree", Action::RemoveWorktree),
+                    risky(view, "Close worktree", Action::CloseWorkspace),
+                ],
+            )
+        });
     tidy([
         Some(leaf(view, "Rename…", Action::RenamePane)),
         Some(leaf(view, "Rename project…", Action::RenameWorkspace)),
@@ -558,6 +562,7 @@ fn pane_items(view: &ClientView, pane: PaneId) -> Vec<MenuItem> {
             Action::Zoom,
         )),
         submenu("Move to", move_items(view, pane)),
+        worktree,
         Some(SEPARATOR),
         session.map(|_| {
             leaf(
@@ -750,7 +755,7 @@ pub enum DropTarget {
     Workspace(WorkspaceId),
     /// The `+` at the end of the tab line.
     NewTab,
-    /// A section heading of the agents list.
+    /// A section's heading.
     Section(Section),
     /// A shown pane, and the edge whose fifth of it the mouse is in;
     /// `None` is the middle. See [`pane_drop`].
@@ -813,7 +818,7 @@ pub fn drop_action(view: &ClientView, from: DragSource, onto: DropTarget) -> Opt
             let settled = view.model.session_in(pane)?.settled;
             let wanted = match section {
                 Section::Settled => true,
-                Section::Resting => false,
+                Section::Active => false,
                 _ => return None,
             };
             (settled != wanted).then_some(Action::SettleSession)

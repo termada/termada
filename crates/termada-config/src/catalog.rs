@@ -562,8 +562,8 @@ pub static SETTINGS: &[Setting] = &[
     setting(
         "ui.agent_panel_sort",
         Sidebar,
-        "Agents in order of",
-        "spaces: grouped by space. priority: blocked first, then done, working and idle.",
+        "Sidebar starts on",
+        "spaces: Projects. priority: the Inbox.",
         Kind::Choice(names::<AgentPanelSort>),
         |c| named(c.ui.agent_panel_sort),
     ),
