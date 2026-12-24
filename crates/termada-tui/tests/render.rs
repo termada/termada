@@ -735,7 +735,7 @@ fn a_phones_header_shortens_its_counts_to_the_room_beside_its_buttons() {
     for (cols, shown) in [
         (46, "◉ 2 needs you · × 1 …"),
         (56, "◉ 2 needs you · × 1 · ✓ 2 · ◐ 6 "),
-        (90, "◉ 2 needs you · ● 1 failed · ● 2 done · 6 working "),
+        (64, "◉ 2 needs you · ● 1 failed · ● 2 done · ◐ 6 "),
     ] {
         let view = view_at(cols);
         let screen = render(&view, cols, 30);
