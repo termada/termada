@@ -731,19 +731,22 @@ fn a_phone_keeps_the_update_in_reach() {
 }
 
 #[test]
-fn the_bell_shows_only_while_something_is_wrong_or_on_offer() {
+fn the_bell_counts_only_what_the_sidebar_does_not_show() {
     use termada_tui::view::MachineState;
 
     for cols in [140, 46] {
         let mut view = view_at(cols);
         let area = ratatui::layout::Rect::new(0, 0, cols, 30);
+        let count = |view: &_| termada_tui::bell::wrong(&termada_tui::bell::items(view));
         // Agents that need the user are the sidebar's to show.
         assert!(view.model.sessions.values().any(|s| s.pending.is_some()));
-        assert_eq!(draw::bell::button(&view, area), None);
+        assert_eq!(count(&view), 0);
+        control::dispatch(&mut view, area, Action::Bell);
+        let shown = render(&view, cols, area.height);
+        assert!(shown.contains("nothing to look into"), "{shown}");
         let name = "devbox".to_owned();
         view.machine_state.insert(name, MachineState::Attention);
-        assert!(draw::bell::button(&view, area).is_some());
-        control::dispatch(&mut view, area, Action::Bell);
+        assert_eq!(count(&view), 1);
         let shown = render(&view, cols, area.height);
         assert!(shown.contains("not answering"), "{shown}");
         assert!(!shown.contains("NEEDS YOU"), "{shown}");
