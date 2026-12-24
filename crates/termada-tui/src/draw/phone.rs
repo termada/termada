@@ -210,9 +210,12 @@ pub fn header(buf: &mut Buffer, area: Rect, view: &ClientView) {
         }
     }
     if area.height > 1 {
-        // The bell sits left of the button on this line.
+        // The chat's card button and the bell sit left of `switch` on this line.
+        let end = super::card::button_in_header(view, area)
+            .or_else(|| super::bell::button_in_header(view, area))
+            .map_or(status.right(), |button| button.x);
         let line = Rect {
-            width: status.width.saturating_sub(super::bell::WIDTH),
+            width: end.saturating_sub(area.x),
             ..row(1, status)
         };
         summary(buf, line, view);
@@ -263,7 +266,7 @@ fn indicators(view: &ClientView) -> termada_config::StatusIndicators {
 
 /// The agent summary: `no agents`, `all idle`, or the counts of
 /// agents that need you, failed, finished, and work, the first in its
-/// state's colour.
+/// state's colour. Without room for every label, the last ones lose theirs.
 fn summary(buf: &mut Buffer, line: Rect, view: &ClientView) {
     let p = view.palette;
     let panel = Style::new().bg(p.panel_bg);
@@ -297,23 +300,41 @@ fn summary(buf: &mut Buffer, line: Rect, view: &ClientView) {
         return;
     }
     let dots = indicators(view) == termada_config::StatusIndicators::Dots;
+    let texts = |labels: usize| -> Vec<(Status, String)> {
+        counts
+            .into_iter()
+            .filter(|(_, _, n)| *n > 0)
+            .enumerate()
+            .map(|(i, (status, label, n))| {
+                let symbol = match (dots, status) {
+                    (true, Status::NeedsYou) => Some("◉"),
+                    (true, Status::Working) => None,
+                    (true, _) => Some("●"),
+                    (false, _) => Some(status_icon(status, indicators(view))),
+                };
+                let text = match symbol {
+                    Some(symbol) if i >= labels => format!("{symbol} {n}"),
+                    Some(symbol) => format!("{symbol} {n} {label}"),
+                    None => format!("{n} {label}"),
+                };
+                (status, text)
+            })
+            .collect()
+    };
+    let sep = " · ";
+    let room = line.width.saturating_sub(1);
+    let fits = |texts: &[(Status, String)]| {
+        let gaps = sep.width() * texts.len().saturating_sub(1);
+        layout::cells(gaps + texts.iter().map(|(_, t)| t.width()).sum::<usize>()) <= room
+    };
+    let texts = (1..=counts.len())
+        .rev()
+        .map(texts)
+        .find(|t| fits(t))
+        .unwrap_or_else(|| texts(1));
     let mut col = 1;
-    let mut shown = 0;
-    for (status, label, n) in counts {
-        if n == 0 {
-            continue;
-        }
-        let symbol = match (dots, status) {
-            (true, Status::NeedsYou) => Some("◉"),
-            (true, Status::Working) => None,
-            (true, _) => Some("●"),
-            (false, _) => Some(status_icon(status, indicators(view))),
-        };
-        let text = symbol.map_or_else(
-            || format!("{n} {label}"),
-            |symbol| format!("{symbol} {n} {label}"),
-        );
-        let sep = if shown == 0 { "" } else { " · " };
+    for (i, (status, text)) in texts.iter().enumerate() {
+        let sep = if i == 0 { "" } else { sep };
         if line.width.saturating_sub(col) < layout::cells(sep.width() + text.width()) {
             if line.width.saturating_sub(col) >= 2 {
                 put(buf, line, col, " …", panel.fg(p.overlay0));
@@ -321,13 +342,12 @@ fn summary(buf: &mut Buffer, line: Rect, view: &ClientView) {
             break;
         }
         col = put(buf, line, col, sep, panel.fg(p.overlay0));
-        let style = if shown == 0 {
-            panel.fg(p.status(status)).add_modifier(Modifier::BOLD)
+        let style = if i == 0 {
+            panel.fg(p.status(*status)).add_modifier(Modifier::BOLD)
         } else {
             panel.fg(p.overlay1)
         };
-        col = put(buf, line, col, &text, style);
-        shown += 1;
+        col = put(buf, line, col, text, style);
     }
 }
 
