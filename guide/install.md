@@ -68,6 +68,24 @@ update that is refused or fails leaves the installed binary as it was and
 says so. `[update]` in the config file points it at another feed; see
 [Config file](config.md).
 
+### Every paired machine at once
+
+```sh
+termada update --fleet
+```
+
+This updates every machine in `termada machine list` and then this one, and
+switches their daemons; every pane keeps running. Termada must be running on
+each of them. Nothing is installed until all of them have answered, and none
+switches until all of them have the new build. If a connection drops part of
+the way, run it again: machines already on the build are skipped.
+
+`--from DIR` installs binaries you built in place of the release, without
+checking a signature. Name each after its platform, such as
+`termada-linux-x86_64`, `termada-macos-aarch64` or
+`termada-windows-x86_64.exe`, and build them all with the same
+`TERMADA_BUILD`.
+
 ## Install from source
 
 You need [mise](https://mise.jdx.dev) (for Zig, which builds the terminal
