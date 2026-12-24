@@ -8,6 +8,7 @@ mod archive;
 mod bell;
 mod briefing;
 mod card;
+pub(crate) mod checks;
 pub(crate) mod chooser;
 pub(crate) mod custom;
 mod dispatch;
@@ -208,6 +209,8 @@ pub enum QueryFor {
     TrackedPullRequest { pane: PaneId, url: String },
     /// Full pull request diff for the PR Preview `Code` sub-tab.
     PullRequestDiff { pane: PaneId, url: String },
+    /// The GitHub Actions run looked into; the ID tells an old answer apart.
+    PrChecks(termada_proto::CommandId),
     /// Open the review base picker.
     Branches { pane: PaneId },
     /// Open the link under a ctrl+click.
@@ -399,6 +402,13 @@ pub enum Effect {
         url: String,
         /// Lifecycle action to execute.
         action: termada_proto::PrLifecycleAction,
+    },
+    /// Rerun the failed jobs of a pull request's run on `pane`'s machine.
+    PrRerun {
+        /// The pane associated with the pull request.
+        pane: PaneId,
+        /// A check of the run.
+        target: termada_proto::checks::Target,
     },
 }
 
@@ -607,6 +617,7 @@ pub fn on_query(
         ) => {
             card::on_reply(view, purpose, result);
         }
+        (QueryFor::PrChecks(id), result) => return checks::reply(view, id, result),
         (QueryFor::PullRequestDiff { pane, url }, result) => {
             pr::on_diff_reply(view, pane, &url, result);
         }

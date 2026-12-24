@@ -207,6 +207,19 @@ pub(super) async fn answer(
             refresh_tracked_pr(hub, &snapshot, pane, &reply);
             Ok(QueryReply::PullRequest(reply))
         }
+        Query::PrChecks { pane, target, step } => {
+            if !read_model(hub).await?.panes.contains_key(&pane) {
+                return Err(CommandError::Invalid {
+                    reason: "the pane has closed".into(),
+                });
+            }
+            blocking(move || {
+                crate::pull_request::checks::read(&target, step)
+                    .map_err(|reason| CommandError::Invalid { reason })
+            })
+            .await
+            .map(QueryReply::PrChecks)
+        }
         Query::PullRequestDiff { pane, url } => {
             let model = read_model(hub).await?;
             blocking(move || {

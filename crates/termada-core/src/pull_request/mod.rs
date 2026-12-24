@@ -2,6 +2,7 @@
 //! user's own `gh`, in the repository's top folder. Runs programs and
 //! waits on them, so callers keep it off the core.
 
+pub(crate) mod checks;
 mod created;
 mod discover;
 mod watch;
@@ -899,6 +900,18 @@ fn run(
     deadline: Instant,
     limit: Duration,
 ) -> Result<String, String> {
+    run_with(top, gh, args, deadline, limit, drain)
+}
+
+/// As [`run`], with `output` reading what gh prints.
+fn run_with(
+    top: &Path,
+    gh: &OsStr,
+    args: &[&str],
+    deadline: Instant,
+    limit: Duration,
+    output: impl FnOnce(std::process::ChildStdout) -> std::thread::JoinHandle<String>,
+) -> Result<String, String> {
     let mut child = Command::new(gh)
         .args(args)
         .current_dir(top)
@@ -913,7 +926,7 @@ fn run(
             _ => format!("gh could not start: {e}"),
         })?;
     // Read while waiting, so a full pipe cannot stall gh.
-    let stdout = child.stdout.take().map(drain);
+    let stdout = child.stdout.take().map(output);
     let stderr = child.stderr.take().map(drain);
     let status = loop {
         match child.try_wait() {

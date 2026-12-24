@@ -187,6 +187,9 @@ pub fn tick(view: &mut ClientView) -> Vec<Effect> {
     let Some(pr_tab) = panel.pr.as_ref() else {
         return Vec::new();
     };
+    if pr_tab.checks.is_some() {
+        return super::checks::tick(view);
+    }
     let pane = panel.pane;
     let url = pr_tab.url.clone();
     let now = view.now_ms;
@@ -258,6 +261,7 @@ pub fn on_pr_event(
     let mut effects = Vec::new();
     for (tab_id, pane, redirected) in matches {
         if redirected && let Some(tab) = view.panels.get_mut(&tab_id).and_then(|p| p.pr.as_mut()) {
+            tab.checks = None;
             tab.url = pr.url.clone();
             tab.number = pr.number;
             if !pr.repo.is_empty() {
@@ -460,6 +464,9 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
     let ctrl = key.mods.contains(Mods::CTRL);
     let panel = view.panel()?;
     let pane = panel.pane;
+    if panel.pr.as_ref()?.checks.is_some() {
+        return Some(super::checks::key(view, key));
+    }
     let pr_tab = panel.pr.clone()?;
     let sub_tab = pr_tab.sub_tab;
 
@@ -523,6 +530,7 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
         KeyCode::Right | KeyCode::Char('l') if !ctrl => {
             return Some(set_sub_tab(view, pane, sub_tab.step(1)));
         }
+        KeyCode::Char('c') if !ctrl => return Some(super::checks::open_first(view)),
         KeyCode::Char('[') => return Some(step_pr(view, pane, -1)),
         KeyCode::Char(']') => return Some(step_pr(view, pane, 1)),
         KeyCode::Char('r') if !ctrl => {
@@ -760,6 +768,13 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
 
 /// Handles a mouse event inside the PR Preview body `area`.
 pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -> Vec<Effect> {
+    if view
+        .panel()
+        .and_then(|p| p.pr.as_ref())
+        .is_some_and(|pr| pr.checks.is_some())
+    {
+        return super::checks::mouse(view, area, at, kind);
+    }
     let Some(panel) = view.panel().cloned() else {
         return Vec::new();
     };
@@ -840,6 +855,7 @@ pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -
             match pr_draw::hit(view, area, &panel, &pr_tab, at) {
                 PrHit::OpenBrowser => pr_url_for(view).map(Effect::Open).into_iter().collect(),
                 PrHit::OpenItem => open_browser(view).into_iter().collect(),
+                PrHit::Check(target) => super::checks::open(view, target),
                 PrHit::OpenUrl(url) => vec![Effect::Open(url)],
                 PrHit::ToggleDetails { item, block } => {
                     if let Some(t) = view.panel_mut().and_then(|p| p.pr.as_mut()) {

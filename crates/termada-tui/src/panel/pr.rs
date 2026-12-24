@@ -599,6 +599,8 @@ pub enum PrConfirm {
 /// State for an open PR Preview inside the review panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrTab {
+    /// The GitHub Actions run looked into, over the sub-tab.
+    pub(crate) checks: Option<crate::control::checks::Checks>,
     /// Canonical PR URL when inspecting a specific tracked PR; empty when
     /// inspecting the pane's branch PR.
     pub url: String,
@@ -640,6 +642,7 @@ impl PrTab {
             number,
             repo,
             sub_tab,
+            checks: None,
             summary_scroll: 0,
             expanded_details: BTreeSet::new(),
             items: Vec::new(),

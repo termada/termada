@@ -24,7 +24,7 @@ use crate::search::TextMatch;
 /// Protocol major version. A different major is refused.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// Protocol minor version. Adding a field or message raises it.
-pub const PROTOCOL_MINOR: u16 = 48;
+pub const PROTOCOL_MINOR: u16 = 49;
 
 /// What kind of program is connecting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,6 +288,17 @@ pub enum Query {
     /// The unified diff of a pull request fetched by URL through `gh pr diff`,
     /// answered by `QueryReply::Diff`. Daemons from [`PR_PREVIEW_MINOR`] take it.
     PullRequestDiff { pane: PaneId, url: String },
+    /// A GitHub Actions run of a pull request, with one step's log, read
+    /// through `gh` and answered by [`QueryReply::PrChecks`]. Daemons from
+    /// [`PR_CHECKS_MINOR`] take it.
+    PrChecks {
+        /// The pane whose machine asks.
+        pane: PaneId,
+        /// The check to look at.
+        target: crate::checks::Target,
+        /// Which log to bring.
+        step: crate::checks::LogRequest,
+    },
     /// Archived sessions, newest first.
     Archived,
     /// What freeing local transcripts would remove: the dry run.
@@ -408,6 +419,8 @@ pub enum QueryReply {
     },
     /// See `Query::SessionTurns`.
     SessionTurns(crate::SessionTurns),
+    /// See [`Query::PrChecks`].
+    PrChecks(crate::checks::Run),
 }
 
 /// What a script asks the attached terminal client to do.
@@ -626,6 +639,10 @@ pub const HANDOFF_JOB_MINOR: u16 = 47;
 /// The first protocol minor whose daemon takes
 /// [`crate::Command::SessionGroup`], and whose clients read what it records.
 pub const GROUP_MINOR: u16 = 48;
+
+/// The first protocol minor whose daemon answers [`Query::PrChecks`] and
+/// takes [`crate::Job::PrRerun`].
+pub const PR_CHECKS_MINOR: u16 = 49;
 
 /// From a client to the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

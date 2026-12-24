@@ -2,7 +2,16 @@
 
 use super::*;
 
+const CHECKS_UNAVAILABLE: &str =
+    "that machine's Termada is not connected or too old to show checks; reconnect or update it";
+
 impl App {
+    /// The machine of `pane`, when it can show and rerun checks.
+    fn checks_machine(&self, pane: PaneId) -> Option<usize> {
+        crate::machines::of_pane(&self.machines, pane)
+            .filter(|&at| self.supports_minor(at, termada_proto::PR_CHECKS_MINOR))
+    }
+
     fn supports_minor(&self, at: usize, minor: u16) -> bool {
         self.machines
             .get(at)
@@ -66,6 +75,19 @@ impl App {
                 Effect::ReloadOnChange(on) => self.set_reload_on_change(on),
                 Effect::MouseCapture => self.apply_mouse_capture(),
                 Effect::Query(query, what) => {
+                    if let termada_proto::Query::PrChecks { pane, .. } = query
+                        && self.checks_machine(pane).is_none()
+                    {
+                        let effects = control::on_query(
+                            &mut self.view,
+                            what,
+                            Err(termada_proto::CommandError::Invalid {
+                                reason: CHECKS_UNAVAILABLE.into(),
+                            }),
+                        );
+                        self.run_effects(effects);
+                        continue;
+                    }
                     if let termada_proto::Query::PullRequestDiff { pane, ref url } = query
                         && let Some(at) = crate::machines::of_pane(&self.machines, pane)
                         && !self.supports_minor(at, termada_proto::PR_PREVIEW_MINOR)
@@ -160,6 +182,24 @@ impl App {
                             },
                             JobFor::PrAction { pane, url },
                         );
+                    }
+                }
+                Effect::PrRerun { pane, target } => {
+                    let url = target.url.clone();
+                    if let Some(at) = self.checks_machine(pane) {
+                        self.run_job_on(
+                            at,
+                            Job::PrRerun { pane, target },
+                            JobFor::PrAction { pane, url },
+                        );
+                    } else {
+                        let effects = control::pr_merge_done(
+                            &mut self.view,
+                            pane,
+                            url,
+                            Err(CHECKS_UNAVAILABLE.into()),
+                        );
+                        self.run_effects(effects);
                     }
                 }
                 Effect::PrAction { pane, url, action } => {
