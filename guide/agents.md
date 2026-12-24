@@ -45,8 +45,9 @@ is your turn. A click on the heading folds the group, and it then shows its most
 urgent state. The heading's own menu, a right-click or `⋯` on a phone, renames
 the group and pins, settles, snoozes or ungroups all its chats. Snoozed and
 settled chats are listed on their own and go back to the group when they wake.
-`termada pane group <pane> <name>` puts a chat in a group from a shell. A
-machine on an older version cannot group its chats.
+`termada pane group <pane> <name>` puts a chat in a group from a shell. An
+agent can run a group too: ask it to list, rename, settle, snooze or ungroup
+one, or to start a chat in it. A machine on an older version cannot group its chats.
 
 **Projects** lists each repository once, the one touched last first. Its chats
 come under it, one line each, from its worktrees and its checkouts on other
@@ -381,7 +382,8 @@ when you ask it to.
   after the agent's command, such as its model. With `detached: true`, it
   starts as a standalone thread in its own tab (or worktree project) with no
   lead, receives any `prompt` directly, and never notifies the caller when
-  turns end or it asks something. An agent that is not
+  turns end or it asks something. With `group`, it joins that group, on any
+  machine, or starts it. An agent that is not
   installed fails at once, with how to install it.
 - `run_command` starts a long-running server, watcher, or command in a
   background tab by default (`background: true`), and auto-closes temporary
@@ -437,9 +439,14 @@ when you ask it to.
   closes it. Closing is refused while an agent in it works or asks you
   something, and for the workspace the caller is in.
 - `rename` renames an agent, a workspace, or a tab, by name or ID.
-- `organize_session` pins or unpins a session, snoozes it (for `minutes`, or
+- `organize_session` pins or unpins a session, puts it in a group or takes it
+  out, snoozes it (for `minutes`, or
   until it needs you) or wakes it, settles or unsettles it, marks it seen,
   archives it (not the caller's own), or unarchives one by its ID.
+- `manage_group` acts on every chat of a group, the caller's unless it names
+  one, on this machine and each paired one: it lists them with their states and
+  last answers, or renames, settles, snoozes, pins or ungroups them. Settling
+  leaves chats that work, failed or need you, and says which.
 - `move_session` moves a running agent's pane to a new tab, a workspace of
   its own, a new tab in another workspace, beside a tab's last pane, or
   beside another pane; it keeps running.

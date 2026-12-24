@@ -134,18 +134,38 @@ pub struct Group {
 }
 
 impl Group {
+    /// A new group called `name`.
+    pub fn new(name: &str) -> Self {
+        Self {
+            id: crate::GroupId::new(),
+            name: name.trim().to_owned(),
+        }
+    }
+
+    /// Whether it is called `name`, in any case.
+    pub fn is_called(&self, name: &str) -> bool {
+        self.name.to_lowercase() == name.trim().to_lowercase()
+    }
+
+    /// The group called `name` that a chat of `model` is in.
+    pub fn named(model: &Model, name: &str) -> Option<Self> {
+        model
+            .sessions
+            .values()
+            .filter_map(|s| s.group.as_ref())
+            .find(|g| g.is_called(name))
+            .cloned()
+    }
+
     /// The group `lead` is in, else a new one named after it.
     pub fn of(model: &Model, lead: &Session) -> Self {
         lead.group.clone().unwrap_or_else(|| {
             let title = model.row_title(lead, None);
-            Self {
-                id: crate::GroupId::new(),
-                name: if title.trim().is_empty() {
-                    "Group".to_owned()
-                } else {
-                    title
-                },
-            }
+            Self::new(if title.trim().is_empty() {
+                "Group"
+            } else {
+                &title
+            })
         })
     }
 }

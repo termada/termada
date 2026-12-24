@@ -56,13 +56,7 @@ pub(super) fn named(view: &ClientView, target: &TextTarget, text: &str) -> Vec<E
         return Vec::new();
     }
     match target {
-        TextTarget::NewGroup(session) => put(
-            [*session],
-            Some(&Group {
-                id: GroupId::new(),
-                name,
-            }),
-        ),
+        TextTarget::NewGroup(session) => put([*session], Some(&Group::new(&name))),
         TextTarget::Group(id) => put(
             group_chats(view, *id).map(|s| s.id),
             Some(&Group { id: *id, name }),

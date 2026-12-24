@@ -1923,3 +1923,52 @@ fn a_name_two_agents_here_share_is_not_looked_up_on_another_machine() {
     let (said, failed) = common::mcp_tool(here.path(), "send_message", message);
     assert!(failed && said.contains(&a) && said.contains(&b), "{said}");
 }
+
+#[test]
+fn a_group_is_one_across_paired_machines_and_changes_on_both() {
+    use serde_json::json;
+
+    let port = free_port();
+    let far = machine(port);
+    let desk = Daemon::start();
+    let (mut inviting, code) = invite(&far, false);
+    ok(pair(desk.path(), &code, port));
+    assert!(inviting.wait().unwrap().success());
+    let here = idle_agent(&desk, "builder");
+    let there = idle_agent(&far, "reviewer");
+    let tool = |name: &str, arguments| {
+        let (text, error) = common::mcp_tool(desk.path(), name, arguments);
+        assert!(!error, "{text}");
+        text
+    };
+    let session = |home: &Daemon, pane: &str| {
+        let model = common::Client::ready(&home.sock()).snapshot().1;
+        model.session_in(pane.parse().unwrap()).unwrap().clone()
+    };
+
+    for agent in [&here, &there] {
+        let args = json!({"action": "group", "agent": agent, "group": "Checkout"});
+        tool("organize_session", args);
+    }
+    let group = session(&desk, &here).group.unwrap();
+    assert_eq!(session(&far, &there).group.as_ref(), Some(&group));
+
+    let listed = tool(
+        "manage_group",
+        json!({"action": "list", "group": "checkout"}),
+    );
+    assert!(
+        listed.contains(&here) && listed.contains(&there),
+        "{listed}"
+    );
+    let rename = json!({"action": "rename", "group": "Checkout", "name": "Payments"});
+    tool("manage_group", rename);
+    tool(
+        "manage_group",
+        json!({"action": "settle", "group": "Payments"}),
+    );
+    for s in [session(&desk, &here), session(&far, &there)] {
+        assert_eq!(s.group.unwrap().name, "Payments");
+        assert!(s.settled);
+    }
+}
