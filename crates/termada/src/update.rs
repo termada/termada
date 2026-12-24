@@ -204,16 +204,17 @@ mod tests {
     }
 
     #[test]
-    fn unpack_extracts_target_binary_in_process() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = "x86_64-unknown-linux-musl";
-        let member = format!("termada-{target}/termada{}", std::env::consts::EXE_SUFFIX);
-        let archive = make_archive(&member, b"#!/bin/sh\necho termada\n");
-        let extracted = unpack(dir.path(), &archive, target).unwrap();
-        assert_eq!(
-            std::fs::read(&extracted).unwrap(),
-            b"#!/bin/sh\necho termada\n"
-        );
+    fn unpack_extracts_the_binary_of_any_platform() {
+        for (target, binary) in [
+            ("x86_64-unknown-linux-musl", "termada"),
+            ("x86_64-pc-windows-msvc", "termada.exe"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let archive = make_archive(&format!("termada-{target}/{binary}"), b"the binary");
+            let extracted = unpack(dir.path(), &archive, target).unwrap();
+            assert_eq!(extracted, dir.path().join(binary));
+            assert_eq!(std::fs::read(&extracted).unwrap(), b"the binary");
+        }
     }
 
     #[test]
