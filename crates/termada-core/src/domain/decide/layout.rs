@@ -344,7 +344,11 @@ pub(in crate::domain) fn decide(
             pane: target,
             keys,
             expect_session,
+            unless_asking,
         } => {
+            if *unless_asking {
+                refuse_waiting(model, *target, now_ms)?;
+            }
             let units = u32::try_from(keys.len()).unwrap_or(u32::MAX);
             input_accepted(model, *target, *expect_session, units)
         }

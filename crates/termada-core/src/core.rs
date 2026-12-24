@@ -837,6 +837,26 @@ async fn paste(pane: &PaneHandle, text: String) -> Result<(), String> {
     }
 }
 
+/// Presses Enter on text typed for `session` in `pane`, unless its agent has
+/// since asked the user something, which Enter would answer.
+pub(crate) async fn submit(
+    store: &Store,
+    handle: &PaneHandle,
+    pane: PaneId,
+    session: SessionId,
+) -> Result<(), String> {
+    let model = store
+        .model()
+        .await
+        .map_err(|e| crate::unreadable(&e).to_string())?;
+    crate::domain::may_submit(&model, pane, session, now_ms())
+        .map_err(|e| format!("typed but not sent: {e}"))?;
+    if !handle.send(PaneCmd::Keys(vec![KeyInput::press(KeyCode::Enter)])) {
+        return Err("the pane is not running".to_owned());
+    }
+    Ok(())
+}
+
 /// What a command asks of a pane's thread, sent once it is accepted.
 fn for_pane(command: &Command) -> Option<(PaneId, PaneCmd)> {
     match command {

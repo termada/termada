@@ -1,6 +1,8 @@
 //! Starts, prompts, messages and waits on agents.
 
 use super::*;
+use anyhow::Context as _;
+use termada_proto::{KeyCode, KeyInput};
 
 /// How long a new message is watched before saying where it is.
 pub(super) const MESSAGE_WATCH: Duration = Duration::from_secs(3);
@@ -368,7 +370,14 @@ pub(crate) fn prompt(
         now: true,
     })?;
     std::thread::sleep(SUBMIT_DELAY);
-    script::send_keys(client, pane, &["Enter".to_owned()], Some(session.id))?;
+    client
+        .command(Command::PaneSendKeys {
+            pane,
+            keys: vec![KeyInput::press(KeyCode::Enter)],
+            expect_session: Some(session.id),
+            unless_asking: true,
+        })
+        .context("typed but not sent")?;
     let Some((until, timeout_ms)) = settle else {
         return Ok(None);
     };
