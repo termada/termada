@@ -551,11 +551,12 @@ fn the_first_key_after_attaching_uses_the_new_windows_size() {
 fn a_program_that_clears_and_reprints_after_a_resize_is_shown_once_done() {
     let d = Daemon::start();
     let mut c = Client::ready(&d.sock());
+    // The reprint starts no commands: on a slow machine, starting one leaves a
+    // pause long enough to count as the end of the redraw.
     let program = "seq -f 'line %g' 1 900; \
         trap 'printf \"\\033[2J\\033[3J\\033[H\"; sleep 0.3; \
-              for n in 0 1 2 3 4 5 6 7 8; do \
-                  seq -f \"line %g\" $((n*100+1)) $((n*100+100)); sleep 0.02; \
-              done; echo done' WINCH; \
+              for ((n = 1; n <= 30000; n++)); do echo \"line $n\"; done; \
+              echo done' WINCH; \
         echo ready; while true; do sleep 0.05; done";
     let pane = open(&mut c, d.path(), &["bash", "-c", program]);
     c.attach(pane, SMALL);
