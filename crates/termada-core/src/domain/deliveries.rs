@@ -103,6 +103,7 @@ pub(super) fn send_message(
         mode,
         result_schema,
         result: None,
+        handoff: None,
         status: MessageStatus::Waiting,
         reason: None,
         created_ms: now_ms,

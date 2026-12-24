@@ -1,0 +1,7 @@
+folder = ".omp"
+file = "agent/sessions/*/*_{id}.jsonl"
+
+[store.lines]
+role = "/message/role"
+content = "/message/content"
+only = { "/type" = ["message"] }

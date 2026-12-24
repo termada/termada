@@ -34,8 +34,8 @@ use output::{
 pub(crate) use search::find;
 use search::print_found;
 pub(crate) use workers::{
-    Inbox, POLL, SETTLED, START_MS, WaitResult, format_inbox, limit, message, poll_inbox, prompt,
-    read_inbox, start, wait_for, wait_for_or_inbox, words,
+    Inbox, POLL, SETTLED, SHOWN_MS, START_MS, WaitResult, delivery, format_inbox, limit, message,
+    poll_inbox, prompt, read_inbox, start, wait_for, wait_for_or_inbox, words,
 };
 
 /// Delivery mode for `termada agent message` when the target is working.
@@ -224,6 +224,13 @@ pub enum AgentCmd {
         /// The result.
         json: String,
     },
+    /// Hand this pane's chat to another agent, in a tab of its own.
+    Handoff(crate::mcp::handoff::Offer),
+    /// Read a page of the chat another agent handed to this pane's, as JSON.
+    ReadHandoff(crate::mcp::handoff::Read),
+    /// Take over the chat handed to this pane's agent, once it read all of
+    /// it, and settle the original.
+    AcceptHandoff,
     /// Start an agent in a pane at its shell prompt, named NAME, and wait
     /// until it is ready for a prompt. The pane takes the name. Refused when
     /// a program is in front of the shell.
@@ -764,6 +771,20 @@ pub fn run(cmd: AgentCmd) -> anyhow::Result<()> {
                 anyhow!("run this in the pane of the agent that gives the result")
             })?;
             println!("{}", leads::submit(&paths, &mut client, pane, json)?);
+            Ok(())
+        }
+        AgentCmd::Handoff(_) | AgentCmd::ReadHandoff(_) | AgentCmd::AcceptHandoff => {
+            use crate::mcp::handoff;
+            let pane =
+                own_pane(&paths).ok_or_else(|| anyhow!("run this in the agent's own pane"))?;
+            println!(
+                "{}",
+                match cmd {
+                    AgentCmd::Handoff(asked) => handoff::offer(&mut client, pane, asked)?,
+                    AgentCmd::ReadHandoff(asked) => handoff::read(&model, pane, &asked)?,
+                    _ => handoff::accept(&mut client, pane)?,
+                }
+            );
             Ok(())
         }
         AgentCmd::Start {

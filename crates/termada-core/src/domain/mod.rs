@@ -14,6 +14,7 @@ mod archive;
 mod checkpoints;
 mod decide;
 mod deliveries;
+mod handoff;
 mod layout;
 mod panes;
 mod reports;
@@ -144,6 +145,8 @@ fn decide_command(model: &Model, command: &Command, now_ms: i64) -> Result<Decis
         | Command::SessionSettle { .. }
         | Command::PaneRestart { .. }
         | Command::PaneSleep { .. }
+        | Command::HandoffOffer { .. }
+        | Command::HandoffAccept { .. }
         | Command::AgentStart { .. }
         | Command::SessionSave { .. }
         | Command::AgentSplit { .. }

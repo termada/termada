@@ -299,6 +299,7 @@ async fn messages_reload_after_reopen() {
         mode: termada_proto::MessageMode::Auto,
         result_schema: None,
         result: None,
+        handoff: None,
         status: MessageStatus::Waiting,
         reason: None,
         created_ms: 1,

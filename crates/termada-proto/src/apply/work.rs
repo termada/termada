@@ -220,6 +220,11 @@ impl Model {
                 if let Some(m) = self.messages.get_mut(message) {
                     m.result = Some(result.clone());
                     m.changed_ms = *at_ms;
+                    if let (Some(handoff), Some(from)) = (&m.handoff, &m.from)
+                        && let Some(receiver) = self.sessions.get_mut(&m.to)
+                    {
+                        receiver.history = handoff.parts(&from.agent);
+                    }
                 }
             }
             Event::ScheduleSet { schedule } => {

@@ -9,6 +9,7 @@
 //! reaches the right daemon. It never starts a daemon.
 
 mod clock;
+pub(crate) mod handoff;
 mod leading;
 mod manage;
 mod reading;
@@ -56,6 +57,7 @@ const INSTRUCTIONS: &str = "\
 Termada runs coding agents side by side in keeper-backed terminals across this machine and paired machines.
 
 Workers:
+- When the user asks for another agent to take over this chat, use handoff_session right away with that agent and a short brief of what is next, then finish your turn; the new agent reads the chat itself.
 - start_agent opens a worker with a task; set worktree: true for file-editing tasks so agents never race on one checkout, pass result_schema when you want checked JSON via submit_result, or pass detached: true to start a standalone thread for the user without parent turn notifications.
 - wait_for_agent blocks until one worker (or any worker when agent is omitted) finishes a turn, raises a request, or an incoming message arrives for you (preventing A↔B deadlocks).
 - read_agent inspects a worker's status and diff (diff: true); send_message supports mode: auto (default: mid-turn steer when working), steer, queue (non-blocking), or interrupt (Esc + redirect); read_messages reads your unread inbox mid-turn; answer_request unblocks prompts; detach_agent unparents a running worker without stopping it; stop_agent interrupts/closes it and removes clean worktrees.
@@ -901,6 +903,18 @@ fn call_tool(
                     }
                     Ok(read(&model, pane, caller, None))
                 }
+            }
+        }
+        "handoff_session" | "read_handoff" | "accept_handoff" => {
+            let pane = mine.filter(|_| machine.is_none()).ok_or_else(|| {
+                anyhow!("only an agent in a Termada pane hands off or takes over a chat")
+            })?;
+            match call.name.as_str() {
+                "handoff_session" => {
+                    handoff::offer(&mut client, pane, serde_json::from_value(args())?)
+                }
+                "read_handoff" => handoff::read(&model, pane, &serde_json::from_value(args())?),
+                _ => handoff::accept(&mut client, pane),
             }
         }
         "submit_result" => {

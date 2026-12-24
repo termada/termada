@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::agent_message::AgentMessage;
+use crate::agent_message::{AgentMessage, MessageStatus};
 use crate::archive::ArchivedSession;
 use crate::comment::Comment;
 use crate::ids::{CommentId, MessageId, PaneId, RequestId, SessionId, TabId, TurnId, WorkspaceId};
@@ -122,6 +122,33 @@ impl Model {
             })
             .map(|other| other.id)
             .collect()
+    }
+
+    /// The offer of `source`'s chat to another agent whose pane still runs,
+    /// unless `source` did anything since.
+    pub fn handoff_from(&self, source: &Session) -> Option<&AgentMessage> {
+        self.messages.values().find(|m| {
+            m.status != MessageStatus::Failed
+                && m.from
+                    .as_ref()
+                    .is_some_and(|from| from.session == source.id)
+                && m.handoff.as_ref().is_some_and(|h| h.current(self, source))
+                && self
+                    .sessions
+                    .get(&m.to)
+                    .and_then(|s| self.panes.get(&s.pane))
+                    .is_some_and(|p| matches!(p.status, PaneStatus::Running { .. }))
+        })
+    }
+
+    /// The newest chat offered to the agent now in `session`.
+    pub fn handoff_to(&self, session: &Session) -> Option<&AgentMessage> {
+        self.messages_to(session.id).into_iter().rfind(|m| {
+            m.status != MessageStatus::Failed
+                && m.handoff
+                    .as_ref()
+                    .is_some_and(|h| session.agent.as_ref() == Some(&h.agent))
+        })
     }
 
     /// The session shown in a pane.

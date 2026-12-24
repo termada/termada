@@ -1,9 +1,12 @@
 //! Messages between agents: one agent's note to another, queued on the
 //! receiver's session and typed into it as a prompt once it is free.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{MessageId, PaneId, SessionId};
+use crate::ids::{MessageId, PaneId, SessionId, TurnId};
+use crate::model::{Model, Session};
 
 /// How long a delivered or failed message stays in the model.
 pub(crate) const MESSAGES_KEPT_MS: i64 = 24 * 3_600_000;
@@ -125,6 +128,60 @@ impl MessageMode {
     }
 }
 
+/// A chat offered to another agent, as it was when its agent asked. The
+/// conversation itself stays in the transcript its agent saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Handoff {
+    /// The sender's conversation.
+    pub conversation: String,
+    /// The sender's last turn then, usually the one that asked.
+    pub turn: Option<TurnId>,
+    /// The agent to take over.
+    pub agent: String,
+    /// Where the sender saves its conversation.
+    #[serde(default)]
+    pub path: PathBuf,
+    /// Where the conversation ended then.
+    pub bytes: u64,
+    /// The chat before the sender took it over, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<HandoffPart>,
+}
+
+/// What one agent wrote of a chat that changed hands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffPart {
+    /// The agent.
+    pub agent: String,
+    /// Its conversation.
+    pub conversation: String,
+    /// Where it saves it.
+    pub path: PathBuf,
+    /// Where its part ends.
+    pub to: u64,
+}
+
+impl Handoff {
+    /// The whole chat, oldest first, ending with the work of `sender`.
+    pub fn parts(&self, sender: &str) -> Vec<HandoffPart> {
+        let mut parts = self.earlier.clone();
+        parts.push(HandoffPart {
+            agent: sender.to_owned(),
+            conversation: self.conversation.clone(),
+            path: self.path.clone(),
+            to: self.bytes,
+        });
+        parts
+    }
+
+    /// Whether `source` has done nothing since: a later prompt to it, even a
+    /// finished one, takes the offer back.
+    pub fn current(&self, model: &Model, source: &Session) -> bool {
+        source.agent_session_id.as_ref() == Some(&self.conversation)
+            && model.turns_of(source.id).first().map(|t| t.id) == self.turn
+    }
+}
+
 /// A message for an agent's session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentMessage {
@@ -155,6 +212,9 @@ pub struct AgentMessage {
     /// The result the receiver gave, as JSON, once it matched the schema.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
+    /// The chat it offers its receiver; answered once the receiver takes over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<Handoff>,
     /// Where it is.
     pub status: MessageStatus,
     /// Why it failed.
@@ -173,6 +233,7 @@ pub fn message_prompt(messages: &[&AgentMessage]) -> String {
     sorted
         .iter()
         .map(|m| match (&m.from, &m.from_far) {
+            _ if m.handoff.is_some() => m.text.trim().to_owned(),
             (_, Some(far)) => format!(
                 "[Message from agent \"{name}\" ({agent}) on {machine} through Termada. Reply \
                  with the send_message tool to \"{address}\"; Termada finds it on {machine}.] \
