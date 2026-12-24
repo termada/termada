@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use common::{Client, Daemon, claude_hook, git, mcp_tool, ok, open, termada};
 use serde_json::json;
-use termada_proto::{DiffScope, FileChange, Model, Query, QueryReply, SessionId};
+use termada_proto::{DiffScope, FileChange, Model, Query, QueryReply, SessionId, Turn};
 
 fn change(path: &str, added: u32, removed: u32) -> FileChange {
     FileChange {
@@ -30,6 +30,17 @@ struct Finished {
     session: SessionId,
     /// The repository's index before the turn.
     index: Vec<u8>,
+}
+
+impl Finished {
+    /// The turn as its daemon keeps it, with its files.
+    fn full_turn(&self) -> Turn {
+        let id = self.model.turns_of(self.session)[0].id;
+        match Client::ready(&self.d.sock()).query(Query::Turn(id)) {
+            Ok(QueryReply::Turn(turn)) => *turn,
+            other => panic!("turn expected, got {other:?}"),
+        }
+    }
 }
 
 fn finished_turn() -> Finished {
@@ -93,7 +104,7 @@ fn finished_turn() -> Finished {
 #[test]
 fn turns_get_checkpoints_and_files() {
     let f = finished_turn();
-    let turn = f.model.turns_of(f.session)[0];
+    let turn = f.full_turn();
     let place = &turn.places[0];
     let (start, end) = (place.start.as_ref().unwrap(), place.end.as_ref().unwrap());
     assert_eq!(start.top, f.repo.canonicalize().unwrap());
@@ -106,6 +117,59 @@ fn turns_get_checkpoints_and_files() {
     assert_eq!(mine, vec![&change("a.txt", 1, 0)]);
     assert_eq!(also, vec![&change("b.txt", 1, 0)]);
     assert_eq!(std::fs::read(f.repo.join(".git/index")).unwrap(), f.index);
+}
+
+#[test]
+fn a_window_gets_a_turns_file_counts_and_not_the_list() {
+    let f = finished_turn();
+    let shown = &f.model.turns_of(f.session)[0].places[0];
+    assert_eq!(shown.files, None);
+    assert_eq!((shown.changed(), shown.lines()), (2, Some((2, 0))));
+    let kept = f.full_turn();
+    assert_eq!(kept.places[0].files.as_ref().map(Vec::len), Some(2));
+    assert_eq!(kept.places[0].counts, None);
+}
+
+#[test]
+fn a_window_gets_the_opening_of_older_turns_last_messages() {
+    let d = Daemon::start();
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Client::ready(&d.sock());
+    let pane = open(&mut c, dir.path(), common::STAND_IN);
+    let session = c.snapshot().1.session_in(pane).unwrap().id;
+    let said = "é".repeat(5000);
+    for prompt in ["first", "second", "third"] {
+        for event in ["UserPromptSubmit", "Stop"] {
+            claude_hook(
+                &d,
+                pane,
+                &json!({
+                    "session_id": "s1",
+                    "hook_event_name": event,
+                    "cwd": dir.path(),
+                    "prompt": prompt,
+                    "last_assistant_message": said,
+                }),
+            );
+        }
+    }
+    c.wait_model(Duration::from_secs(5), |m| {
+        let turns = m.turns_of(session);
+        turns.len() == 3 && turns.iter().all(|t| t.ended_ms.is_some())
+    });
+    let model = match c.query(Query::Model) {
+        Ok(QueryReply::Model { model, .. }) => model,
+        other => panic!("model expected, got {other:?}"),
+    };
+    let chars: Vec<usize> = model
+        .turns_of(session)
+        .iter()
+        .map(|t| t.summary.as_ref().unwrap().chars().count())
+        .collect();
+    assert_eq!(chars, [5000, 5000, 200]);
+    let listed = common::ok(common::termada(d.path(), &["turn", "list", "--json"]));
+    let listed: Vec<serde_json::Value> = serde_json::from_str(&listed).unwrap();
+    assert!(listed.iter().all(|t| t["summary"] == said.as_str()));
 }
 
 #[test]

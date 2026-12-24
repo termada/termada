@@ -174,6 +174,7 @@ pub fn parse_line(line: &str, now_ns: u64) -> Result<(Value, PaneReport), LineEr
             prompt: p.prompt,
             summary: p.summary,
             error: p.error,
+            wakes_itself: false,
         },
         // A relative path cannot be placed: the socket has no folder.
         "pane.report_files_edited" => crate::hooks::files_edited(None, p.paths.unwrap_or_default())

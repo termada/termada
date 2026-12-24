@@ -181,6 +181,108 @@ fn resume_argv_staggered() {
 }
 
 #[test]
+fn agents_restored_on_demand_wait_until_they_are_restarted() {
+    let mut d = Daemon::start();
+    let (first, second) = two_resumable(&d);
+    std::fs::write(
+        d.path().join("config.toml"),
+        "[session]\nresume_agents_on_restore = \"on_demand\"\nstartup_per_agent_delay_ms = 0\n",
+    )
+    .unwrap();
+    reboot(&mut d);
+    let waits = |m: &Model, pane: PaneId| {
+        m.panes[&pane].waits_to_resume()
+            && m.session_in(pane).unwrap().agent.as_deref() == Some("claude")
+    };
+    let mut c = Client::ready(&d.sock());
+    c.wait_model(Duration::from_secs(5), |m| {
+        waits(m, first) && waits(m, second)
+    });
+    drop(c);
+    // A daemon that starts later leaves them waiting too.
+    d.kill9();
+    d.restart();
+
+    let mut c = Client::ready(&d.sock());
+    for _ in 0..2 {
+        let _ = c.command(Command::PaneRestart { pane: second });
+    }
+    read_until(d.path(), second, |text| {
+        text.lines().any(|line| started_at(line).is_some())
+    });
+    let m = c.wait_model(Duration::from_secs(5), |m| running(m, second).is_some());
+    assert!(waits(&m, first));
+    assert_eq!(std::fs::read_dir(d.keepers()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_sleeping_chat_stays_asleep_through_a_reboot_and_wakes_for_a_message() {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempfile::tempdir().unwrap();
+    // Each start is recorded; pasted text is taken only a moment later.
+    let fake = bin.path().join("claude");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\necho \"$*\" >> \"$TERMADA_HOME/starts\"\nsleep 1\nprintf '\\033[?2004h'\nwhile read -r line; do :; done\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Daemon::start_with_path(bin.path());
+    let mut c = Client::ready(&d.sock());
+    let pane = open(&mut c, d.path(), &["claude"]);
+    let file = d.path().join("chat.jsonl");
+    let hook = |d: &Daemon, event: &str, crons: serde_json::Value| {
+        common::claude_hook(
+            d,
+            pane,
+            &serde_json::json!({
+                "hook_event_name": event,
+                "session_id": "chat",
+                "transcript_path": file,
+                "cwd": d.path(),
+                "session_crons": crons,
+            }),
+        );
+    };
+    hook(&d, "UserPromptSubmit", serde_json::json!([]));
+    hook(&d, "Stop", serde_json::json!([{"id": "check the build"}]));
+    let sleep = |d: &Daemon| {
+        let out = common::termada(d.path(), &["pane", "sleep", &pane.to_string()]);
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert!(sleep(&d).contains("set a timer"));
+    hook(&d, "Stop", serde_json::json!([]));
+    assert!(sleep(&d).contains("conversation is not saved"));
+    std::fs::write(&file, "{}\n").unwrap();
+    assert_eq!(sleep(&d), "");
+    let asleep = |m: &Model| {
+        m.panes[&pane].waits_to_resume() && m.session_in(pane).is_some_and(|s| s.asleep)
+    };
+    c.wait_model(Duration::from_secs(5), asleep);
+    drop(c);
+    reboot(&mut d);
+    let mut c = Client::ready(&d.sock());
+    c.drain(Duration::from_millis(500));
+    assert!(asleep(&c.snapshot().1));
+
+    let to = pane.to_string();
+    common::ok(common::termada(
+        d.path(),
+        &["agent", "message", &to, "is the build green?"],
+    ));
+    c.wait_model(Duration::from_secs(5), |m| running(m, pane).is_some());
+    let starts = || std::fs::read_to_string(d.path().join("starts")).unwrap_or_default();
+    let limit = Instant::now() + Duration::from_secs(10);
+    while starts().lines().count() < 2 {
+        assert!(Instant::now() < limit, "started: {:?}", starts());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(starts().lines().last(), Some("--resume chat"));
+    hook(&d, "Stop", serde_json::json!([]));
+    read_until(d.path(), pane, |text| text.contains("is the build green?"));
+}
+
+#[test]
 fn a_window_opened_during_restore_shows_the_program_when_its_turn_comes() {
     let mut d = Daemon::start();
     let (a, b) = two_resumable(&d);

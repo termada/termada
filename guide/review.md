@@ -201,9 +201,9 @@ card has three sections:
   after several successful checks or inside a subshell. The command can
   also save its output and immediately show it with `head`, `tail` or `cat`.
   Use `gh pr create >result && cat result` so a failed command cannot
-  display an old result. Keep PR lookups in a separate command. If the
-  lookup and the create share output, Termada cannot tell which one
-  printed a link.
+  display an old result. Give the create a literal `--title`, or keep PR
+  lookups in a separate command: without a title Termada cannot tell which
+  of the two printed a link.
   For a batch, use separate `gh pr create -R owner/repo` commands or a
   `for` loop over a literal list ending each iteration with that command.
   Termada needs a successful exit and one distinct URL per creation (up
@@ -215,7 +215,10 @@ card has three sections:
   `Created pull request: URL`. The script must take a literal `--title`
   and either `--body` or `--body-file`. For both scripts and direct commands
   with a literal title, the title must match on GitHub and the PR must have
-  been created within 30 seconds of completion. If GitHub times out or is
+  been created within 30 seconds of completion, or within 10 minutes when
+  the command also names its branch with `--head`. The command may go on to
+  other work, such as waiting for checks, if it prints no other PR's URL.
+  If GitHub times out or is
   temporarily unavailable, Termada retries verification up to four times
   while the daemon is running. It never repeats the create command.
   Mentioning a PR in a reply does not attach it to the session.
@@ -243,6 +246,12 @@ card has three sections:
     to edit before sending.
   - **Code**: unified pull request diff with folder-grouped file tree, `/`
     path filter, sticky file headers, and line wrapping (`W`).
+  - **Checks**: `c`, or a click on a GitHub Actions check, shows its run
+    over the sub-tabs: every job and step, open at the first step that
+    failed, with the end of its log. `↑` `↓` pick a step and `enter` reads
+    its log, `s` sends a failed step's log to the agent's queue, `R` reruns
+    the failed jobs after asking, and `esc` goes back. A run that is still
+    going refreshes every five seconds. Other checks open in the browser.
   - Header controls adapt to the PR's GitHub state (`Squash and merge`,
     `Enable auto-merge`, `Ready for review`, `Resolve conflicts`, overflow
     menu `.`), with inline confirmations inside the side panel so the agent's
@@ -272,12 +281,12 @@ and `w` shows any other repository the turn changed.
 the worktree on screen, shell edits included, to how they were before the
 turn. The question lists the files and warns when `HEAD` moved or a file
 changed since the agent finished. When another agent worked in the same
-worktree, only the files this agent's edit tools wrote are restored. Files
-git ignores have no saved copy and stay as they are. Other worktrees the
-turn changed are named, and `w` switches to them to restore them too. The
-worktree is saved first, so `U` undoes the restore, and a Claude agent is
-told which files changed with its next prompt. Restoring waits while the
-agent is in a turn.
+worktree, only the files this agent's edit tools wrote are restored, and
+not those the other agent wrote too. Files git ignores have no saved copy
+and stay as they are. Other worktrees the turn changed are named, and `w`
+switches to them to restore them too. The worktree is saved first, so `U`
+undoes the restore, and a Claude agent is told which files changed with its
+next prompt. Restoring waits while the agent is in a turn.
 
 `E` does the same and puts the turn's prompt back in the agent's input,
 unsent, to edit and send. The conversation stays as it was: agents have no
@@ -327,6 +336,10 @@ A shell edit appears under
 **also changed** because the hook names the folder without identifying
 each file the command wrote. A script that changes folders internally or
 writes elsewhere can still change files outside the turn's snapshots.
+
+When a snapshot fails, or the daemon stops before a turn is counted, the
+turn says **changes unavailable** instead of showing an older diff or edits
+made after it. The daemon log says what failed.
 
 Every agent has turns. A connected agent that reports turns (see
 [Agents](agents.md#connecting-agents)) reports them with the prompt and the

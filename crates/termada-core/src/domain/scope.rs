@@ -206,11 +206,14 @@ fn acts_on(model: &Model, command: &Command) -> Acts {
         | Command::SessionPrRedirected { pane, .. }
         | Command::SessionRemovePr { pane, .. }
         | Command::PaneRestart { pane }
+        | Command::PaneSleep { pane }
         | Command::AgentSplit { pane, .. }
         | Command::SessionSave { pane }
+        | Command::HandoffAccept { pane }
         | Command::MessageSend { to: pane, .. }
         | Command::MessagesAck { pane, .. }
         | Command::MessageResult { pane, .. } => panes(&[*pane]),
+        Command::HandoffOffer { from, to, .. } => panes(&[*from, *to]),
         Command::PaneMove { pane, to } => match to {
             MoveTarget::Beside { pane: beside, .. } => panes(&[*pane, *beside]),
             MoveTarget::NewTab
@@ -220,6 +223,7 @@ fn acts_on(model: &Model, command: &Command) -> Acts {
         },
         Command::PaneSwap { a, b } | Command::PaneDivider { a, b, .. } => panes(&[*a, *b]),
         Command::SessionPin { session, .. }
+        | Command::SessionGroup { session, .. }
         | Command::SessionSetBase { session, .. }
         | Command::SessionSnooze { session, .. }
         | Command::SessionSettle { session, .. }
@@ -293,8 +297,10 @@ pub fn check_job(model: &Model, scopes: &[ScopeRoot], job: &Job) -> Result<(), C
         Job::WorktreeRemove { workspace, .. } => Acts::Panes(workspace_panes(model, *workspace)),
         Job::PutAttachment { pane, .. }
         | Job::Triage { pane }
+        | Job::Handoff { pane, .. }
         | Job::PrMerge { pane, .. }
-        | Job::PrAction { pane, .. } => Acts::Panes(vec![*pane]),
+        | Job::PrAction { pane, .. }
+        | Job::PrRerun { pane, .. } => Acts::Panes(vec![*pane]),
         Job::PluginAction(_) => Acts::Machine("a plugin's action"),
         Job::Invite { .. } => Acts::Machine("pairing"),
         Job::InstallPart(_) | Job::ReadBuild { .. } | Job::Update => {

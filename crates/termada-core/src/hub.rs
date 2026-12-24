@@ -26,13 +26,13 @@ use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::core::CoreHandle;
-use crate::pane_actor::{ConnId, PaneCmd, PaneHandle};
+use crate::pane_actor::{ConnId, PaneCmd, PaneHandle, Viewport};
 use crate::panes::Panes;
 use crate::screen_sync::{self, Datagrams};
 pub(crate) use admission::{REVOKE_GRACE, paired, taken_back};
 use admission::{refuse, too_large, view_only_answer, watch_revoke};
 use answers::answer;
-use event_stream::stream_events;
+use event_stream::{model_for, stream_events};
 use queries::{ask, ask_text, blocking, read_model, search_text};
 
 /// How long a new connection may take to say hello.
@@ -148,7 +148,7 @@ async fn serve_any<R, W>(
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let hello = match tokio::time::timeout(HELLO_TIMEOUT, read_frame_async(&mut reader)).await {
+    let mut hello = match tokio::time::timeout(HELLO_TIMEOUT, read_frame_async(&mut reader)).await {
         Ok(Ok(ClientMsg::Hello(h))) => h,
         // Only a paired device's Termada Link stream carries a tunnel or a
         // store request.
@@ -274,21 +274,21 @@ async fn serve_any<R, W>(
     });
     // A paired device's screen is on another machine; so is that of a
     // client that says so.
-    let away = peer.is_some() || hello.away;
+    hello.away |= peer.is_some();
     let mut machine = hub.machine.clone();
     if let (Some(home), Ok(model)) = (&machine.home, hub.store.model().await) {
         let folders = model.workspaces.values().map(|ws| ws.cwd.as_path());
         machine.projects = projects_folder(folders, home);
     }
-    let hello = Hello::daemon("termada")
+    let greeting = Hello::daemon("termada")
         .on(machine)
         .view_only(view_only.is_some());
-    if out.send(ServerMsg::Hello(hello)).await.is_ok() {
+    if out.send(ServerMsg::Hello(greeting)).await.is_ok() {
         read_loop(
             &hub,
             &mut reader,
             &out,
-            away,
+            &hello,
             view_only.as_deref(),
             identity.as_ref(),
             datagrams.as_ref(),
@@ -372,7 +372,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
     hub: &Hub,
     reader: &mut R,
     out: &mpsc::Sender<ServerMsg>,
-    away: bool,
+    hello: &Hello,
     view_only: Option<&str>,
     identity: Option<&crate::scope::Identity>,
     datagrams: Option<&Datagrams>,
@@ -380,6 +380,10 @@ async fn read_loop<R: AsyncRead + Unpin>(
 ) {
     let conn: ConnId = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
     let mut subscription: Option<JoinHandle<()>> = None;
+    let viewport = |size| Viewport {
+        size,
+        reflows_chats: hello.minor >= termada_proto::CHAT_REFLOW_MINOR,
+    };
     let mut watching: HashMap<PaneId, JoinHandle<()>> = HashMap::new();
     // Each question is answered on its own, so a slow one (a big file's
     // colours, `gh`) does not hold up a diff or a listing asked after it.
@@ -468,12 +472,13 @@ async fn read_loop<R: AsyncRead + Unpin>(
             ClientMsg::Query { id, query } => {
                 while answering.try_join_next().is_some() {}
                 let (hub, out, colours) = (hub.clone(), out.clone(), colours.clone());
+                let minor = hello.minor;
                 answering.spawn(async move {
                     let _turn = match query {
                         Query::Highlight { .. } => colours.acquire_owned().await.ok(),
                         _ => None,
                     };
-                    let result = answer(&hub, query).await;
+                    let result = answer(&hub, query, minor).await;
                     let _ = out.send(ServerMsg::QueryResult { id, result }).await;
                 });
             }
@@ -488,6 +493,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
                     hub.store.clone(),
                     live,
                     from_seq,
+                    hello.minor,
                     out.clone(),
                 )));
             }
@@ -509,7 +515,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
                     continue;
                 };
                 if view_only.is_none() {
-                    hub.panes.set_view(pane, conn, Some(view));
+                    hub.panes.set_view(pane, conn, Some(viewport(view)));
                 }
                 watching.retain(|_, task| !task.is_finished());
                 let task = tokio::spawn(watch_pane(program, pane, out.clone(), datagrams.cloned()));
@@ -523,7 +529,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
             }
             ClientMsg::ViewSize { pane, view } => {
                 if watching.contains_key(&pane) {
-                    hub.panes.set_view(pane, conn, Some(view));
+                    hub.panes.set_view(pane, conn, Some(viewport(view)));
                 }
             }
             ClientMsg::Scroll { pane, lines } => {
@@ -644,7 +650,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
                 }
                 // Focus comes and goes without anyone typing.
                 if !matches!(input, InputEvent::Focus(_)) {
-                    hub.clipboard.typed(pane, away.then_some(out));
+                    hub.clipboard.typed(pane, hello.away.then_some(out));
                 }
                 let cmd = PaneCmd::Input { from: conn, input };
                 match hub.panes.get(pane) {

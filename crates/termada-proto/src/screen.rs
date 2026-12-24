@@ -197,6 +197,9 @@ pub struct ScreenFrame {
     /// True while the program shows the alternate screen.
     #[serde(default)]
     pub alt_screen: bool,
+    /// That program is a chat, whose text a narrower window can wrap.
+    #[serde(default)]
+    pub reflow_alt: bool,
     /// The Kitty graphics images on the screen, while `[terminal]
     /// kitty_graphics` is on; their pixels come by `Query::Image`.
     #[serde(default)]

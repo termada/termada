@@ -8,11 +8,13 @@ mod archive;
 mod bell;
 mod briefing;
 mod card;
+pub(crate) mod checks;
 pub(crate) mod chooser;
 pub(crate) mod custom;
 mod dispatch;
 mod files;
 mod git;
+mod groups;
 mod jumps;
 mod keys;
 mod mouse;
@@ -65,7 +67,7 @@ pub use storage::storage_done;
 pub use undo::{UNDO_MS, status_text as undo_text, undo_tick};
 pub use worktrees::{has_choice as worktree_choice, name as worktree_name};
 
-use crate::action::{Action, Sizing, Snooze, Step};
+use crate::action::{Action, Sizing, Step};
 use crate::copy::{self, CopyOutcome, CopyState, Landing};
 use crate::draw::{self, navigator as nav_draw};
 use crate::keymap::{KeyOutcome, PrefixState};
@@ -90,9 +92,6 @@ pub const RESIZE_STEP: u16 = 50;
 
 /// What the move picker opens the palette with: every pane move matches.
 const MOVE_PICKER_QUERY: &str = "move pane to ";
-
-/// How long [`Snooze::Hour`] lasts.
-const HOUR_MS: i64 = 3_600_000;
 
 /// What to do when a command's reply arrives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,6 +209,8 @@ pub enum QueryFor {
     TrackedPullRequest { pane: PaneId, url: String },
     /// Full pull request diff for the PR Preview `Code` sub-tab.
     PullRequestDiff { pane: PaneId, url: String },
+    /// The GitHub Actions run looked into; the ID tells an old answer apart.
+    PrChecks(termada_proto::CommandId),
     /// Open the review base picker.
     Branches { pane: PaneId },
     /// Open the link under a ctrl+click.
@@ -290,6 +291,8 @@ pub enum Effect {
     NotNow(String, crate::view::OfferKind),
     /// Start `termada triage` for a pane on its machine.
     Triage(PaneId),
+    /// Hand the chat in a pane to this agent.
+    HandOff(PaneId, termada_agents::AgentId),
     /// Run a plugin action on the machine of the pane it names, else the
     /// focused machine.
     PluginAction(termada_proto::plugin::ActionRun),
@@ -399,6 +402,13 @@ pub enum Effect {
         url: String,
         /// Lifecycle action to execute.
         action: termada_proto::PrLifecycleAction,
+    },
+    /// Rerun the failed jobs of a pull request's run on `pane`'s machine.
+    PrRerun {
+        /// The pane associated with the pull request.
+        pane: PaneId,
+        /// A check of the run.
+        target: termada_proto::checks::Target,
     },
 }
 
@@ -607,6 +617,7 @@ pub fn on_query(
         ) => {
             card::on_reply(view, purpose, result);
         }
+        (QueryFor::PrChecks(id), result) => return checks::reply(view, id, result),
         (QueryFor::PullRequestDiff { pane, url }, result) => {
             pr::on_diff_reply(view, pane, &url, result);
         }

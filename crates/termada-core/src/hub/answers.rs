@@ -2,7 +2,12 @@
 
 use super::*;
 
-pub(super) async fn answer(hub: &Hub, query: Query) -> Result<QueryReply, CommandError> {
+/// Answers `query` from a client of protocol `minor`.
+pub(super) async fn answer(
+    hub: &Hub,
+    query: Query,
+    minor: u16,
+) -> Result<QueryReply, CommandError> {
     match query {
         Query::Attached => {
             let mut attached: Vec<String> = hub.attached.names().into_iter().collect();
@@ -18,9 +23,17 @@ pub(super) async fn answer(hub: &Hub, query: Query) -> Result<QueryReply, Comman
             .await
             .map(|(model, seq)| QueryReply::Model {
                 seq,
-                model: Arc::unwrap_or_clone(model),
+                model: model_for(minor, model),
             })
             .map_err(|e| crate::unreadable(&e)),
+        Query::Turn(id) => read_model(hub)
+            .await?
+            .turns
+            .get(&id)
+            .map(|turn| QueryReply::Turn(Box::new(turn.clone())))
+            .ok_or_else(|| CommandError::Invalid {
+                reason: format!("turn {id} is no longer kept; list turns again"),
+            }),
         Query::PaneText { pane, scrollback } => {
             ask_text(hub, pane, |reply| PaneCmd::ReadText { scrollback, reply }).await
         }
@@ -193,6 +206,19 @@ pub(super) async fn answer(hub: &Hub, query: Query) -> Result<QueryReply, Comman
             .await?;
             refresh_tracked_pr(hub, &snapshot, pane, &reply);
             Ok(QueryReply::PullRequest(reply))
+        }
+        Query::PrChecks { pane, target, step } => {
+            if !read_model(hub).await?.panes.contains_key(&pane) {
+                return Err(CommandError::Invalid {
+                    reason: "the pane has closed".into(),
+                });
+            }
+            blocking(move || {
+                crate::pull_request::checks::read(&target, step)
+                    .map_err(|reason| CommandError::Invalid { reason })
+            })
+            .await
+            .map(QueryReply::PrChecks)
         }
         Query::PullRequestDiff { pane, url } => {
             let model = read_model(hub).await?;

@@ -1,0 +1,8 @@
+folder = ".factory"
+file = "sessions/*/{id}.jsonl"
+context = ["<system-reminder>"]
+
+[store.lines]
+role = "/message/role"
+content = "/message/content"
+only = { "/type" = ["message"] }

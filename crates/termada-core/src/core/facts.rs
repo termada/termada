@@ -106,6 +106,7 @@ impl Core {
                     .await
             }
             Fact::QuietSweep => {
+                self.sleep_idle().await;
                 let minutes = crate::panes::settings().ui.quiet_after_minutes;
                 let after_ms = (minutes > 0).then(|| i64::from(minutes) * 60_000);
                 let (heard, started_ms) = (self.heard.clone(), self.started_ms);
@@ -203,6 +204,14 @@ impl Core {
                 self.store
                     .record_with(move |model, now| {
                         crate::domain::close_exited_temporary(model, events, now)
+                    })
+                    .await
+            }
+            Fact::Resume { pane, event } => {
+                self.store
+                    .record_with(move |model, _| {
+                        let waits = model.panes.get(&pane).is_some_and(Pane::waits_to_resume);
+                        if waits { vec![*event] } else { Vec::new() }
                     })
                     .await
             }

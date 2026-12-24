@@ -2,12 +2,21 @@
 
 use super::*;
 
+const CHECKS_UNAVAILABLE: &str =
+    "that machine's Termada is not connected or too old to show checks; reconnect or update it";
+
 impl App {
-    fn supports_pr_preview(&self, at: usize) -> bool {
+    /// The machine of `pane`, when it can show and rerun checks.
+    fn checks_machine(&self, pane: PaneId) -> Option<usize> {
+        crate::machines::of_pane(&self.machines, pane)
+            .filter(|&at| self.supports_minor(at, termada_proto::PR_CHECKS_MINOR))
+    }
+
+    fn supports_minor(&self, at: usize, minor: u16) -> bool {
         self.machines
             .get(at)
             .and_then(|m| m.conn.as_ref())
-            .is_some_and(|c| c.server.minor >= termada_proto::PR_PREVIEW_MINOR)
+            .is_some_and(|c| c.server.minor >= minor)
     }
 
     pub(super) fn run_effects(&mut self, effects: Vec<Effect>) {
@@ -16,13 +25,26 @@ impl App {
                 Effect::Command(command, after) => {
                     if let Command::SessionRemovePr { pane, .. } = &command
                         && let Some(at) = crate::machines::of_pane(&self.machines, *pane)
-                        && !self.supports_pr_preview(at)
+                        && !self.supports_minor(at, termada_proto::PR_PREVIEW_MINOR)
                     {
                         self.view.message = Some(
                             "that machine's Termada is too old to remove tracked pull requests; \
                              update it"
                                 .into(),
                         );
+                        continue;
+                    }
+                    if let Command::SessionGroup { session, .. } = &command
+                        && let Some(at) = self
+                            .view
+                            .model
+                            .sessions
+                            .get(session)
+                            .and_then(|s| crate::machines::of_pane(&self.machines, s.pane))
+                        && !self.supports_minor(at, termada_proto::GROUP_MINOR)
+                    {
+                        self.view
+                            .tell("Reconnect or update that machine to group its chats.");
                         continue;
                     }
                     self.command(command, after);
@@ -47,14 +69,28 @@ impl App {
                 Effect::Connect(machine, OfferKind::Update) => self.update_agents(&machine),
                 Effect::NotNow(machine, OfferKind::Update) => self.not_now_updates(&machine),
                 Effect::Triage(pane) => self.triage(pane),
+                Effect::HandOff(pane, agent) => self.hand_off(pane, agent),
                 Effect::PluginAction(run) => self.plugin_action(run),
                 Effect::ConfigChanged => self.load_config(false),
                 Effect::ReloadOnChange(on) => self.set_reload_on_change(on),
                 Effect::MouseCapture => self.apply_mouse_capture(),
                 Effect::Query(query, what) => {
+                    if let termada_proto::Query::PrChecks { pane, .. } = query
+                        && self.checks_machine(pane).is_none()
+                    {
+                        let effects = control::on_query(
+                            &mut self.view,
+                            what,
+                            Err(termada_proto::CommandError::Invalid {
+                                reason: CHECKS_UNAVAILABLE.into(),
+                            }),
+                        );
+                        self.run_effects(effects);
+                        continue;
+                    }
                     if let termada_proto::Query::PullRequestDiff { pane, ref url } = query
                         && let Some(at) = crate::machines::of_pane(&self.machines, pane)
-                        && !self.supports_pr_preview(at)
+                        && !self.supports_minor(at, termada_proto::PR_PREVIEW_MINOR)
                     {
                         let effects = control::on_query(
                             &mut self.view,
@@ -124,7 +160,7 @@ impl App {
                     expected_head_oid,
                 } => {
                     if let Some(at) = crate::machines::of_pane(&self.machines, pane) {
-                        if !self.supports_pr_preview(at) {
+                        if !self.supports_minor(at, termada_proto::PR_PREVIEW_MINOR) {
                             let effects = control::pr_merge_done(
                                 &mut self.view,
                                 pane,
@@ -148,9 +184,27 @@ impl App {
                         );
                     }
                 }
+                Effect::PrRerun { pane, target } => {
+                    let url = target.url.clone();
+                    if let Some(at) = self.checks_machine(pane) {
+                        self.run_job_on(
+                            at,
+                            Job::PrRerun { pane, target },
+                            JobFor::PrAction { pane, url },
+                        );
+                    } else {
+                        let effects = control::pr_merge_done(
+                            &mut self.view,
+                            pane,
+                            url,
+                            Err(CHECKS_UNAVAILABLE.into()),
+                        );
+                        self.run_effects(effects);
+                    }
+                }
                 Effect::PrAction { pane, url, action } => {
                     if let Some(at) = crate::machines::of_pane(&self.machines, pane) {
-                        if !self.supports_pr_preview(at) {
+                        if !self.supports_minor(at, termada_proto::PR_PREVIEW_MINOR) {
                             let effects = control::pr_merge_done(
                                 &mut self.view,
                                 pane,
@@ -239,6 +293,23 @@ impl App {
         self.run_job_on(at, Job::Triage { pane }, JobFor::Show);
     }
 
+    /// Hands the chat in `pane` to `agent`, when its machine's Termada can.
+    fn hand_off(&mut self, pane: PaneId, agent: termada_agents::AgentId) {
+        let Some(at) = crate::machines::of_pane(&self.machines, pane)
+            .filter(|&at| self.supports_minor(at, termada_proto::HANDOFF_JOB_MINOR))
+        else {
+            self.view.message =
+                Some("Reconnect or update that machine to hand its chats off".into());
+            return;
+        };
+        let agent = agent.as_str().to_owned();
+        self.run_job_on(
+            at,
+            Job::Handoff { pane, agent },
+            JobFor::HandOff { from: pane },
+        );
+    }
+
     /// Acts on work machine `at` finished.
     pub(super) fn job_done(&mut self, at: usize, what: JobFor, result: Result<JobDone, String>) {
         match what {
@@ -292,6 +363,13 @@ impl App {
                 },
                 After::Reveal,
             ),
+            (JobFor::HandOff { from }, Ok(JobDone::Handed(to))) => {
+                if self.view.focused() == Some(from) {
+                    self.view.reveal(to);
+                }
+                self.view
+                    .tell("It is reading the chat. The old one settles once it takes over");
+            }
             (_, Ok(JobDone::Notice(text))) => self.view.tell(text),
             (JobFor::Edit { pane, line, after }, Ok(JobDone::File(file))) => {
                 let effect = control::edit_file(pane, self.editor(), file, line, after);
@@ -304,6 +382,7 @@ impl App {
                 _,
                 Ok(
                     JobDone::File(_)
+                    | JobDone::Handed(_)
                     | JobDone::Ran
                     | JobDone::Rules(_)
                     | JobDone::Installed { .. }

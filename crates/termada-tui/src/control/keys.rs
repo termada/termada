@@ -62,7 +62,16 @@ pub fn key(view: &mut ClientView, area: Rect, key: KeyInput) -> Vec<Effect> {
         }
         KeyOutcome::Forward(key) => {
             view.held_selection = None;
-            vec![Effect::Forward(InputEvent::Key(key))]
+            let waiting = view
+                .focused()
+                .and_then(|p| view.model.panes.get(&p))
+                .filter(|p| p.waits_to_resume());
+            match waiting {
+                Some(p) if key.code == KeyCode::Enter => {
+                    command(Command::PaneRestart { pane: p.id }, After::Nothing)
+                }
+                _ => vec![Effect::Forward(InputEvent::Key(key))],
+            }
         }
         KeyOutcome::Pending | KeyOutcome::Swallow => Vec::new(),
     }
@@ -212,9 +221,9 @@ pub(super) fn choose(
     action: Action,
 ) -> Vec<Effect> {
     view.overlay = None;
-    // Folding or trying a machine names it; showing one of its workspaces
-    // first would only move the view.
-    if !matches!(action, Action::FoldMachine(_) | Action::TryMachine(_)) {
+    // Trying a machine names it; showing one of its workspaces first would
+    // only move the view.
+    if !matches!(action, Action::TryMachine(_)) {
         menu::point_at(view, target);
     }
     dispatch(view, area, action)
@@ -491,6 +500,7 @@ pub(super) fn entered(view: &mut ClientView, target: TextTarget, text: &str) -> 
         }
         TextTarget::Search(workspace) => search::entered(view, workspace, text),
         TextTarget::Tab(_) | TextTarget::Pane(_) => one_name(view, &target, text),
+        TextTarget::NewGroup(_) | TextTarget::Group(_) => groups::named(view, &target, text),
         TextTarget::Commit(pane, action) => match text.trim() {
             "" => Vec::new(),
             message => vec![card::run_git(view, pane, action, Some(message))],
@@ -582,6 +592,8 @@ pub(super) fn rename(view: &ClientView, target: TextTarget, text: &str) -> Optio
         TextTarget::Commit(..)
         | TextTarget::Tab(_)
         | TextTarget::Pane(_)
+        | TextTarget::NewGroup(_)
+        | TextTarget::Group(_)
         | TextTarget::PairCode
         | TextTarget::CloneInto { .. }
         | TextTarget::Search(_) => {

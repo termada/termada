@@ -159,10 +159,19 @@ pub(super) fn drop_target(view: &ClientView, area: Rect, at: Position) -> Option
     if let Some(list) = nav_draw::area(view, area).filter(|l| l.contains(at)) {
         let i = nav_draw::row_at(view, list, at.y)?;
         return match nav_rows(view).get(i)? {
-            NavRow::Workspace { id, .. } | NavRow::Project { id, .. } => {
-                Some(DropTarget::Workspace(*id))
-            }
+            NavRow::Project { id, .. } => Some(DropTarget::Workspace(*id)),
             NavRow::Section { section, .. } => Some(DropTarget::Section(*section)),
+            NavRow::Settled { .. } => Some(DropTarget::Section(crate::navigator::Section::Settled)),
+            NavRow::Group { id, .. } => Some(DropTarget::Group(*id)),
+            // In the inbox a chat of a group stands for it.
+            NavRow::Session { pane, level: 1, .. }
+                if view.nav.sort != termada_proto::attention::Sort::Manual =>
+            {
+                view.model
+                    .session_in(*pane)
+                    .and_then(|s| s.group.as_ref())
+                    .map(|g| DropTarget::Group(g.id))
+            }
             NavRow::Session { .. }
             | NavRow::Machine { .. }
             | NavRow::More { .. }
@@ -240,15 +249,23 @@ pub(super) fn pane(view: &mut ClientView, area: Rect, m: MouseInput, at: Positio
         panel.focused = false;
     }
     let (vis_x, vis_y) = (m.col - rect.x, m.row - rect.y);
-    let mapped = draw::pane_cell(view, pane, rect, vis_x, vis_y);
+    let screen = view.screens.get(&pane);
+    let mapped = draw::pane_cell(view, pane, rect, vis_x, vis_y).or_else(|| {
+        // Wrapped text leaves gaps with no cell of the program's. The wheel
+        // scrolls there too; a click needs a real target.
+        let wheel = matches!(m.kind, MouseKind::ScrollUp | MouseKind::ScrollDown);
+        screen
+            .filter(|s| wheel && draw::reflow::should_reflow(s, rect))
+            .map(|s| (vis_x, vis_y.min(s.size.rows.saturating_sub(1))))
+    });
     let (x, y) = mapped.unwrap_or_else(|| {
         let (ox, oy) = draw::pane_pan(view, pane, rect);
         (vis_x + ox, vis_y + oy)
     });
-    let tracking = view.screens.get(&pane).is_some_and(|s| s.mouse_tracking);
+    let tracking = screen.is_some_and(|s| s.mouse_tracking);
     // A screen smaller than its slot (pinned, or not yet resized) leaves
     // a margin with no cells; clicks there only focus or open the menu.
-    let in_grid = !view.screens.contains_key(&pane) || mapped.is_some();
+    let in_grid = screen.is_none() || mapped.is_some();
     let cell = MouseInput {
         col: x,
         row: y,

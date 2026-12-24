@@ -10,6 +10,8 @@
 //! messages, less the context Codex adds itself, which starts with `<` or
 //! `# AGENTS.md`.
 
+pub mod transcript;
+
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};

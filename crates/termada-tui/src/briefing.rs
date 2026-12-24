@@ -188,12 +188,13 @@ fn turn(t: &TurnBrief) -> String {
     } else {
         checks.join(", ")
     };
-    format!(
-        "{head} · {} +{} −{} · {checks}",
-        count(u64::from(t.files), "file"),
-        t.added,
-        t.removed
-    )
+    let changes = if t.changes_unavailable {
+        "changes unavailable".to_owned()
+    } else {
+        let files = count(u64::from(t.files), "file");
+        format!("{files} +{} −{}", t.added, t.removed)
+    };
+    format!("{head} · {changes} · {checks}")
 }
 
 fn project(p: &ProjectChanges) -> String {

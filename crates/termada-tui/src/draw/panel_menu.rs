@@ -161,6 +161,13 @@ pub fn key_hints(view: &ClientView, panel: &Panel) -> Vec<(String, &'static str)
         PanelTab::Diff if panel.all_open => &[("⏎", "close"), ("v", "viewed"), ("c", "comment")],
         PanelTab::Diff => &[("⏎", "open"), ("v", "viewed"), ("c", "comment")],
         PanelTab::Processes => &[("⏎", "open"), ("x", "stop")],
+        PanelTab::PullRequest if panel.pr.as_ref().is_some_and(|t| t.checks.is_some()) => &[
+            ("↑↓", "step"),
+            ("⏎", "log"),
+            ("s", "send"),
+            ("R", "rerun"),
+            ("esc", "back"),
+        ],
         PanelTab::PullRequest => match panel.pr.as_ref().map(|p| {
             (
                 p.sub_tab,
@@ -190,6 +197,7 @@ pub fn key_hints(view: &ClientView, panel: &Panel) -> Vec<(String, &'static str)
             }
             Some((crate::panel::PrSubTab::Timeline, _, _, _)) => &[
                 ("h/l", "tab"),
+                ("c", "checks"),
                 ("space", "toggle"),
                 ("s", "send"),
                 ("m", "merge"),
@@ -204,6 +212,7 @@ pub fn key_hints(view: &ClientView, panel: &Panel) -> Vec<(String, &'static str)
             ],
             _ => &[
                 ("h/l", "tab"),
+                ("c", "checks"),
                 ("m", "merge"),
                 ("o", "github"),
                 ("r", "refresh"),

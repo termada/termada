@@ -75,6 +75,51 @@ fn pull_request_reads_the_branch_pr() {
     );
 }
 
+#[test]
+fn a_cancelled_job_does_not_take_focus_from_a_failed_step() {
+    use termada_proto::PrCheckState;
+    use termada_proto::checks::{LogRequest, Target};
+
+    let bin = tempfile::tempdir().unwrap();
+    let gh = bin.path().join("gh");
+    std::fs::write(
+        &gh,
+        r#"#!/bin/sh
+test "$1 $2" = "run view" || exit 1
+cat <<'JSON'
+{"databaseId":7,"status":"completed","jobs":[
+  {"databaseId":11,"name":"docs","status":"completed","conclusion":"cancelled",
+   "steps":[{"number":1,"name":"build","status":"completed","conclusion":"cancelled"}]},
+  {"databaseId":12,"name":"test","status":"completed","conclusion":"failure",
+   "steps":[{"number":1,"name":"test","status":"completed","conclusion":"failure"}]}
+]}
+JSON
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let d = Daemon::start_with_path(bin.path());
+    let mut c = Client::ready(&d.sock());
+    let pane = open(&mut c, d.path(), common::STAND_IN);
+    let reply = c
+        .query(Query::PrChecks {
+            pane,
+            target: Target {
+                url: "https://github.com/example/app/pull/2".into(),
+                run: 7,
+                job: 11,
+            },
+            step: LogRequest::FirstFailure,
+        })
+        .unwrap();
+    let QueryReply::PrChecks(run) = reply else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(run.focus, Some((12, 1)));
+    assert_eq!(run.jobs[0].state, PrCheckState::Skipped);
+    assert_eq!(run.jobs[0].steps[0].state, PrCheckState::Skipped);
+}
+
 /// A slow question does not hold up the ones asked after it on the same
 /// connection: with `gh` taking seconds, the model still comes at once.
 #[test]
@@ -317,6 +362,7 @@ esac
         "gh pr create --fill | cat <<< \"$other\"",
         "gh pr create | cat another",
         "gh pr create --title Other",
+        "gh pr create --title Other; gh pr view --json url --jq .url",
     ] {
         report(
             viewer,
@@ -338,7 +384,8 @@ esac
     let redirected = open(&mut c, shared.path(), common::STAND_IN);
     let unrelated = open(&mut c, shared.path(), common::STAND_IN);
     let guarded = open(&mut c, shared.path(), common::STAND_IN);
-    let publish = r#"set -e; cd /home/me && test -f notes.md && runner release:open --title="Billing" --body-file=notes.md >result 2>&1 || { exit 1; }; cat result; gh pr list --json number"#;
+    let continued = open(&mut c, shared.path(), common::STAND_IN);
+    let publish = r#"set -e; cd /home/me && test -f notes.md && runner release:open --title="Billing" --body-file=notes.md >result 2>&1 || { tail -4 result | cut -c1-99; exit 1; }; tail -4 result | cut -c1-99; gh pr list --json number"#;
     let redirect = format!(
         "cd '{}' && gh pr create --head fix/billing >result 2>&1; head result",
         shared.path().display()
@@ -388,6 +435,12 @@ done"#;
         ),
         (redirected, "redirected", redirect.as_str(), output),
         (
+            continued,
+            "continued",
+            "cd /home/me && /opt/bin/gh pr create -R acme/other --head fix/billing --title Billing --body-file notes 2>/dev/null; sleep 5; /opt/bin/gh pr view fix/billing --json url,state 2>/dev/null",
+            "https://github.com/acme/other/pull/77\nhttps://github.com/acme/other/pull/77 OPEN\n",
+        ),
+        (
             unrelated,
             "unrelated",
             "runner publish --title=Other --body-file=notes.md",
@@ -423,7 +476,7 @@ done"#;
         model.session_in(batch).is_some_and(|s| s.prs.len() == 4)
             && [
                 creator, second, chained, recorded, filtered, nested, published, redirected,
-                guarded,
+                guarded, continued,
             ]
             .iter()
             .all(|pane| {

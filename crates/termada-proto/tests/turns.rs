@@ -23,6 +23,7 @@ fn started(session: SessionId, number: u32, at: i64) -> Turn {
         places: vec![],
         authored: vec![],
         checks: vec![],
+        changes_unavailable: false,
         restored: None,
         source: termada_proto::TurnSource::Report,
     }

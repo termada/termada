@@ -201,6 +201,7 @@ mod tests {
                     added: 2,
                     removed: 1,
                 }]),
+                counts: None,
             }],
             authored: vec![],
             checks: vec![Check {
@@ -209,6 +210,7 @@ mod tests {
                 exit_code: 0,
                 at_ms: START,
             }],
+            changes_unavailable: false,
             restored: None,
             source: termada_proto::TurnSource::Report,
         }

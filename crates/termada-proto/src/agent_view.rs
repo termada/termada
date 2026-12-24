@@ -18,7 +18,7 @@ const MAX_SORT_FIELDS: usize = 8;
 const MAX_SOURCE_CHARS: usize = 120;
 const MAX_LABEL_CHARS: usize = 32;
 
-/// A view of the agents list, as `agent.view.set` gives it.
+/// A view of the Inbox, as `agent.view.set` gives it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(rename = "AgentViewSetParams")]
 pub struct AgentView {

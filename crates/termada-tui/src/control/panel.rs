@@ -641,7 +641,8 @@ pub fn panel_event(view: &mut ClientView, event: &Event) -> Vec<Effect> {
         | Event::TurnAuthored { .. }
         | Event::TurnEnded { .. }
         | Event::TurnCheckpointed { .. }
-        | Event::TurnSummarized { .. } => super::scope::follow_latest(view),
+        | Event::TurnSummarized { .. }
+        | Event::TurnChangesUnavailable { .. } => super::scope::follow_latest(view),
         Event::SessionPrUpdated { session, pr } => super::pr::on_pr_event(view, *session, None, pr),
         Event::SessionPrRedirected {
             session,
@@ -655,9 +656,9 @@ pub fn panel_event(view: &mut ClientView, event: &Event) -> Vec<Effect> {
         _ => Vec::new(),
     };
     let changed = match event {
-        Event::TurnCheckpointed { turn, .. } | Event::TurnSummarized { turn, .. } => {
-            view.model.turns.get(turn).map(|t| t.session)
-        }
+        Event::TurnCheckpointed { turn, .. }
+        | Event::TurnSummarized { turn, .. }
+        | Event::TurnChangesUnavailable { turn } => view.model.turns.get(turn).map(|t| t.session),
         Event::SessionBaseChosen { session, .. } => Some(*session),
         Event::CommentAdded { .. }
         | Event::CommentEdited { .. }
@@ -709,12 +710,7 @@ pub fn panel_tick(view: &mut ClientView, area: Rect) -> Vec<Effect> {
     let since = view.now_ms - panel.asked_ms;
     // An ended turn's snapshots do not change, nor do the session's while
     // none of its turns runs.
-    let ended = |t: &termada_proto::Turn| {
-        t.ended_ms.is_some()
-            && t.places
-                .iter()
-                .all(|p| p.start.is_none() || p.end.is_some())
-    };
+    let ended = |t: &termada_proto::Turn| t.ended_ms.is_some() && !t.counting();
     let settled = panel.reply.is_some()
         && !panel.stale
         && match panel.scope {

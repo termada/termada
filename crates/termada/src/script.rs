@@ -134,10 +134,8 @@ fn pane_rows(model: &Model) -> Vec<PaneRow> {
                 status: match pane.status {
                     PaneStatus::Starting => "starting",
                     PaneStatus::Running { .. } => "running",
-                    PaneStatus::Exited {
-                        reason: termada_proto::ExitReason::WaitingToResume,
-                        ..
-                    } => "waiting to resume",
+                    PaneStatus::Exited { .. } if session.asleep => "asleep",
+                    PaneStatus::Exited { .. } if pane.waits_to_resume() => "waiting to resume",
                     PaneStatus::Exited { .. } | PaneStatus::Outside => "exited",
                 },
                 agent: session.agent.clone(),
@@ -414,6 +412,7 @@ pub(crate) fn send_keys(
         pane,
         keys,
         expect_session,
+        unless_asking: false,
     })?;
     Ok(())
 }

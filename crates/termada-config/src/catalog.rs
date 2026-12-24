@@ -13,8 +13,8 @@ use termada_proto::Mods;
 use toml::Value;
 
 use crate::{
-    AgentPanelSort, Config, HostCursor, Icons, Listen, Named, NewCwd, PaneBorders, ShellMode,
-    SidebarCollapsed, StatusIndicators, THEME_NAMES, TabBarPosition, ToastDelivery,
+    AgentPanelSort, AgentRestore, Config, HostCursor, Icons, Listen, Named, NewCwd, PaneBorders,
+    ShellMode, SidebarCollapsed, StatusIndicators, THEME_NAMES, TabBarPosition, ToastDelivery,
 };
 
 /// Where a setting is listed.
@@ -562,8 +562,8 @@ pub static SETTINGS: &[Setting] = &[
     setting(
         "ui.agent_panel_sort",
         Sidebar,
-        "Agents in order of",
-        "spaces: grouped by space. priority: blocked first, then done, working and idle.",
+        "Sidebar starts on",
+        "spaces: Projects. priority: the Inbox.",
         Kind::Choice(names::<AgentPanelSort>),
         |c| named(c.ui.agent_panel_sort),
     ),
@@ -817,9 +817,9 @@ pub static SETTINGS: &[Setting] = &[
         "session.resume_agents_on_restore",
         Agents,
         "Resume agents",
-        "After a restart, each agent's conversation is resumed; off, its pane gets a shell.",
-        Toggle,
-        |c| on(c.session.resume_agents_on_restore),
+        "After a restart. auto: each agent resumes its conversation. on_demand: it waits until you press Enter in its pane. shell: its pane gets a shell.",
+        Kind::Choice(names::<AgentRestore>),
+        |c| named(c.session.resume_agents_on_restore),
     )
     .applies(Restart),
     setting(
@@ -840,6 +840,14 @@ pub static SETTINGS: &[Setting] = &[
         |c| number(c.session.startup_per_agent_delay_ms),
     )
     .applies(Restart),
+    setting(
+        "session.sleep_after_minutes",
+        Agents,
+        "Sleep after minutes",
+        "Minutes an agent stays idle before Termada ends it to free memory. Enter in its pane, or a message, resumes its conversation. 0 never does.",
+        Number,
+        |c| number(c.session.sleep_after_minutes),
+    ),
     setting(
         "naming.model",
         Agents,
