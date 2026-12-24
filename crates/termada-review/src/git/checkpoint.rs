@@ -543,19 +543,25 @@ pub fn object_folder(dir: &Path, objects_root: &Path) -> Result<PathBuf, GitErro
     open(dir, objects_root).map(|repo| repo.objects)
 }
 
-/// Rewrites the object folder of the repository at `top` as one pack of
-/// the objects the `keep` commits reach that are not the repository's
-/// own, then removes the other packs and loose objects there written
-/// before `before`, when `keep` was read. What an unbundle or a diff
-/// writes meanwhile stays: git gives an object it would write again a new
-/// time too. Commits already gone are skipped. Temporary indexes and
-/// `info/` stay.
-pub fn repack(
-    top: &Path,
-    objects_root: &Path,
-    keep: &[String],
-    before: SystemTime,
-) -> Result<(), GitError> {
+/// An object folder whose kept objects are all in one new pack, beside the
+/// files it replaces.
+#[derive(Debug)]
+pub struct Packed {
+    objects: PathBuf,
+    new_pack: Option<String>,
+}
+
+impl Packed {
+    /// The object folder.
+    pub fn folder(&self) -> &Path {
+        &self.objects
+    }
+}
+
+/// Writes one pack of the objects the `keep` commits reach that are not
+/// the own ones of the repository at `top`, and removes nothing. Commits
+/// already gone are skipped.
+pub fn pack(top: &Path, objects_root: &Path, keep: &[String]) -> Result<Packed, GitError> {
     let repo = open(top, objects_root)?;
     let env = objects_env(&repo.objects);
     let pack_dir = repo.objects.join("pack");
@@ -577,6 +583,21 @@ pub fn repack(
         )?;
         Some(format!("pack-{}.", text(&hash)))
     };
+    Ok(Packed {
+        objects: repo.objects,
+        new_pack,
+    })
+}
+
+/// Removes the packs and loose objects `packed` replaces that were written
+/// before `before`, when the commits to keep were read. What an unbundle or
+/// a diff writes meanwhile stays: git gives an object it would write again
+/// a new time too. A capture gives none to an object its index already
+/// names, so none may have been taken since then. Temporary indexes and
+/// `info/` stay.
+pub fn prune(packed: &Packed, before: SystemTime) -> Result<(), GitError> {
+    let Packed { objects, new_pack } = packed;
+    let pack_dir = objects.join("pack");
     let old = |path: &Path| -> Result<bool, GitError> {
         match std::fs::metadata(path).and_then(|m| m.modified()) {
             Ok(time) => Ok(time < before),
@@ -603,7 +624,7 @@ pub fn repack(
             remove(&entry.path())?;
         }
     }
-    for entry in std::fs::read_dir(&repo.objects)? {
+    for entry in std::fs::read_dir(objects)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let loose = name.len() == 2 && name.bytes().all(|b| b.is_ascii_hexdigit());
@@ -1398,6 +1419,15 @@ mod tests {
             .filter(|n| n.ends_with(".pack"))
             .count();
         (loose, packs)
+    }
+
+    fn repack(
+        top: &Path,
+        root: &Path,
+        keep: &[String],
+        before: SystemTime,
+    ) -> Result<(), GitError> {
+        prune(&pack(top, root, keep)?, before)
     }
 
     #[test]
