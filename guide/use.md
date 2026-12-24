@@ -133,6 +133,17 @@ agent starts fresh when it has no conversation to resume, or when another
 pane already runs it: of two panes on one conversation, the one with the
 lower ID keeps it.
 
+`termada pane sleep <pane>` ends an idle agent to free its memory. The chat
+keeps its place, its tab and its last screen, and its row reads **Asleep**.
+Enter in the pane, `termada pane restart <pane>` or a message to it resumes
+the conversation with the environment it ran with. Set
+`[session] sleep_after_minutes` to let Termada do it for agents idle that
+long whose chats no window shows; it is off (0) by default. An agent stays
+awake, and the command says why, while it is busy or asking something, text
+in its box is not sent, a message is on its way, a command it started still
+runs, it set a timer (as Claude Code reports), or its saved conversation
+cannot be found. Termada also leaves alone one that watches a pull request.
+
 Panes never inherit the markers of the session Termada was started from,
 so a Claude Code started in one always saves its conversation. If one
 says "Transcript saving is off" anyway, its row reads **⚠ not saving**

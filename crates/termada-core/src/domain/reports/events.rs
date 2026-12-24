@@ -266,6 +266,7 @@ fn turn(r: &mut Reporting<'_>, report: &PaneReport) {
         error,
         turn_id,
         prompt,
+        wakes_itself,
     } = &report.body
     else {
         return;
@@ -323,6 +324,13 @@ fn turn(r: &mut Reporting<'_>, report: &PaneReport) {
         .collect();
     for event in open {
         r.emit(event);
+    }
+    if *phase == TurnPhase::End && r.scratch.sessions[&session].wakes_itself != Some(*wakes_itself)
+    {
+        r.emit(Event::SessionWakesItself {
+            session,
+            wakes: *wakes_itself,
+        });
     }
     if let Some(summary) = finished {
         r.emit(Event::SessionTurnFinished {

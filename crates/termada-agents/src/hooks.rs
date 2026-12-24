@@ -55,6 +55,9 @@ struct ClaudeHook {
     last_assistant_message: Option<String>,
     error: Option<String>,
     error_details: Option<String>,
+    /// Timers and background tasks it set that start it again (`Stop`).
+    session_crons: Value,
+    background_tasks: Value,
 }
 
 /// One question in `AskUserQuestion`'s input.
@@ -138,6 +141,7 @@ impl Conversation<'_> {
             prompt: prompt.filter(|_| phase == TurnPhase::Start),
             summary,
             error,
+            wakes_itself: false,
         }
     }
 
@@ -213,6 +217,13 @@ pub fn claude_reports(
     };
     let agent = |state, message| conversation.state(state, message);
     let turn = |phase, closing| conversation.turn(phase, hook.prompt.clone(), closing);
+    let ended = |mut report: ReportBody| {
+        if let ReportBody::Turn { wakes_itself, .. } = &mut report {
+            let any = |list: &Value| list.as_array().is_some_and(|l| !l.is_empty());
+            *wakes_itself = any(&hook.session_crons) || any(&hook.background_tasks);
+        }
+        report
+    };
     // How full the context is, read from the transcript, and when a usage
     // limit resets; nothing when neither is known.
     let usage = |limit_resets_at: Option<i64>| {
@@ -292,12 +303,12 @@ pub fn claude_reports(
             .collect()
         }
         "Stop" => [
-            turn(
+            ended(turn(
                 TurnPhase::End,
                 hook.last_assistant_message
                     .clone()
                     .filter(|m| !m.is_empty()),
-            ),
+            )),
             agent(AgentState::Idle, None),
         ]
         .into_iter()

@@ -258,6 +258,10 @@ pub enum Event {
         /// Pinned or not.
         pinned: bool,
     },
+    /// A session's idle agent was ended to free memory.
+    SessionSlept { session: SessionId },
+    /// Whether a session's agent starts again by itself.
+    SessionWakesItself { session: SessionId, wakes: bool },
     /// A session's review base was chosen, or cleared.
     SessionBaseChosen {
         session: SessionId,
@@ -677,6 +681,8 @@ impl Event {
             | Self::SessionTitled { session, .. }
             | Self::SessionTokens { session, .. }
             | Self::SessionPinned { session, .. }
+            | Self::SessionSlept { session }
+            | Self::SessionWakesItself { session, .. }
             | Self::SessionBaseChosen { session, .. }
             | Self::SessionSnoozed { session, .. }
             | Self::SessionSettled { session, .. }
@@ -800,6 +806,8 @@ impl Event {
             Self::SessionTokens { .. } => "session.tokens",
             Self::WorkspaceTokens { .. } => "workspace.tokens",
             Self::SessionPinned { .. } => "session.pinned",
+            Self::SessionSlept { .. } => "session.slept",
+            Self::SessionWakesItself { .. } => "session.wakes_itself",
             Self::SessionSnoozed { .. } => "session.snoozed",
             Self::SessionSettled { .. } => "session.settled",
             Self::SessionQuiet { .. } => "session.quiet",

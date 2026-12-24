@@ -20,6 +20,9 @@ pub fn pane(cmd: PaneCmd) -> anyhow::Result<()> {
                 // An agent shows what it is doing; anything else, whether
                 // it runs.
                 let what = match &p.agent {
+                    Some(agent) if matches!(p.status, "asleep" | "waiting to resume") => {
+                        format!("{agent} {}", p.status)
+                    }
                     Some(agent) => {
                         let guess = if p.best_guess { "~" } else { "" };
                         format!("{agent} {guess}{}", p.activity)
@@ -234,6 +237,14 @@ pub fn pane(cmd: PaneCmd) -> anyhow::Result<()> {
             };
             for_each(&mut client, panes, "restarted", |pane| {
                 Command::PaneRestart { pane }
+            })?;
+        }
+        PaneCmd::Sleep { panes } => {
+            if client.server_minor() < termada_proto::SLEEP_MINOR {
+                anyhow::bail!("this Termada daemon is too old to put a chat to sleep; update it");
+            }
+            for_each(&mut client, pane_ids(&panes)?, "asleep", |pane| {
+                Command::PaneSleep { pane }
             })?;
         }
         PaneCmd::Save { panes, all } => {

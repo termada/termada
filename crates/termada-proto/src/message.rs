@@ -24,7 +24,7 @@ use crate::search::TextMatch;
 /// Protocol major version. A different major is refused.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// Protocol minor version. Adding a field or message raises it.
-pub const PROTOCOL_MINOR: u16 = 44;
+pub const PROTOCOL_MINOR: u16 = 45;
 
 /// What kind of program is connecting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -611,6 +611,10 @@ pub const TURN_CHANGES_MINOR: u16 = 41;
 /// The first protocol minor whose windows wrap a full-screen chat at their
 /// own width.
 pub const CHAT_REFLOW_MINOR: u16 = 42;
+
+/// The first protocol minor whose daemon takes
+/// [`crate::Command::PaneSleep`], and whose clients read what it records.
+pub const SLEEP_MINOR: u16 = 45;
 
 /// From a client to the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

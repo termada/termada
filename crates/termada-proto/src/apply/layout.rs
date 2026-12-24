@@ -120,6 +120,8 @@ impl Model {
                         s.finished_unseen = false;
                         s.not_saving = false;
                         s.saving_turned_on = false;
+                        s.asleep = false;
+                        s.wakes_itself = None;
                     }
                 }
             }

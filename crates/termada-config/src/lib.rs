@@ -408,6 +408,9 @@ pub struct SessionConfig {
     /// Milliseconds between one agent's resume and the next; the first
     /// starts at once.
     pub startup_per_agent_delay_ms: u64,
+    /// Minutes an agent may be idle, with its chat not on screen, before
+    /// Termada ends it until its chat is resumed or messaged; 0 never does.
+    pub sleep_after_minutes: u32,
 }
 
 impl Default for SessionConfig {
@@ -416,6 +419,7 @@ impl Default for SessionConfig {
             resume_agents_on_restore: AgentRestore::Auto,
             resume_programs_on_restore: true,
             startup_per_agent_delay_ms: 3_000,
+            sleep_after_minutes: 0,
         }
     }
 }

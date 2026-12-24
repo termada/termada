@@ -161,22 +161,28 @@ fn pane_in(
     });
     // Without a box, the pane's top row says its machine is away.
     let away_inside = away.filter(|_| !framed);
+    // A pane waiting to resume keeps its last screen, under a note.
     let waits = view
         .model
         .panes
         .get(&pane)
-        .is_some_and(|p| p.waits_to_resume());
-    let Some(screen) = view.screens.get(&pane).filter(|_| !waits) else {
+        .filter(|p| p.waits_to_resume())
+        .map(|_| {
+            let asleep = view.model.session_in(pane).is_some_and(|s| s.asleep);
+            if asleep {
+                "Asleep · Enter wakes it"
+            } else {
+                "Not running · Enter resumes it"
+            }
+        });
+    let Some(screen) = view.screens.get(&pane) else {
         // A pane that ended before its screen came says how it ended;
         // one waiting on its first frame stays blank.
         if let Some(PaneStatus::Exited { code, reason }) =
             view.model.panes.get(&pane).map(|p| &p.status)
         {
-            let words = if waits {
-                "Not running · Enter resumes it".into()
-            } else {
-                crate::notify::exit_words(*code, *reason)
-            };
+            let words =
+                waits.map_or_else(|| crate::notify::exit_words(*code, *reason), str::to_owned);
             put(buf, rect, 1, &words, dim());
         }
         if let Some(note) = away_inside {
@@ -190,6 +196,7 @@ fn pane_in(
         .filter(|s| s.pane == pane && s.anchor != s.head);
     // In a split, the panes without the keys are dimmed.
     let faint = away.is_some()
+        || waits.is_some()
         || (framing == super::Framing::Lined && !view.zoomed && Some(pane) != focused);
     let cursor_pos = if super::reflow::should_reflow(screen, rect) {
         let reflowed = super::reflow::layout(screen, rect);
@@ -308,15 +315,18 @@ fn pane_in(
     if let Some(note) = away_inside {
         away_chip(buf, rect, note, view.palette);
     }
-    if let Some(code) = screen.exited {
+    let ended = waits.map(|note| format!(" {note} ")).or_else(|| {
+        let code = screen.exited?;
         // Enter starts the shell in a pane of its own (the daemon's
         // `open_shell`), not in a temporary pane.
         let shell = view.model.panes.get(&pane).is_some_and(|p| !p.temporary);
-        let text = if shell {
+        Some(if shell {
             format!(" exited (code {code}) · Enter for a shell ")
         } else {
             format!(" exited (code {code}) ")
-        };
+        })
+    });
+    if let Some(text) = ended {
         let last = Rect {
             y: rect.bottom().saturating_sub(1),
             height: rect.height.min(1),

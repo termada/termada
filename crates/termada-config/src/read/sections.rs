@@ -301,6 +301,10 @@ impl Reader<'_> {
             &mut session.startup_per_agent_delay_ms,
             self.number(t, p, "startup_per_agent_delay_ms", 0)?,
         );
+        set(
+            &mut session.sleep_after_minutes,
+            self.number(t, p, "sleep_after_minutes", 0)?,
+        );
         Ok(session)
     }
 

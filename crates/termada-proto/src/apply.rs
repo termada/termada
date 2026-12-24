@@ -59,6 +59,8 @@ impl Model {
             | Event::SessionTitled { .. }
             | Event::SessionBaseChosen { .. }
             | Event::SessionPinned { .. }
+            | Event::SessionSlept { .. }
+            | Event::SessionWakesItself { .. }
             | Event::SessionSnoozed { .. }
             | Event::SessionSettled { .. }
             | Event::SessionQuiet { .. }

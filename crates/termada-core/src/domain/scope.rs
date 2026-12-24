@@ -206,6 +206,7 @@ fn acts_on(model: &Model, command: &Command) -> Acts {
         | Command::SessionPrRedirected { pane, .. }
         | Command::SessionRemovePr { pane, .. }
         | Command::PaneRestart { pane }
+        | Command::PaneSleep { pane }
         | Command::AgentSplit { pane, .. }
         | Command::SessionSave { pane }
         | Command::MessageSend { to: pane, .. }

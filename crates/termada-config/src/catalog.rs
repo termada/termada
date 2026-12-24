@@ -841,6 +841,14 @@ pub static SETTINGS: &[Setting] = &[
     )
     .applies(Restart),
     setting(
+        "session.sleep_after_minutes",
+        Agents,
+        "Sleep after minutes",
+        "Minutes an agent stays idle before Termada ends it to free memory. Enter in its pane, or a message, resumes its conversation. 0 never does.",
+        Number,
+        |c| number(c.session.sleep_after_minutes),
+    ),
+    setting(
         "naming.model",
         Agents,
         "Chat names by",

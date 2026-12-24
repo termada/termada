@@ -47,6 +47,14 @@ pub struct Session {
     /// user, or fails again.
     #[serde(default)]
     pub settled: bool,
+    /// Termada ended its idle agent to free memory. Its pane waits to
+    /// resume, also across restarts, until the user or a message starts it.
+    #[serde(default)]
+    pub asleep: bool,
+    /// Whether its agent starts again by itself, as from a timer it set;
+    /// `None` until a turn's end says so.
+    #[serde(default)]
+    pub wakes_itself: Option<bool>,
     /// The agent's permission mode, in its own words (`default`, `plan`).
     #[serde(default)]
     pub permission_mode: Option<String>,
@@ -156,6 +164,8 @@ impl Session {
             pinned: false,
             snoozed_until_ms: None,
             settled: false,
+            asleep: false,
+            wakes_itself: None,
             permission_mode: None,
             usage: None,
             review_base: None,

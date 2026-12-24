@@ -4,7 +4,8 @@
 //! survived, every pane starts again in its folder instead, running the
 //! command its program reported to resume with (OSC 7577) or its agent's.
 //! Panes still waiting to resume when a daemon starts resume then, but
-//! agents wait on with `[session] resume_agents_on_restore = "on_demand"`.
+//! sleeping agents, and with `[session] resume_agents_on_restore =
+//! "on_demand"` all of them, wait on.
 
 use std::collections::HashMap;
 use std::fs;
@@ -151,9 +152,12 @@ pub async fn recover(found: Found, runtime: Runtime, facts: Facts, previous_daem
         // A daemon that stopped during a restore left these waiting.
         let mut waiting = waiting(&model);
         let programs = program_resumes(&runtime, waiting.clone()).await;
-        if panes::settings().session.resume_agents_on_restore == AgentRestore::OnDemand {
-            waiting.retain(|pane| programs.contains_key(pane));
-        }
+        let on_demand =
+            panes::settings().session.resume_agents_on_restore == AgentRestore::OnDemand;
+        waiting.retain(|pane| {
+            let asleep = model.session_in(*pane).is_some_and(|s| s.asleep);
+            programs.contains_key(pane) || !(asleep || on_demand)
+        });
         stagger(&model, resumes(&model, &waiting, &programs), &facts).await;
     }
 }
@@ -390,6 +394,10 @@ fn reboot_plan(
         let Some(session) = model.session_in(*pane) else {
             continue;
         };
+        // A reboot does not wake a sleeping chat.
+        if session.asleep {
+            continue;
+        }
         let agent = resume_command(model, *pane).filter(|_| resume != AgentRestore::Shell);
         let program = programs.get(pane).cloned();
         if resume == AgentRestore::OnDemand && program.is_none() && agent.is_some() {

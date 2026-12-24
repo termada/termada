@@ -435,6 +435,10 @@ pub enum Command {
     /// Start a pane's program again: an agent resumes its own conversation.
     /// Refused while the agent is busy.
     PaneRestart { pane: PaneId },
+    /// End a pane's idle agent and leave its chat waiting to resume, until
+    /// `PaneRestart` or a message starts it. Refused when anything would be
+    /// lost. Daemons from [`crate::SLEEP_MINOR`] take it.
+    PaneSleep { pane: PaneId },
     /// Give `pane`'s agent a conversation of its own: a copy of the
     /// thread of its conversation it wrote, or of `thread` (the ID of a
     /// thread's last record), which its agent then resumes. Two agents that

@@ -67,8 +67,14 @@ pub(super) async fn catch_up(
 /// Whether a client of protocol `minor` knows `event`; one that does not
 /// gets a snapshot in its place.
 fn reads(minor: u16, event: &Event) -> bool {
-    minor >= termada_proto::TURN_CHANGES_MINOR
-        || !matches!(event, Event::TurnChangesUnavailable { .. })
+    minor
+        >= match event {
+            Event::TurnChangesUnavailable { .. } => termada_proto::TURN_CHANGES_MINOR,
+            Event::SessionSlept { .. } | Event::SessionWakesItself { .. } => {
+                termada_proto::SLEEP_MINOR
+            }
+            _ => 0,
+        }
 }
 
 /// The model as a client of protocol `minor` reads it.
