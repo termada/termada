@@ -166,9 +166,9 @@ impl Hello {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Query {
     /// The current model. A client of [`TURN_FILES_MINOR`] or later gets
-    /// each turn's changed files as counts.
+    /// it as [`crate::Model::for_client`] makes it.
     Model,
-    /// One turn with the files it changed. Daemons from
+    /// One turn whole, with the files it changed. Daemons from
     /// [`TURN_FILES_MINOR`] take it.
     Turn(TurnId),
     /// What the window that reported last shows. Answered by
