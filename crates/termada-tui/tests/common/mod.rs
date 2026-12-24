@@ -361,6 +361,7 @@ pub fn add_turn(view: &mut ClientView) -> TurnId {
             }],
             authored: vec![],
             checks: vec![],
+            changes_unavailable: false,
             restored: None,
             source: termada_proto::TurnSource::Report,
         },

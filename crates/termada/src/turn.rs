@@ -225,6 +225,9 @@ fn every_change(turn: &Turn, also: bool) -> bool {
 /// What `turn` changed, as a patch: the files its agent edited, or every
 /// changed file (see [`every_change`]). Empty when nothing changed.
 pub(crate) fn diff(paths: &Paths, turn: &Turn, also: bool) -> anyhow::Result<Vec<u8>> {
+    if let Some(problem) = turn.review_problem() {
+        bail!("turn {}: {problem}", turn.id);
+    }
     let places: Vec<&TurnPlace> = turn.places.iter().filter(|p| p.start.is_some()).collect();
     if places.is_empty() {
         bail!(
@@ -312,6 +315,6 @@ fn counts(turn: &Turn) -> String {
             format!("{n} {noun} +{added} −{removed}")
         }
         None if turn.places.iter().all(|p| p.start.is_none()) => "no checkpoint".into(),
-        None => "not counted yet".into(),
+        None => turn.review_problem().unwrap_or("not counted yet").into(),
     }
 }

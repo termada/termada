@@ -249,6 +249,7 @@ async fn turns_and_comments_reload_after_reopen() {
         places: vec![],
         authored: vec![],
         checks: vec![],
+        changes_unavailable: false,
         restored: None,
         source: termada_proto::TurnSource::Report,
     };

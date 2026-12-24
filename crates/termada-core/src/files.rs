@@ -335,6 +335,7 @@ mod tests {
                 }],
                 authored: Vec::new(),
                 checks: Vec::new(),
+                changes_unavailable: false,
                 restored: None,
                 source: termada_proto::TurnSource::default(),
             },

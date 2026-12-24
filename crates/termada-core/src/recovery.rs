@@ -59,6 +59,20 @@ pub async fn recover(found: Found, runtime: Runtime, facts: Facts, previous_daem
         .await
         .unwrap_or(false);
     let Found { mut model, keepers } = found;
+    // Counts the old daemon had not finished: a capture taken now would
+    // include edits made since.
+    let uncounted: Vec<Event> = model
+        .turns
+        .values()
+        .filter(|t| t.counting())
+        .map(|t| {
+            tracing::warn!(turn = %t.id, "the daemon stopped before this turn was counted");
+            Event::TurnChangesUnavailable { turn: t.id }
+        })
+        .collect();
+    if !uncounted.is_empty() && facts.send(Fact::Events(uncounted)).is_err() {
+        return;
+    }
     // Hooks that waited on requests lost their connections with the old
     // daemon; their requests can no longer be answered by reply.
     let released = crate::domain::released_on_start(&model, now_ms());

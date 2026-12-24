@@ -61,7 +61,8 @@ impl MenuRow {
 /// (`place` `None`): the newest turn that has actually changed files (so a
 /// brand-new turn that is still thinking never wipes out the previous turn's
 /// diff); falling back to an uncounted running turn only when no earlier turn
-/// has changes, then the newest turn. In a picked worktree: the newest that
+/// has changes, then the newest turn. A turn whose changes are unavailable
+/// counts as changed, so an older diff never stands in for it. In a picked worktree: the newest that
 /// changed files there.
 pub fn latest_turn(view: &ClientView, pane: PaneId, place: Option<&Path>) -> Option<TurnId> {
     let session = view.model.session_in(pane)?;
@@ -70,7 +71,7 @@ pub fn latest_turn(view: &ClientView, pane: PaneId, place: Option<&Path>) -> Opt
     match place {
         None => turns
             .iter()
-            .find(|t| t.followed_place(cwd).is_some())
+            .find(|t| t.changes_unavailable || t.followed_place(cwd).is_some())
             .or_else(|| turns.iter().find(|t| t.changed().is_none()))
             .or(turns.first()),
         Some(top) => turns
@@ -180,8 +181,9 @@ pub fn menu_rows(view: &ClientView, page: &ScopePage) -> Vec<MenuRow> {
                         .and_then(|p| t.followed_place(&p.cwd))
                         .or(t.main_place())
                         .map(|p| p.top.as_path());
-                    let detail = match main {
-                        Some(top) if shown.as_deref().is_some_and(|s| s != top) => {
+                    let detail = match (t.review_problem(), main) {
+                        (Some(problem), _) => problem.to_owned(),
+                        (None, Some(top)) if shown.as_deref().is_some_and(|s| s != top) => {
                             format!("in {} · {about}", worktrees::name(top))
                         }
                         _ => about.to_owned(),

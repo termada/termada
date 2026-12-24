@@ -328,6 +328,10 @@ A shell edit appears under
 each file the command wrote. A script that changes folders internally or
 writes elsewhere can still change files outside the turn's snapshots.
 
+When a snapshot fails, or the daemon stops before a turn is counted, the
+turn says **changes unavailable** instead of showing an older diff or edits
+made after it. The daemon log says what failed.
+
 Every agent has turns. A connected agent that reports turns (see
 [Agents](agents.md#connecting-agents)) reports them with the prompt and the
 files it writes. For any other agent a turn runs from when

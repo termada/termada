@@ -25,6 +25,32 @@ fn paths(names: &[&str]) -> Vec<PathBuf> {
 }
 
 #[test]
+fn a_turn_whose_end_was_not_captured_leaves_later_edits_out() {
+    let mut a = Agent::start("");
+    a.hook(
+        "UserPromptSubmit",
+        json!({"prompt": "Fix the login timeout"}),
+    );
+    let session = a.session;
+    let model = a.c.wait_model(Duration::from_secs(5), |m| {
+        m.open_turn(session).is_some_and(|t| !t.places.is_empty())
+    });
+    let id = model.open_turn(session).unwrap().id;
+    let (git, away) = (a.repo.join(".git"), a.repo.join("away"));
+    std::fs::rename(&git, &away).unwrap();
+    a.hook("Stop", json!({}));
+    a.c.wait_model(Duration::from_secs(5), |m| m.turns[&id].changes_unavailable);
+    std::fs::rename(&away, &git).unwrap();
+    std::fs::write(a.repo.join("a.txt"), "a later edit\n").unwrap();
+
+    let diff = common::termada(a.d.path(), &["turn", "diff", &id.to_string(), "--also"]);
+    assert!(!diff.status.success());
+    assert!(diff.stdout.is_empty());
+    let said = String::from_utf8_lossy(&diff.stderr);
+    assert!(said.contains("changes unavailable"), "{said}");
+}
+
+#[test]
 fn restore_and_undo() {
     let mut a = Agent::start("");
     let turn = a.turn(

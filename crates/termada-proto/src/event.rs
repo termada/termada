@@ -366,6 +366,8 @@ pub enum Event {
         #[serde(default)]
         top: Option<PathBuf>,
     },
+    /// A turn's worktrees could not all be compared with their start.
+    TurnChangesUnavailable { turn: TurnId },
     /// A turn's files were put back to how they were before it.
     TurnRestored { turn: TurnId, restore: Restore },
     /// A turn's restore was undone.
@@ -718,6 +720,7 @@ impl Event {
             | Self::TurnEnded { turn, .. }
             | Self::TurnCheckpointed { turn, .. }
             | Self::TurnSummarized { turn, .. }
+            | Self::TurnChangesUnavailable { turn }
             | Self::TurnChecked { turn, .. }
             | Self::TurnRestored { turn, .. }
             | Self::TurnRestoreUndone { turn, .. } => turn.to_string(),
@@ -814,6 +817,7 @@ impl Event {
             Self::TurnEnded { .. } => "turn.ended",
             Self::TurnCheckpointed { .. } => "turn.checkpointed",
             Self::TurnSummarized { .. } => "turn.summarized",
+            Self::TurnChangesUnavailable { .. } => "turn.changes_unavailable",
             Self::TurnChecked { .. } => "turn.checked",
             Self::TurnRestored { .. } => "turn.restored",
             Self::CheckpointsPruned { .. } => "turn.checkpoints_pruned",

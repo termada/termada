@@ -210,6 +210,7 @@ mod tests {
                 exit_code: 0,
                 at_ms: START,
             }],
+            changes_unavailable: false,
             restored: None,
             source: termada_proto::TurnSource::Report,
         }

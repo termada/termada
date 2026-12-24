@@ -43,6 +43,11 @@ impl Core {
             };
             if self.runtime.checkpoints.send(job).is_err() {
                 tracing::error!(turn = %id, "checkpoint worker stopped");
+                let _ = self
+                    .facts_tx
+                    .send(Fact::Events(vec![Event::TurnChangesUnavailable {
+                        turn: id,
+                    }]));
             }
         }
     }
@@ -83,9 +88,12 @@ impl Core {
         if !edits.waits {
             return Some((ack, answer));
         }
+        let (turn, facts) = (edits.turn, self.facts_tx.clone());
         tokio::spawn(async move {
             if tokio::time::timeout(EDIT_WAIT, captured).await.is_err() {
-                tracing::warn!("a worktree capture took too long; the edit goes ahead");
+                // The start may now hold part of the edit.
+                tracing::warn!(%turn, "a worktree capture took too long; the edit goes ahead");
+                let _ = facts.send(Fact::Events(vec![Event::TurnChangesUnavailable { turn }]));
             }
             let _ = ack.send(answer);
         });
