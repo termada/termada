@@ -1884,3 +1884,42 @@ fn one_pairing_lets_each_side_reach_the_other() {
     ));
     assert!(listed.trim_start().starts_with('['), "{listed}");
 }
+
+/// An idle agent called `name` in a new pane of `home`; its pane.
+fn idle_agent(home: &Daemon, name: &str) -> String {
+    let mut c = common::Client::ready(&home.sock());
+    let pane = common::open(&mut c, home.path(), common::STAND_IN);
+    c.command(Command::PaneRename {
+        pane,
+        label: Some(name.into()),
+    })
+    .unwrap();
+    let args = [
+        "pane",
+        "report-agent",
+        "--agent=codex",
+        "--state=idle",
+        "--source=t",
+    ];
+    let socket = home.path().join("run/pane.sock");
+    ok(common::pane_cmd(&socket, &pane.to_string(), &args)
+        .output()
+        .unwrap());
+    pane.to_string()
+}
+
+#[test]
+fn a_name_two_agents_here_share_is_not_looked_up_on_another_machine() {
+    let port = free_port();
+    let far = machine(port);
+    let here = Daemon::start();
+    let (mut inviting, code) = invite(&far, false);
+    ok(pair(here.path(), &code, port));
+    assert!(inviting.wait().unwrap().success());
+    idle_agent(&far, "reviewer");
+    let (a, b) = (idle_agent(&here, "reviewer"), idle_agent(&here, "reviewer"));
+
+    let message = serde_json::json!({"agent": "reviewer", "message": "Review the login fix"});
+    let (said, failed) = common::mcp_tool(here.path(), "send_message", message);
+    assert!(failed && said.contains(&a) && said.contains(&b), "{said}");
+}

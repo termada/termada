@@ -118,7 +118,7 @@ pub(in crate::domain) fn decide(
             model,
             *to,
             *from,
-            far.as_ref(),
+            far.as_deref(),
             text,
             *mode,
             result_schema.as_deref(),

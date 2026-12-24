@@ -47,7 +47,7 @@ pub(crate) fn message(
     let ReplyBody::Message { message: id } = client.command(Command::MessageSend {
         to,
         from,
-        far,
+        far: far.map(Box::new),
         text,
         mode,
         result_schema,

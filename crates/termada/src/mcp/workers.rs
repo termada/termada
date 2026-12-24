@@ -59,26 +59,32 @@ pub(super) fn paired(paths: &Paths) -> (Vec<Far>, Vec<String>) {
     (reached, failed)
 }
 
-/// The one paired machine with an agent named `target`; `None` when none
-/// has it, and an error when several do.
-pub(super) fn elsewhere(paths: &Paths, target: &str) -> anyhow::Result<Option<Far>> {
-    let (reached, _) = paired(paths);
-    let mut found: Vec<Far> = reached
-        .into_iter()
-        .filter(|f| agent::resolve(&f.model, target).is_ok())
-        .collect();
-    match found.len() {
-        0 => Ok(None),
-        1 => Ok(found.pop()),
-        _ => Err(anyhow!(
-            "{target} names an agent on {}; pass machine to pick one",
-            found
-                .iter()
-                .map(|f| f.machine.as_str())
-                .collect::<Vec<_>>()
-                .join(" and ")
-        )),
+/// The one paired machine with an agent named `target`.
+pub(super) fn elsewhere(paths: &Paths, target: &str) -> anyhow::Result<Far> {
+    let (reached, failed) = paired(paths);
+    let mut found = Vec::new();
+    for far in reached {
+        let named = agent::matching_pane(&far.model, target)
+            .map_err(|e| anyhow!("on {}: {e}", far.machine))?;
+        if named.is_some_and(|pane| agent::row(&far.model, pane).is_some()) {
+            found.push(far);
+        }
     }
+    if found.len() > 1 {
+        let machines: Vec<&str> = found.iter().map(|f| f.machine.as_str()).collect();
+        return Err(anyhow!(
+            "{target} names an agent on {}; pass machine to pick one",
+            machines.join(" and ")
+        ));
+    }
+    found.pop().ok_or_else(|| {
+        let unanswered = if failed.is_empty() {
+            String::new()
+        } else {
+            format!(" Not reached: {}.", failed.join("; "))
+        };
+        anyhow!("no agent named {target} here or on a paired machine; list_agents shows them.{unanswered}")
+    })
 }
 
 /// How long `run_command` lets a command print before showing its output.

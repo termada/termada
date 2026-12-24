@@ -279,7 +279,7 @@ pub enum Command {
         from: Option<PaneId>,
         /// The sender, when it runs on another machine.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        far: Option<crate::FarSender>,
+        far: Option<Box<crate::FarSender>>,
         /// What it says.
         text: String,
         /// How to deliver when the receiver is working (`auto` by default).

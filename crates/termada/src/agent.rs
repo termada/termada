@@ -25,7 +25,7 @@ use termada_proto::{
     now_ms,
 };
 
-use crate::client::{Client, by_prefix, print_json};
+use crate::client::{Client, by_prefix, matching_id, print_json};
 use crate::script;
 pub(crate) use output::show;
 use output::{
@@ -544,9 +544,19 @@ pub(crate) fn resolve(model: &Model, target: &str) -> anyhow::Result<PaneId> {
     Ok(pane)
 }
 
+fn missing(target: &str) -> anyhow::Error {
+    anyhow!("no agent, pane or session with ID {target}; list them with `termada agent list`")
+}
+
 /// The pane `target` names: a pane's name, a pane ID or the start of one,
 /// or a session ID. Fails when a name is on two panes.
 pub(crate) fn find_pane(model: &Model, target: &str) -> anyhow::Result<PaneId> {
+    matching_pane(model, target)?.ok_or_else(|| missing(target))
+}
+
+/// As [`find_pane`], but `None` when nothing here is called `target`, so it
+/// may be on another machine.
+pub(crate) fn matching_pane(model: &Model, target: &str) -> anyhow::Result<Option<PaneId>> {
     let named: Vec<PaneId> = script::pane_order(model)
         .into_iter()
         .filter(|p| {
@@ -557,7 +567,7 @@ pub(crate) fn find_pane(model: &Model, target: &str) -> anyhow::Result<PaneId> {
         })
         .collect();
     match named.as_slice() {
-        [one] => Ok(*one),
+        [one] => Ok(Some(*one)),
         [] => by_id(model, target),
         many => {
             let ids: Vec<String> = many.iter().map(ToString::to_string).collect();
@@ -570,7 +580,7 @@ pub(crate) fn find_pane(model: &Model, target: &str) -> anyhow::Result<PaneId> {
 }
 
 /// The pane a pane ID (or its start) or a session ID names.
-fn by_id(model: &Model, target: &str) -> anyhow::Result<PaneId> {
+fn by_id(model: &Model, target: &str) -> anyhow::Result<Option<PaneId>> {
     if target.is_empty() {
         return Err(anyhow!(
             "the target is empty; name an agent, pane, or session"
@@ -579,15 +589,9 @@ fn by_id(model: &Model, target: &str) -> anyhow::Result<PaneId> {
     if let Ok(session) = SessionId::from_str(target)
         && let Some(s) = model.sessions.get(&session)
     {
-        return Ok(s.pane);
+        return Ok(Some(s.pane));
     }
-    by_prefix(
-        model.panes.keys().map(|p| (p.to_string(), p)),
-        target,
-        "agent, pane or session",
-        "termada agent list",
-    )
-    .copied()
+    Ok(matching_id(model.panes.keys().map(|p| (p.to_string(), p)), target)?.copied())
 }
 
 /// Runs an `agent` command.
@@ -771,7 +775,7 @@ pub fn run(cmd: AgentCmd) -> anyhow::Result<()> {
             scope,
             json,
         } => {
-            let pane = by_id(&model, &pane)?;
+            let pane = by_id(&model, &pane)?.ok_or_else(|| missing(&pane))?;
             if scope.is_some() {
                 limit(&mut client, pane)?;
             }
