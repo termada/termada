@@ -16,7 +16,8 @@ can, it uses the widest one left. A pinned size takes precedence.
 
 A chat wraps inside each narrower window instead, so typing on your phone
 keeps the desktop wide. When the wide window leaves, the chat keeps its width
-until you type in a narrower one.
+until you type in a narrower one. It wraps beside the side panel the same way,
+so opening the panel doesn't make the agent draw the chat again.
 
 | Keys | Action |
 | --- | --- |
