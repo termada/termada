@@ -31,7 +31,7 @@ so opening the panel doesn't make the agent draw the chat again.
 | `prefix N`, `prefix w` | new project, project list |
 | `prefix G` | new git worktree of this project's repository |
 | `prefix m`, `prefix M` | move the pane to a new tab, or pick where |
-| `prefix i` | the bell: what wants you, most urgent first |
+| `prefix i` | the bell's list: chats at risk, lost machines, and agents to connect or update |
 | `prefix o` | next session that needs you |
 | `prefix g` | the sidebar's keys: ↑↓ step from chat to chat, Tab / Shift+Tab to the next / previous section or project, Enter opens, Space folds, `/` searches, Esc goes back |
 | `prefix /` | search the sidebar's agents: type to narrow, arrows to move, Enter to open, Esc to clear |

@@ -731,64 +731,26 @@ fn a_phone_keeps_the_update_in_reach() {
 }
 
 #[test]
-fn bell_renders_at_desktop_phone_and_empty_states() {
-    for (cols, rows) in [(140, 40), (46, 30)] {
+fn the_bell_counts_only_what_the_sidebar_does_not_show() {
+    use termada_tui::view::MachineState;
+
+    for cols in [140, 46] {
         let mut view = view_at(cols);
-        let area = ratatui::layout::Rect::new(0, 0, cols, rows);
+        let area = ratatui::layout::Rect::new(0, 0, cols, 30);
+        let count = |view: &_| termada_tui::bell::wrong(&termada_tui::bell::items(view));
+        // Agents that need the user are the sidebar's to show.
+        assert!(view.model.sessions.values().any(|s| s.pending.is_some()));
+        assert_eq!(count(&view), 0);
         control::dispatch(&mut view, area, Action::Bell);
-        let shown = render(&view, cols, rows);
-        assert!(shown.contains("NEEDS YOU"), "{cols}x{rows}:\n{shown}");
+        let shown = render(&view, cols, area.height);
+        assert!(shown.contains("nothing to look into"), "{shown}");
+        let name = "devbox".to_owned();
+        view.machine_state.insert(name, MachineState::Attention);
+        assert_eq!(count(&view), 1);
+        let shown = render(&view, cols, area.height);
+        assert!(shown.contains("not answering"), "{shown}");
+        assert!(!shown.contains("NEEDS YOU"), "{shown}");
     }
-    // Nothing waiting: a dim bell with no count, and the list says so.
-    let mut view = view_at(140);
-    for s in view.model.sessions.values_mut() {
-        s.pending = None;
-        s.activity = termada_proto::AgentState::Idle;
-        s.finished_unseen = false;
-    }
-    let area = ratatui::layout::Rect::new(0, 0, 140, 40);
-    control::dispatch(&mut view, area, Action::Bell);
-    let empty = render(&view, 140, 40);
-    assert!(
-        !empty.contains("NEEDS YOU") && empty.contains("nothing needs you"),
-        "{empty}"
-    );
-}
-
-#[test]
-fn bell_hides_settled_and_acknowledges_failed() {
-    let mut view = view_at(140);
-    let area = ratatui::layout::Rect::new(0, 0, 140, 40);
-
-    // Settled sessions never linger in DONE.
-    for s in view.model.sessions.values_mut() {
-        if s.finished_unseen {
-            s.finished_unseen = false;
-            s.settled = true;
-            s.last_finished_ms = Some(view.now_ms - 60_000);
-        }
-    }
-    let items = termada_tui::bell::items(&view);
-    assert!(
-        !items
-            .iter()
-            .any(|i| i.kind == termada_tui::bell::BellKind::Finished),
-        "settled sessions leaked into DONE: {items:?}"
-    );
-
-    control::dispatch(&mut view, area, Action::Bell);
-    // Pressing `r` marks failed items seen so they stop keeping the bell unread.
-    let before_unread = termada_tui::bell::unread(&termada_tui::bell::items(&view));
-    control::key(
-        &mut view,
-        area,
-        termada_proto::KeyInput::press(termada_proto::KeyCode::Char('r')),
-    );
-    let after_unread = termada_tui::bell::unread(&termada_tui::bell::items(&view));
-    assert!(
-        after_unread < before_unread,
-        "mark all read should acknowledge unread failed turns ({before_unread} -> {after_unread})"
-    );
 }
 
 #[test]
