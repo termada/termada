@@ -3,6 +3,7 @@
 //! agent whose integration reports its turns says where each begins and
 //! ends; for any other, a turn is one stretch of work between idles.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,9 @@ use crate::restore::Restore;
 
 /// Turns kept per session; older ones drop as new ones start.
 pub const TURNS_KEPT: usize = 100;
+
+/// How much of a long text in a session's older turns a client gets.
+const OPENING_CHARS: usize = 200;
 
 /// One agent turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,10 +150,18 @@ impl TurnPlace {
 }
 
 impl crate::Model {
-    /// This model for a client: each turn's changed files as counts, and
-    /// without the files its checkpoints skipped, which only the daemon
-    /// reads.
-    pub fn without_file_lists(mut self) -> Self {
+    /// This model for a client, which reads the rest of a turn with
+    /// [`crate::Query::Turn`]: each turn's changed files as counts, without
+    /// the files its checkpoints skipped, and only the opening of the last
+    /// message and the check commands of a session's older turns. The two
+    /// newest keep theirs: the one before a turn just started may have
+    /// ended unseen.
+    pub fn for_client(mut self) -> Self {
+        let mut newest: HashMap<SessionId, u32> = HashMap::new();
+        for turn in self.turns.values() {
+            let number = newest.entry(turn.session).or_default();
+            *number = turn.number.max(*number);
+        }
         for turn in self.turns.values_mut() {
             let counts: Vec<Option<FileCounts>> =
                 turn.places.iter().map(|p| turn.counts_in(p)).collect();
@@ -160,6 +172,14 @@ impl crate::Model {
                 }
                 for point in [&mut place.start, &mut place.end].into_iter().flatten() {
                     point.skipped.clear();
+                }
+            }
+            if turn.number + 1 < newest[&turn.session] {
+                let commands = turn.checks.iter_mut().map(|c| &mut c.command);
+                for text in turn.summary.iter_mut().chain(commands) {
+                    if let Some((end, _)) = text.char_indices().nth(OPENING_CHARS) {
+                        text.truncate(end);
+                    }
                 }
             }
         }

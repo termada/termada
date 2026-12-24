@@ -131,6 +131,48 @@ fn a_window_gets_a_turns_file_counts_and_not_the_list() {
 }
 
 #[test]
+fn a_window_gets_the_opening_of_older_turns_last_messages() {
+    let d = Daemon::start();
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Client::ready(&d.sock());
+    let pane = open(&mut c, dir.path(), common::STAND_IN);
+    let session = c.snapshot().1.session_in(pane).unwrap().id;
+    let said = "é".repeat(5000);
+    for prompt in ["first", "second", "third"] {
+        for event in ["UserPromptSubmit", "Stop"] {
+            claude_hook(
+                &d,
+                pane,
+                &json!({
+                    "session_id": "s1",
+                    "hook_event_name": event,
+                    "cwd": dir.path(),
+                    "prompt": prompt,
+                    "last_assistant_message": said,
+                }),
+            );
+        }
+    }
+    c.wait_model(Duration::from_secs(5), |m| {
+        let turns = m.turns_of(session);
+        turns.len() == 3 && turns.iter().all(|t| t.ended_ms.is_some())
+    });
+    let model = match c.query(Query::Model) {
+        Ok(QueryReply::Model { model, .. }) => model,
+        other => panic!("model expected, got {other:?}"),
+    };
+    let chars: Vec<usize> = model
+        .turns_of(session)
+        .iter()
+        .map(|t| t.summary.as_ref().unwrap().chars().count())
+        .collect();
+    assert_eq!(chars, [5000, 5000, 200]);
+    let listed = common::ok(common::termada(d.path(), &["turn", "list", "--json"]));
+    let listed: Vec<serde_json::Value> = serde_json::from_str(&listed).unwrap();
+    assert!(listed.iter().all(|t| t["summary"] == said.as_str()));
+}
+
+#[test]
 fn turn_list_and_diff() {
     let f = finished_turn();
     let home = f.d.path();

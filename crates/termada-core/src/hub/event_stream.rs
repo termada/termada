@@ -77,7 +77,7 @@ pub(super) fn model_for(minor: u16, model: Arc<termada_proto::Model>) -> termada
     if minor < termada_proto::TURN_FILES_MINOR {
         return model;
     }
-    model.without_file_lists()
+    model.for_client()
 }
 
 /// Ends a client's event stream on a store error, telling it why.

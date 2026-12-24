@@ -113,8 +113,8 @@ pub fn run(cmd: TurnCmd) -> anyhow::Result<()> {
     }
 }
 
-/// `turns` with the files each changed, which the daemon sends only for the
-/// turns asked for.
+/// `turns` whole, with the files each changed and all their text, which the
+/// daemon sends only for the turns asked for.
 pub(crate) fn with_files(client: &mut Client, turns: &[&Turn]) -> anyhow::Result<Vec<Turn>> {
     if client.server_minor() < TURN_FILES_MINOR {
         return Ok(turns.iter().map(|&turn| turn.clone()).collect());
