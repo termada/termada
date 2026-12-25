@@ -628,6 +628,12 @@ fn run_daemon() -> anyhow::Result<()> {
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .init();
+    #[cfg(target_os = "linux")]
+    match termada_keeper::stay_in_memory() {
+        Ok(true) => tracing::info!("the daemon stays out of swap"),
+        Ok(false) => tracing::info!("the daemon may be swapped out: lingering is off"),
+        Err(e) => tracing::info!(error = %e, "the daemon may be swapped out"),
+    }
     let paths = termada_core::Paths::resolve()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

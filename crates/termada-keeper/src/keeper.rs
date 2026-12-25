@@ -67,6 +67,9 @@ impl Keeper {
     fn start(spec: &KeeperSpec) -> io::Result<Self> {
         sys::new_session()?;
         sys::ignore_hangups();
+        // A pane is worth more than where its memory may go.
+        #[cfg(target_os = "linux")]
+        let _ = crate::memory::leave_daemon();
         let listener = bind(&spec.socket)?;
         let plan = sys::ExecPlan::new(&spec.cwd, &spec.argv)?;
         let (master, child) = sys::fork_pty(&plan, spec.cols, spec.rows)?;

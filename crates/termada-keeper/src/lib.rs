@@ -18,6 +18,8 @@
 mod keeper;
 #[cfg(unix)]
 mod link;
+#[cfg(target_os = "linux")]
+mod memory;
 mod ring;
 #[cfg(unix)]
 mod sys;
@@ -33,6 +35,8 @@ pub use link::{
     Adopted, Handle, KeeperLink, Master, WakeReader, WakeWriter, adopt, handle_of, resize,
     spawn_detached, wake_pair,
 };
+#[cfg(target_os = "linux")]
+pub use memory::stay_in_memory;
 #[cfg(unix)]
 pub use sys::{
     Ready, end_on_closed_output, foreground_pgid, new_session, poll_io, set_nonblocking,
