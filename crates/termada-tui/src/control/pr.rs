@@ -820,19 +820,9 @@ pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -
                     }
                 }
                 PrScrollTarget::Code => {
-                    let page = pr_draw::code_page_height(view, area, &panel, &pr_tab);
-                    if let Some(code) = view
-                        .panel_mut()
-                        .and_then(|p| p.pr.as_mut())
-                        .map(|t| &mut t.code)
-                    {
-                        let max_scroll = code.rows.len().saturating_sub(page);
-                        scroll_value(&mut code.scroll, step, max_scroll);
-                        if code.cursor < code.scroll {
-                            code.move_to(code.scroll, page);
-                        } else if code.cursor >= code.scroll + page {
-                            code.move_to(code.scroll + page - 1, page);
-                        }
+                    let (scroll, cursor) = pr_draw::code_wheel(view, area, &panel, &pr_tab, step);
+                    if let Some(t) = view.panel_mut().and_then(|p| p.pr.as_mut()) {
+                        t.code.move_to_with_scroll(cursor, scroll);
                     }
                 }
                 PrScrollTarget::CodeTree => {
