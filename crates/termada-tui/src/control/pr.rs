@@ -20,8 +20,8 @@ use crate::draw::panel::pr::{
 };
 use crate::menu::MenuTarget;
 use crate::panel::{
-    FeedbackItem, FeedbackKind, PanelTab, PrCodeRow, PrConfirm, PrPrimaryControl, PrSubTab, PrTab,
-    allowed_methods, merge_warning, primary_control, selected_merge_method,
+    FeedbackItem, FeedbackKind, Panel, PanelTab, PrCodeRow, PrConfirm, PrPrimaryControl, PrSubTab,
+    PrTab, allowed_methods, merge_warning, primary_control, selected_merge_method,
 };
 use crate::view::{ClientView, Overlay};
 
@@ -389,6 +389,7 @@ pub fn on_diff_reply(
         },
     };
     pr_tab.code.show(reply);
+    pr_tab.code.colour_near();
 }
 
 /// Fetches `Query::PullRequestDiff` when the `Code` sub-tab has not loaded yet.
@@ -401,17 +402,41 @@ fn ensure_diff(view: &mut ClientView, pane: PaneId) -> Vec<Effect> {
             if t.code.reply.is_some() || t.code.loading {
                 return None;
             }
-            if !t.url.is_empty() {
-                Some(t.url.clone())
-            } else {
-                current_reply(view, p).and_then(|r| r.pr.as_ref().map(|pr| pr.url.clone()))
-            }
+            Some(shown_url(view, p, t))
         })
         .filter(|u| !u.is_empty());
     let Some(url) = url else {
         return Vec::new();
     };
     fetch_diff(view, pane, url)
+}
+
+/// Fetches the pull request shown again, and its diff while `Code` shows it.
+fn refresh(view: &mut ClientView, pane: PaneId) -> Vec<Effect> {
+    let Some(panel) = view.panel() else {
+        return Vec::new();
+    };
+    let Some(tab) = panel.pr.as_ref() else {
+        return Vec::new();
+    };
+    let url = tab.url.clone();
+    let diff_url = (tab.sub_tab == PrSubTab::Code).then(|| shown_url(view, panel, tab));
+    let mut effects = fetch_pr(view, pane, url);
+    if let Some(diff_url) = diff_url {
+        effects.extend(fetch_diff(view, pane, diff_url));
+    }
+    effects
+}
+
+/// The URL of the pull request `tab` shows, or empty while it is not known.
+fn shown_url(view: &ClientView, panel: &Panel, tab: &PrTab) -> String {
+    if tab.url.is_empty() {
+        current_reply(view, panel)
+            .and_then(|r| r.pr.as_ref().map(|pr| pr.url.clone()))
+            .unwrap_or_default()
+    } else {
+        tab.url.clone()
+    }
 }
 
 /// Unconditionally fetches `Query::PullRequestDiff` for `url`.
@@ -467,7 +492,7 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
     if panel.pr.as_ref()?.checks.is_some() {
         return Some(super::checks::key(view, key));
     }
-    let pr_tab = panel.pr.clone()?;
+    let pr_tab = panel.pr.as_ref()?;
     let sub_tab = pr_tab.sub_tab;
 
     if pr_tab.confirm.is_some() {
@@ -534,22 +559,7 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
         KeyCode::Char('[') => return Some(step_pr(view, pane, -1)),
         KeyCode::Char(']') => return Some(step_pr(view, pane, 1)),
         KeyCode::Char('r') if !ctrl => {
-            let diff_url = if sub_tab == PrSubTab::Code {
-                if !pr_tab.url.is_empty() {
-                    pr_tab.url.clone()
-                } else {
-                    current_reply(view, panel)
-                        .and_then(|r| r.pr.as_ref().map(|pr| pr.url.clone()))
-                        .unwrap_or_default()
-                }
-            } else {
-                String::new()
-            };
-            let mut effects = fetch_pr(view, pane, pr_tab.url);
-            if sub_tab == PrSubTab::Code {
-                effects.extend(fetch_diff(view, pane, diff_url));
-            }
-            return Some(effects);
+            return Some(refresh(view, pane));
         }
         KeyCode::Char('m') if !ctrl => {
             ask_merge(view, pane);
@@ -567,7 +577,7 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
         }
         KeyCode::Char('o') if !ctrl => return Some(open_browser(view).into_iter().collect()),
         KeyCode::Char('e') if !ctrl => {
-            let (scope, count) = pr_draw::current_details_count(view, panel, &pr_tab);
+            let (scope, count) = pr_draw::current_details_count(view, panel, pr_tab);
             if let Some(t) = view.panel_mut().and_then(|p| p.pr.as_mut()) {
                 t.toggle_all_details(scope, count);
             }
@@ -578,7 +588,7 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
 
     match sub_tab {
         PrSubTab::Summary => {
-            let (max_scroll, page) = pr_draw::summary_scroll_bounds(view, area, panel, &pr_tab);
+            let (max_scroll, page) = pr_draw::summary_scroll_bounds(view, area, panel, pr_tab);
             let delta = match key.code {
                 KeyCode::Down | KeyCode::Char('j') if !ctrl => Some(1isize),
                 KeyCode::Up | KeyCode::Char('k') if !ctrl => Some(-1isize),
@@ -612,7 +622,7 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
         PrSubTab::Timeline => {
             let visible = pr_tab.visible_indices();
             let last = visible.len().saturating_sub(1);
-            let (max_scroll, page) = pr_draw::detail_scroll_bounds(view, area, panel, &pr_tab);
+            let (max_scroll, page) = pr_draw::detail_scroll_bounds(view, area, panel, pr_tab);
             match key.code {
                 KeyCode::Down | KeyCode::Char('j') if !ctrl => {
                     if let Some(t) = view.panel_mut().and_then(|p| p.pr.as_mut())
@@ -699,8 +709,7 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
                 }
                 return Some(Vec::new());
             }
-            let panel_snap = panel.clone();
-            let page = pr_draw::code_page_height(view, area, &panel_snap, &pr_tab);
+            let page = pr_draw::code_page_height(view, area, panel, pr_tab);
             let half = (page / 2).max(1);
             let last = pr_tab.code.rows.len().saturating_sub(1);
             let move_target = match key.code {
@@ -723,7 +732,7 @@ pub fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Option<Vec<Effe
             };
             if let Some(target) = move_target {
                 let target = target.min(last);
-                let scroll = pr_draw::code_scroll_to_fit(view, area, &panel_snap, &pr_tab, target);
+                let scroll = pr_draw::code_scroll_to_fit(view, area, panel, pr_tab, target);
                 if let Some(code) = view
                     .panel_mut()
                     .and_then(|p| p.pr.as_mut())
@@ -775,10 +784,10 @@ pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -
     {
         return super::checks::mouse(view, area, at, kind);
     }
-    let Some(panel) = view.panel().cloned() else {
+    let Some(panel) = view.panel() else {
         return Vec::new();
     };
-    let Some(pr_tab) = panel.pr.clone() else {
+    let Some(pr_tab) = panel.pr.as_ref() else {
         return Vec::new();
     };
     let pane = panel.pane;
@@ -790,10 +799,9 @@ pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -
             } else {
                 isize::try_from(WHEEL).unwrap_or(3)
             };
-            match pr_draw::scroll_target(view, area, &panel, &pr_tab, at) {
+            match pr_draw::scroll_target(view, area, panel, pr_tab, at) {
                 PrScrollTarget::Summary => {
-                    let (max_scroll, _) =
-                        pr_draw::summary_scroll_bounds(view, area, &panel, &pr_tab);
+                    let (max_scroll, _) = pr_draw::summary_scroll_bounds(view, area, panel, pr_tab);
                     if let Some(t) = view.panel_mut().and_then(|p| p.pr.as_mut()) {
                         scroll_value(&mut t.summary_scroll, step, max_scroll);
                     }
@@ -813,14 +821,13 @@ pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -
                     }
                 }
                 PrScrollTarget::Detail => {
-                    let (max_scroll, _) =
-                        pr_draw::detail_scroll_bounds(view, area, &panel, &pr_tab);
+                    let (max_scroll, _) = pr_draw::detail_scroll_bounds(view, area, panel, pr_tab);
                     if let Some(t) = view.panel_mut().and_then(|p| p.pr.as_mut()) {
                         scroll_value(&mut t.detail_scroll, step, max_scroll);
                     }
                 }
                 PrScrollTarget::Code => {
-                    let page = pr_draw::code_page_height(view, area, &panel, &pr_tab);
+                    let page = pr_draw::code_page_height(view, area, panel, pr_tab);
                     if let Some(code) = view
                         .panel_mut()
                         .and_then(|p| p.pr.as_mut())
@@ -836,7 +843,7 @@ pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -
                     }
                 }
                 PrScrollTarget::CodeTree => {
-                    let max_scroll = pr_draw::code_tree_max_scroll(view, area, &panel, &pr_tab);
+                    let max_scroll = pr_draw::code_tree_max_scroll(view, area, panel, pr_tab);
                     if let Some(code) = view
                         .panel_mut()
                         .and_then(|p| p.pr.as_mut())
@@ -849,10 +856,12 @@ pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -
             Vec::new()
         }
         MouseKind::Down(MouseButton::Left) => {
+            let hit = pr_draw::hit(view, area, panel, pr_tab, at);
+            let page = pr_draw::code_page_height(view, area, panel, pr_tab);
             if let Some(p) = view.panel_mut() {
                 p.focused = true;
             }
-            match pr_draw::hit(view, area, &panel, &pr_tab, at) {
+            match hit {
                 PrHit::OpenBrowser => pr_url_for(view).map(Effect::Open).into_iter().collect(),
                 PrHit::OpenItem => open_browser(view).into_iter().collect(),
                 PrHit::Check(target) => super::checks::open(view, target),
@@ -914,20 +923,7 @@ pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -
                     );
                     Vec::new()
                 }
-                PrHit::Refresh => {
-                    let mut effects = fetch_pr(view, pane, pr_tab.url.clone());
-                    if pr_tab.sub_tab == PrSubTab::Code {
-                        let url = if !pr_tab.url.is_empty() {
-                            pr_tab.url
-                        } else {
-                            current_reply(view, &panel)
-                                .and_then(|r| r.pr.as_ref().map(|pr| pr.url.clone()))
-                                .unwrap_or_default()
-                        };
-                        effects.extend(fetch_diff(view, pane, url));
-                    }
-                    effects
-                }
+                PrHit::Refresh => refresh(view, pane),
                 PrHit::SubTab(sub) => set_sub_tab(view, pane, sub),
                 PrHit::Checkbox(i) => {
                     if let Some(t) = view.panel_mut().and_then(|p| p.pr.as_mut()) {
@@ -959,7 +955,6 @@ pub fn mouse(view: &mut ClientView, area: Rect, at: Position, kind: MouseKind) -
                     Vec::new()
                 }
                 PrHit::Code(hit) => {
-                    let page = pr_draw::code_page_height(view, area, &panel, &pr_tab);
                     if let Some(code) = view
                         .panel_mut()
                         .and_then(|p| p.pr.as_mut())

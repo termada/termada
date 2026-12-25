@@ -183,8 +183,12 @@ impl PrCodeRow {
     }
 }
 
-/// Maximum diff lines syntax-highlighted for one PR diff to keep large diffs instant.
+/// Most diff lines of one file that get syntax colours.
 const MAX_HIGHLIGHT_LINES: usize = 5_000;
+
+/// Rows from the top shown whose files get syntax colours: more than any
+/// screen is tall, so scrolling meets code already coloured.
+const COLOUR_ROWS: usize = 200;
 
 /// Diff viewer state for the PR Preview `Code` sub-tab.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -219,8 +223,7 @@ pub struct PrCodeState {
 
 impl PrCodeState {
     /// Applies a loaded [`DiffReply`], auto-folds lockfiles/deleted/massive
-    /// files on first load, highlights only unfolded files (lazily highlighting
-    /// folded files when expanded), and rebuilds flattened rows.
+    /// files on first load, and rebuilds flattened rows.
     pub fn show(&mut self, reply: DiffReply) {
         self.loading = false;
         let first_load = self.reply.is_none();
@@ -231,30 +234,23 @@ impl PrCodeState {
                 }
             }
         }
-        self.tones = highlight_unfolded(&reply, &self.folded);
+        self.tones = vec![Vec::new(); reply.view.files.len()];
         self.reply = Some(reply);
         self.relayout();
     }
 
-    /// Highlights file `fi` lazily on first expansion if not yet highlighted.
-    fn ensure_highlighted(&mut self, fi: usize) {
-        let Some(reply) = self.reply.as_ref().filter(|r| r.problem.is_none()) else {
+    /// Colours the files with rows near the top shown that have no colours yet.
+    pub fn colour_near(&mut self) {
+        let Some(reply) = self.reply.as_ref() else {
             return;
         };
-        let Some(file) = reply.view.files.get(fi) else {
-            return;
-        };
-        if file.binary || file.hunks.is_empty() {
-            return;
+        for row in self.rows.iter().skip(self.scroll).take(COLOUR_ROWS) {
+            if let PrCodeRow::Hunk { file, .. } | PrCodeRow::Line { file, .. } = *row
+                && self.tones[file].is_empty()
+            {
+                self.tones[file] = highlight_file(&reply.view.files[file]);
+            }
         }
-        if self.tones.len() < reply.view.files.len() {
-            self.tones.resize_with(reply.view.files.len(), Vec::new);
-        }
-        if !self.tones[fi].is_empty() {
-            return;
-        }
-        let mut budget = MAX_HIGHLIGHT_LINES;
-        self.tones[fi] = highlight_file(file, &mut budget);
     }
 
     /// True when `file` matches the active path filter (always true when empty).
@@ -384,9 +380,7 @@ impl PrCodeState {
         else {
             return;
         };
-        if self.folded.remove(&path) {
-            self.ensure_highlighted(fi);
-        } else {
+        if !self.folded.remove(&path) {
             self.folded.insert(path);
         }
         self.relayout();
@@ -414,7 +408,6 @@ impl PrCodeState {
         };
         let now_viewed = if self.viewed.remove(&path) {
             self.folded.remove(&path);
-            self.ensure_highlighted(fi);
             false
         } else {
             self.viewed.insert(path.clone());
@@ -457,9 +450,6 @@ impl PrCodeState {
         }
         if self.all_folded() {
             self.folded = self.viewed.clone();
-            if let Some(reply) = self.reply.as_ref() {
-                self.tones = highlight_unfolded(reply, &self.folded);
-            }
         } else {
             self.folded = reply.view.files.iter().map(|f| f.path.clone()).collect();
         }
@@ -477,7 +467,6 @@ impl PrCodeState {
             .map(|f| f.path.clone())
             && self.folded.remove(&path)
         {
-            self.ensure_highlighted(fi);
             self.relayout();
         }
         self.jump_to_file(fi);
@@ -876,49 +865,22 @@ fn confirm_still_valid(confirm: &PrConfirm, pr: &PullRequest) -> bool {
     }
 }
 
-fn highlight_file(file: &termada_proto::DiffFile, budget: &mut usize) -> Vec<Vec<Vec<ToneSpan>>> {
-    if file.binary || *budget == 0 {
-        return Vec::new();
-    }
+/// The tones of each line of `file`, by hunk, up to [`MAX_HIGHLIGHT_LINES`].
+fn highlight_file(file: &termada_proto::DiffFile) -> Vec<Vec<Vec<ToneSpan>>> {
+    let mut left = MAX_HIGHLIGHT_LINES;
     file.hunks
         .iter()
         .map(|hunk| {
-            if *budget == 0 || hunk.lines.is_empty() {
+            left = left.saturating_sub(hunk.lines.len());
+            if left == 0 {
                 return Vec::new();
             }
-            if hunk.lines.len() > *budget {
-                *budget = 0;
-                return Vec::new();
-            }
-            *budget -= hunk.lines.len();
             let mut text = String::new();
             for line in &hunk.lines {
                 text.push_str(line.text.strip_suffix('\r').unwrap_or(&line.text));
                 text.push('\n');
             }
             termada_review::highlight::tones(&file.path, &text)
-        })
-        .collect()
-}
-
-fn highlight_unfolded(
-    reply: &DiffReply,
-    folded: &BTreeSet<PathBuf>,
-) -> Vec<Vec<Vec<Vec<ToneSpan>>>> {
-    if reply.problem.is_some() {
-        return Vec::new();
-    }
-    let mut budget = MAX_HIGHLIGHT_LINES;
-    reply
-        .view
-        .files
-        .iter()
-        .map(|file| {
-            if folded.contains(&file.path) {
-                Vec::new()
-            } else {
-                highlight_file(file, &mut budget)
-            }
         })
         .collect()
 }

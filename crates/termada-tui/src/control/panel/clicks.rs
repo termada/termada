@@ -12,7 +12,7 @@ pub(in crate::control) fn mouse(
 ) -> Vec<Effect> {
     let mut effects = panel_mouse(view, area, at, kind);
     effects.extend(ask_lines(view));
-    effects.extend(ask_tones(view));
+    effects.extend(colour(view));
     effects
 }
 

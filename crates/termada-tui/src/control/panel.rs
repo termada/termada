@@ -33,7 +33,12 @@ pub(super) use keys::*;
 /// How often an open panel asks again.
 pub const REFRESH_MS: i64 = 2_000;
 
-/// How long an unanswered query holds back the next one.
+/// How many times as long as its last answer took an open panel waits
+/// before asking again, so a huge worktree is not compared without pause.
+const REST: i64 = 10;
+
+/// How long an unanswered query holds back the next one, and the longest
+/// wait between questions.
 const STALE_MS: i64 = 10_000;
 
 /// Columns one sideways step moves.
@@ -689,7 +694,8 @@ pub fn panel_event(view: &mut ClientView, event: &Event) -> Vec<Effect> {
     effects
 }
 
-/// Asks again every [`REFRESH_MS`] while the panel is drawn in `area`,
+/// Asks again every [`REFRESH_MS`], or less often when answers are slow
+/// ([`REST`]), while the panel is drawn in `area`,
 /// unless a query is still out or the turn shown has ended (its
 /// checkpoints never change). A panel hidden over the panes waits until it
 /// shows again.
@@ -721,7 +727,8 @@ pub fn panel_tick(view: &mut ClientView, area: Rect) -> Vec<Effect> {
                 .is_some_and(|s| view.model.turns_of(s.id).into_iter().all(ended)),
             _ => false,
         };
-    let due = since >= REFRESH_MS && (!panel.loading || since >= STALE_MS);
+    let every = (panel.took_ms * REST).clamp(REFRESH_MS, STALE_MS);
+    let due = since >= every && (!panel.loading || since >= STALE_MS);
     if due && !settled {
         ask(view)
     } else {

@@ -47,7 +47,8 @@ its latest turn again. A turn picked from the turn list stays while it
 changed the worktree. Uncommitted and Changes vs base stay as they are,
 showing that worktree's, and staging works on it. The turn list names a turn's worktree when it is not the one shown.
 
-The diff refreshes every 2 seconds, and at once when a turn ends. Code is
+The diff refreshes every 2 seconds, or up to every 10 when a worktree is
+slow to compare, and at once when a turn ends. Code is
 coloured once the plain diff is up, using the terminal's own 16 colours;
 files over 1 MiB, binary files, and unknown kinds stay plain. A turn's
 header shows the newest test and lint result from the commands Claude ran
