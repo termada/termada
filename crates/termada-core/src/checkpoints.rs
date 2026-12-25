@@ -186,10 +186,9 @@ fn work(objects: &Path, jobs: &mpsc::Receiver<Job>, facts: &Facts) {
                     .spawn(move || {
                         // Files still waiting to be removed would count as
                         // over the cap, and drop checkpoints for nothing.
-                        if !repack(&objects, &kept, &dropped, read, &queue) {
+                        let Some(size) = repack(&objects, &kept, &dropped, read, &queue) else {
                             return;
-                        }
-                        let size = size_of(&objects);
+                        };
                         if size > cap_bytes {
                             tracing::info!(size, cap_bytes, "checkpoints over the size cap");
                             let _ = facts.send(Fact::OverCap);
@@ -274,15 +273,17 @@ fn starts(turn: TurnId, taken: Vec<Checkpoint>, failed: bool) -> Vec<Event> {
 /// Repacks each object folder the checkpoints use, keeping the `kept`
 /// commits, read at `read`. A worktree that no longer opens is skipped;
 /// its folder is left as it is unless another worktree of the repository
-/// opens. Whether every folder's old files went; those that stay go with a
-/// later repack.
+/// opens. Returns the bytes those folders take, or `None` when some old
+/// files stay for a later repack. Other folders do not count: dropping
+/// checkpoints cannot make them smaller.
 fn repack(
     objects: &Path,
     kept: &[Checkpoint],
     dropped: &[Checkpoint],
     read: SystemTime,
     queue: &mpsc::Sender<Job>,
-) -> bool {
+) -> Option<u64> {
+    remove_read(objects);
     let mut folder_of: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
     // Each folder, a top that opens it, and the commits it keeps.
     let mut folders: BTreeMap<PathBuf, (PathBuf, Vec<String>)> = BTreeMap::new();
@@ -305,8 +306,8 @@ fn repack(
         }
     }
     let mut complete = true;
-    for (folder, (top, commits)) in folders {
-        let packed = match checkpoint::pack(&top, objects, &commits) {
+    for (folder, (top, commits)) in &folders {
+        let packed = match checkpoint::pack(top, objects, commits) {
             Ok(packed) => packed,
             Err(e) => {
                 tracing::warn!(folder = %folder.display(), error = %e, "checkpoints not repacked");
@@ -316,14 +317,22 @@ fn repack(
         };
         let (done, retired) = mpsc::channel();
         // Another repository can have taken the worktree's place meanwhile.
-        complete &= packed.folder() == folder
+        complete &= packed.folder() == *folder
             && queue.send(Job::Retire { packed, read, done }).is_ok()
             && retired.recv().unwrap_or(false);
     }
-    complete
+    complete.then(|| folders.keys().map(|f| size_of(f)).sum())
 }
 
-/// Bytes of every file under `dir`.
+/// Removes what diffs read, in every repository's folder. What stays
+/// because a diff is writing meanwhile goes the next time.
+fn remove_read(objects: &Path) {
+    for folder in std::fs::read_dir(objects).into_iter().flatten().flatten() {
+        let _ = std::fs::remove_dir_all(folder.path().join(checkpoint::READ));
+    }
+}
+
+/// Bytes of every file under `dir`, without what diffs read.
 fn size_of(dir: &Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
@@ -331,6 +340,7 @@ fn size_of(dir: &Path) -> u64 {
     entries
         .flatten()
         .map(|e| match e.file_type() {
+            Ok(_) if e.file_name() == checkpoint::READ => 0,
             Ok(t) if t.is_dir() => size_of(&e.path()),
             Ok(_) => e.metadata().map_or(0, |m| m.len()),
             Err(_) => 0,

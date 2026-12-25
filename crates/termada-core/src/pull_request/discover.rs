@@ -182,13 +182,8 @@ pub(crate) fn startup_backfill(model: &Model, now_ms: i64) -> Vec<PrVerify> {
         let Some(session) = model.sessions.get(&pane.session) else {
             continue;
         };
-        let mut turns: Vec<&termada_proto::Turn> = model
-            .turns
-            .values()
-            .filter(|t| t.session == session.id)
-            .filter(|t| t.ended_ms.unwrap_or(t.started_ms) >= cutoff)
-            .collect();
-        turns.sort_unstable_by_key(|b| std::cmp::Reverse(b.number));
+        let recent = |t: &&termada_proto::Turn| t.ended_ms.unwrap_or(t.started_ms) >= cutoff;
+        let turns = model.turns_of(session.id).into_iter().filter(recent);
         let mut seen_commits: HashSet<(PathBuf, String, String)> = HashSet::new();
         for turn in turns {
             let window_end_ms = turn.ended_ms.unwrap_or(turn.started_ms);
@@ -512,32 +507,29 @@ mod tests {
 
         // The turn's own worktree is still useful. A mention is not ownership.
         let turn_id = TurnId::new();
-        model.turns.insert(
-            turn_id,
-            Turn {
-                id: turn_id,
-                session: idle_session,
-                number: 1,
-                agent_turn_id: None,
-                prompt: None,
-                started_ms: 1,
-                ended_ms: Some(2),
-                outcome: Some(TurnOutcome::Finished),
-                summary: Some("Reviewed #159 and https://github.com/acme/app/pull/161.".into()),
-                places: vec![TurnPlace {
-                    top: extra_repo.clone(),
-                    start: None,
-                    end: None,
-                    files: None,
-                    counts: None,
-                }],
-                authored: vec![extra_repo.join("src/lib.rs")],
-                checks: Vec::new(),
-                changes_unavailable: false,
-                restored: None,
-                source: Default::default(),
-            },
-        );
+        model.turns.insert(Turn {
+            id: turn_id,
+            session: idle_session,
+            number: 1,
+            agent_turn_id: None,
+            prompt: None,
+            started_ms: 1,
+            ended_ms: Some(2),
+            outcome: Some(TurnOutcome::Finished),
+            summary: Some("Reviewed #159 and https://github.com/acme/app/pull/161.".into()),
+            places: vec![TurnPlace {
+                top: extra_repo.clone(),
+                start: None,
+                end: None,
+                files: None,
+                counts: None,
+            }],
+            authored: vec![extra_repo.join("src/lib.rs")],
+            checks: Vec::new(),
+            changes_unavailable: false,
+            restored: None,
+            source: Default::default(),
+        });
         let turn_event = EventEnvelope {
             seq: 2,
             at_ms: 2,
@@ -556,7 +548,7 @@ mod tests {
         peer.session = active_session;
         peer.authored.clear();
         let peer_id = peer.id;
-        model.turns.insert(peer_id, peer);
+        model.turns.insert(peer);
         let work = branch_discovery_for_events(&model, std::slice::from_ref(&turn_event));
         let [PrVerify::Branches(dirs)] = work.as_slice() else {
             panic!("expected one batch")
@@ -708,59 +700,53 @@ mod tests {
         };
         let now = 200_000_000_000i64;
         let old_turn_id = TurnId::new();
-        model.turns.insert(
-            old_turn_id,
-            Turn {
-                id: old_turn_id,
-                session: session_a,
-                number: 1,
-                agent_turn_id: None,
-                prompt: None,
-                started_ms: now - STARTUP_LOOKBACK_MS - 10_000,
-                ended_ms: Some(now - STARTUP_LOOKBACK_MS - 5_000),
-                outcome: Some(TurnOutcome::Finished),
-                summary: Some("Old https://github.com/acme/app/pull/1".into()),
-                places: vec![TurnPlace {
-                    top: worktree.clone(),
-                    start: Some(cp(&worktree, "0000000")),
-                    end: Some(cp(&worktree, "0000001")),
-                    files: None,
-                    counts: None,
-                }],
-                authored: Vec::new(),
-                checks: Vec::new(),
-                changes_unavailable: false,
-                restored: None,
-                source: Default::default(),
-            },
-        );
+        model.turns.insert(Turn {
+            id: old_turn_id,
+            session: session_a,
+            number: 1,
+            agent_turn_id: None,
+            prompt: None,
+            started_ms: now - STARTUP_LOOKBACK_MS - 10_000,
+            ended_ms: Some(now - STARTUP_LOOKBACK_MS - 5_000),
+            outcome: Some(TurnOutcome::Finished),
+            summary: Some("Old https://github.com/acme/app/pull/1".into()),
+            places: vec![TurnPlace {
+                top: worktree.clone(),
+                start: Some(cp(&worktree, "0000000")),
+                end: Some(cp(&worktree, "0000001")),
+                files: None,
+                counts: None,
+            }],
+            authored: Vec::new(),
+            checks: Vec::new(),
+            changes_unavailable: false,
+            restored: None,
+            source: Default::default(),
+        });
         let turn_id = TurnId::new();
-        model.turns.insert(
-            turn_id,
-            Turn {
-                id: turn_id,
-                session: session_a,
-                number: 2,
-                agent_turn_id: None,
-                prompt: None,
-                started_ms: now - 2_000,
-                ended_ms: Some(now - 1_000),
-                outcome: Some(TurnOutcome::Finished),
-                summary: Some("Merged https://github.com/acme/app/pull/42".into()),
-                places: vec![TurnPlace {
-                    top: worktree.clone(),
-                    start: Some(cp(&worktree, "1111111")),
-                    end: Some(cp(&worktree, "2222222")),
-                    files: None,
-                    counts: None,
-                }],
-                authored: Vec::new(),
-                checks: Vec::new(),
-                changes_unavailable: false,
-                restored: None,
-                source: Default::default(),
-            },
-        );
+        model.turns.insert(Turn {
+            id: turn_id,
+            session: session_a,
+            number: 2,
+            agent_turn_id: None,
+            prompt: None,
+            started_ms: now - 2_000,
+            ended_ms: Some(now - 1_000),
+            outcome: Some(TurnOutcome::Finished),
+            summary: Some("Merged https://github.com/acme/app/pull/42".into()),
+            places: vec![TurnPlace {
+                top: worktree.clone(),
+                start: Some(cp(&worktree, "1111111")),
+                end: Some(cp(&worktree, "2222222")),
+                files: None,
+                counts: None,
+            }],
+            authored: Vec::new(),
+            checks: Vec::new(),
+            changes_unavailable: false,
+            restored: None,
+            source: Default::default(),
+        });
 
         let work = startup_backfill(&model, now);
         assert!(work.contains(&PrVerify::Commit {
@@ -788,7 +774,7 @@ mod tests {
         let mut other = model.turns[&turn_id].clone();
         other.id = other_id;
         other.session = session_b;
-        model.turns.insert(other_id, other);
+        model.turns.insert(other);
         assert!(startup_backfill(&model, now).is_empty());
 
         // A later move by the remaining session identifies just the new tip.

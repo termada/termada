@@ -76,10 +76,10 @@ impl App {
             .collect();
         let machines = self
             .machines
-            .iter_mut()
+            .iter()
             .filter(|m| !m.model.workspaces.is_empty())
             .map(|m| {
-                let model = last_screens::with_turns(&mut m.model, &shown);
+                let model = last_screens::with_turns(&m.model, &shown);
                 (m.target.name().to_owned(), model)
             })
             .collect();

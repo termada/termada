@@ -43,6 +43,7 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 termada-fake-s3.workspace = true
 rusqlite.workspace = true
+zstd.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 rustix.workspace = true
