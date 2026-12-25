@@ -2,7 +2,9 @@
 //! object directory Termada owns, without touching the user's branch,
 //! index, stash, refs, or object store.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
@@ -70,6 +72,15 @@ impl Repo {
         std::fs::write(objects.join("info/alternates"), checkpoints)?;
         Ok(Self { objects, ..self })
     }
+
+    /// An index of the worktree's untracked files as a diff last read them,
+    /// so the next one reads only those that changed.
+    fn untracked_read(&self) -> PathBuf {
+        let mut hasher = DefaultHasher::new();
+        self.top.hash(&mut hasher);
+        self.objects
+            .join(format!("untracked-{:016x}", hasher.finish()))
+    }
 }
 
 /// Captures the worktree `dir` is in as a commit whose parent is `HEAD`,
@@ -77,7 +88,7 @@ impl Repo {
 pub fn capture(dir: &Path, objects_root: &Path) -> Result<Capture, GitError> {
     let repo = open(dir, objects_root)?;
     let head = current_head(&repo.top)?;
-    let (commit, skipped) = with_worktree_index(&repo, head.as_deref(), |env| {
+    let (commit, skipped) = with_worktree_index(&repo, head.as_deref(), None, |env| {
         let tree = text(&run(&repo.top, &["write-tree"], env, None)?);
         let mut args = vec!["commit-tree", tree.as_str(), "-m", "termada checkpoint"];
         if let Some(head) = &head {
@@ -158,7 +169,7 @@ pub fn worktree_diff(
     objects_root: &Path,
     from: Option<&str>,
     hide_whitespace: bool,
-    pick: impl FnOnce(&[Listed]) -> Vec<PathBuf>,
+    pick: impl Fn(&[Listed]) -> Vec<PathBuf>,
 ) -> Result<WorktreeDiff, GitError> {
     let repo = open(dir, objects_root)?.for_reading()?;
     let head = current_head(&repo.top)?;
@@ -172,9 +183,18 @@ pub fn worktree_diff(
             Some(b""),
         )?),
     };
-    let ((files, text), skipped) = with_worktree_index(&repo, head.as_deref(), |env| {
-        let sides = ["--cached", from.as_str()];
-        listed_and_picked(&repo.top, env, &sides, hide_whitespace, pick)
+    let read = repo.untracked_read();
+    let diff = || {
+        with_worktree_index(&repo, head.as_deref(), Some(&read), |env| {
+            let sides = ["--cached", from.as_str()];
+            listed_and_picked(&repo.top, env, &sides, hide_whitespace, &pick)
+        })
+    };
+    let ((files, text), skipped) = diff().or_else(|_| {
+        // The contents read before may have been removed meanwhile.
+        open(dir, objects_root)?.for_reading()?;
+        remove(&read)?;
+        diff()
     })?;
     Ok(WorktreeDiff {
         top: repo.top,
@@ -460,7 +480,7 @@ pub fn differing(
     let repo = open(top, objects_root)?;
     let head = current_head(&repo.top)?;
     let names = path_args(paths);
-    let (out, skipped) = with_worktree_index(&repo, head.as_deref(), |env| {
+    let (out, skipped) = with_worktree_index(&repo, head.as_deref(), None, |env| {
         let mut args = vec!["diff", "--cached", "--name-only", "-z"];
         args.extend(DIFF_OPTIONS);
         args.extend([commit, "--"]);
@@ -855,14 +875,17 @@ fn path_args(paths: &[PathBuf]) -> Vec<String> {
 /// Builds a temporary index of the worktree (`HEAD`, tracked changes, and
 /// untracked files within the limit), runs `then` with git's environment
 /// pointing at it, and removes it whatever happened. Returns what `then`
-/// returned and the untracked files left out.
+/// returned and the untracked files left out. `read` is where a diff keeps
+/// [`Repo::untracked_read`]; a capture passes none, since [`prune`] may
+/// remove contents that only such an index names.
 fn with_worktree_index<T>(
     repo: &Repo,
     head: Option<&str>,
+    read: Option<&Path>,
     then: impl FnOnce(&[(&str, &OsStr)]) -> Result<T, GitError>,
 ) -> Result<(T, Vec<PathBuf>), GitError> {
     let index = repo.objects.join(temp_name("index"));
-    let result = build_index(repo, head, &index).and_then(|skipped| {
+    let result = build_index(repo, head, read, &index).and_then(|skipped| {
         let mut env = objects_env(&repo.objects);
         env.push(("GIT_INDEX_FILE", index.as_os_str()));
         Ok((then(&env)?, skipped))
@@ -873,7 +896,12 @@ fn with_worktree_index<T>(
 }
 
 /// Fills the temporary index at `index`; returns the skipped files.
-fn build_index(repo: &Repo, head: Option<&str>, index: &Path) -> Result<Vec<PathBuf>, GitError> {
+fn build_index(
+    repo: &Repo,
+    head: Option<&str>,
+    read: Option<&Path>,
+    index: &Path,
+) -> Result<Vec<PathBuf>, GitError> {
     let mut env = objects_env(&repo.objects);
     env.push(("GIT_INDEX_FILE", index.as_os_str()));
     let top = &repo.top;
@@ -902,15 +930,52 @@ fn build_index(repo: &Repo, head: Option<&str>, index: &Path) -> Result<Vec<Path
         .partition(|p| {
             std::fs::symlink_metadata(top.join(p)).is_ok_and(|m| m.len() <= UNTRACKED_LIMIT)
         });
-    if !small.is_empty() {
-        run(
-            top,
-            &["add", "--pathspec-from-file=-", "--pathspec-file-nul"],
-            &env,
-            Some(&pathspec(&small)),
-        )?;
+    if small.is_empty() {
+        return Ok(skipped);
+    }
+    match read {
+        Some(read) => {
+            let entries = read_untracked(repo, read, &small)?;
+            let args = ["update-index", "-z", "--index-info"];
+            run(top, &args, &env, Some(&entries))?;
+        }
+        None => add_untracked(top, &env, &small)?,
     }
     Ok(skipped)
+}
+
+/// Adds the untracked `files` to the index `env` names. `git add` would
+/// match every path against every other, which takes seconds for thousands.
+fn add_untracked(top: &Path, env: &[(&str, &OsStr)], files: &[PathBuf]) -> Result<(), GitError> {
+    let args = ["update-index", "--add", "--remove", "-z", "--stdin"];
+    run(top, &args, env, Some(&pathspec(files))).map(drop)
+}
+
+/// The index entries of the untracked `files`, reading only those changed
+/// since `read` was written, and `read` brought up to date. It is replaced
+/// whole, so diffs of one worktree at the same time do not disturb it.
+fn read_untracked(repo: &Repo, read: &Path, files: &[PathBuf]) -> Result<Vec<u8>, GitError> {
+    let index = repo.objects.join(temp_name("index"));
+    copy_index(read, &index);
+    let mut env = objects_env(&repo.objects);
+    env.push(("GIT_INDEX_FILE", index.as_os_str()));
+    let entries = (|| {
+        let wanted: HashSet<&PathBuf> = files.iter().collect();
+        let gone: Vec<PathBuf> = paths(&run(&repo.top, &["ls-files", "-z"], &env, None)?)
+            .into_iter()
+            .filter(|p| !wanted.contains(p))
+            .collect();
+        if !gone.is_empty() {
+            let args = ["update-index", "--force-remove", "-z", "--stdin"];
+            run(&repo.top, &args, &env, Some(&pathspec(&gone)))?;
+        }
+        add_untracked(&repo.top, &env, files)?;
+        run(&repo.top, &["ls-files", "-s", "-z"], &env, None)
+    })();
+    if entries.is_err() || std::fs::rename(&index, read).is_err() {
+        let _ = std::fs::remove_file(&index);
+    }
+    entries
 }
 
 /// Copies the user's index to `to` with its modification time. Git trusts
@@ -1144,6 +1209,45 @@ mod tests {
             show(&cap.top, &objects, &format!("{}:README", cap.commit)),
             "split\n"
         );
+    }
+
+    #[test]
+    fn a_diff_asked_again_shows_what_changed_among_untracked_files() {
+        let repo = repo();
+        let dir = repo.path();
+        let root = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        let shown = || {
+            let all = |files: &[Listed]| files.iter().map(|f| f.path.clone()).collect();
+            let out = worktree_diff(dir, root.path(), None, false, all).unwrap();
+            let text = String::from_utf8(out.text).unwrap();
+            text.lines()
+                .filter(|l| l.starts_with('+') && !l.starts_with("+++"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        for name in ["edited", "ignored", "kept", "removed"] {
+            write(name, &format!("{name} one\n"));
+        }
+        assert_eq!(
+            shown(),
+            ["+edited one", "+ignored one", "+kept one", "+removed one"]
+        );
+
+        write("edited", "edited two\n");
+        write("new", "new one\n");
+        std::fs::remove_file(dir.join("removed")).unwrap();
+        write(".git/info/exclude", "ignored\n");
+        assert_eq!(shown(), ["+edited two", "+kept one", "+new one"]);
+
+        // Contents removed under it are read again.
+        for entry in std::fs::read_dir(object_dir(root.path()).join(READ)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.file_name().unwrap().len() == 2 {
+                std::fs::remove_dir_all(path).unwrap();
+            }
+        }
+        assert_eq!(shown(), ["+edited two", "+kept one", "+new one"]);
     }
 
     #[test]
