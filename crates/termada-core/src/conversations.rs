@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use termada_agents::chat::{Kind, Said};
+use termada_agents::saved;
 use termada_proto::{
     Model, PaneId, SessionFilter, SessionHit, SessionId, SessionTurn, SessionTurns, TurnMatch,
     fold, snippet,
@@ -152,7 +153,7 @@ pub fn refresh(chats: &Chats, model: &Model) -> bool {
         let mut seen = lock(&chats.seen);
         let before = seen.read.len();
         seen.read.retain(|path, read| {
-            path.is_file() || {
+            saved::exists(path) || {
                 let kind = lock(read).reader.kind();
                 kind.id_of(path)
                     .is_some_and(|id| archived.contains(id.as_str()))
@@ -169,13 +170,10 @@ pub fn refresh(chats: &Chats, model: &Model) -> bool {
     };
     for (path, read) in entries {
         let mut read = lock(&read);
-        let len = std::fs::metadata(&path).map(|m| m.len());
-        if len.is_ok_and(|len| len != read.offset) {
-            let was = read.offset;
-            if read.catch_up(&path) {
-                changed = true;
-                bytes += read.offset.abs_diff(was);
-            }
+        let was = read.offset;
+        if read.catch_up(&path) {
+            changed = true;
+            bytes += read.offset.abs_diff(was);
         }
     }
     saves.unsaved |= changed;
@@ -227,7 +225,7 @@ fn hit(path: &Path, read: &Transcript, id: String, place: Place) -> SessionHit {
     SessionHit {
         id,
         agent: read.reader.kind().agent().to_owned(),
-        transcript: path.to_path_buf(),
+        transcript: saved::on_disk(path),
         folder: about.folder.clone(),
         branch: about.branch.clone(),
         title: about.title.clone(),
@@ -396,9 +394,7 @@ pub fn turns(
         }
     };
     let mut read = lock(&read);
-    if path.is_file() {
-        read.catch_up(&path);
-    }
+    read.catch_up(&path);
     let place = places(model)
         .get(found.as_str())
         .copied()

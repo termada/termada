@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use termada_agents::Environment;
 use termada_agents::chat::{Kind, Reader};
+use termada_agents::saved::{self, Saved, Size};
 use termada_proto::{ChatMessage, Session};
 
 /// How long a conversation whose transcript was not found waits before
@@ -57,21 +58,59 @@ pub(crate) struct Seen {
 /// What was read of one transcript.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Transcript {
-    /// The bytes read.
+    /// The bytes of its text read.
     pub(crate) offset: u64,
+    /// The size of the compressed file it was last read from.
+    #[serde(default)]
+    packed: Option<u64>,
     pub(crate) reader: Reader,
 }
 
 impl Transcript {
-    /// Reads what `path` gained since the last read; true when there was
-    /// any.
+    /// Reads what `path` gained since the last read, if it is still there;
+    /// true when that changed what is known of it.
     pub(crate) fn catch_up(&mut self, path: &Path) -> bool {
-        match read_from(path, self.offset, &mut self.reader) {
-            Ok(end) => std::mem::replace(&mut self.offset, end) != end,
-            Err(e) => {
-                tracing::warn!(path = %path.display(), error = %e, "cannot read the transcript");
-                false
+        let before = (self.offset, self.packed);
+        if let Err(e) = self.read_on(path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %path.display(), error = %e, "cannot read the transcript");
+        }
+        (self.offset, self.packed) != before
+    }
+
+    fn read_on(&mut self, path: &Path) -> std::io::Result<()> {
+        let (packed, nothing_new) = match saved::size(path)? {
+            Size::Plain(bytes) => (None, bytes == self.offset),
+            Size::Packed(bytes) => (Some(bytes), self.packed == Some(bytes)),
+        };
+        // Noted before reading, so a damaged file is not read at every search.
+        self.packed = packed;
+        if nothing_new {
+            return Ok(());
+        }
+        let mut file = Saved::open(path)?;
+        let Some(mut text) = file.text_from(self.offset)? else {
+            // Shorter than what was read of it, so it was replaced.
+            *self = Self::new(self.reader.kind());
+            return self.read_on(path);
+        };
+        let mut buf = vec![0; CHUNK];
+        loop {
+            let n = text.read(&mut buf)?;
+            if n == 0 {
+                return Ok(());
             }
+            self.reader.feed(&buf[..n]);
+            self.offset += n as u64;
+        }
+    }
+
+    fn new(kind: Kind) -> Self {
+        Self {
+            offset: 0,
+            packed: None,
+            reader: Reader::new(kind),
         }
     }
 }
@@ -81,12 +120,7 @@ impl Seen {
     pub(crate) fn entry(&mut self, path: &Path, kind: Kind) -> Arc<Mutex<Transcript>> {
         self.read
             .entry(path.to_path_buf())
-            .or_insert_with(|| {
-                Arc::new(Mutex::new(Transcript {
-                    offset: 0,
-                    reader: Reader::new(kind),
-                }))
-            })
+            .or_insert_with(|| Arc::new(Mutex::new(Transcript::new(kind))))
             .clone()
     }
 }
@@ -154,7 +188,8 @@ pub fn saved_at(session: &Session, var: impl Fn(&str) -> Option<OsString>) -> Op
 
 /// The transcript a hook reported for `session`, when it is there.
 fn reported(session: &Session) -> Option<PathBuf> {
-    session.agent_session_path.clone().filter(|p| p.is_file())
+    let path = session.agent_session_path.as_deref()?;
+    saved::exists(path).then(|| saved::plain(path))
 }
 
 /// The transcript of conversation `id` in the agent's home, as the
@@ -199,7 +234,7 @@ fn transcript(
     let id = session.agent_session_id.clone()?;
     let key = (kind, id);
     match seen.found.get(&key) {
-        Some(Ok(path)) if path.is_file() => return Some(path.clone()),
+        Some(Ok(path)) if saved::exists(path) => return Some(path.clone()),
         Some(Err(at)) if at.elapsed() < MISS_KEPT => return None,
         _ => {}
     }
@@ -216,30 +251,4 @@ fn home(var: impl Fn(&str) -> Option<OsString>, name: &str, default: &str) -> Op
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| var("HOME").map(|h| PathBuf::from(h).join(default)))
-}
-
-/// Feeds `reader` the bytes of `path` after `offset` and returns the end.
-/// A file shorter than `offset` was replaced, so it is read again from the
-/// start.
-fn read_from(path: &Path, offset: u64, reader: &mut Reader) -> std::io::Result<u64> {
-    let mut file = std::fs::File::open(path)?;
-    let len = file.metadata()?.len();
-    let mut at = offset;
-    if len < offset {
-        *reader = Reader::new(reader.kind());
-        at = 0;
-    }
-    if at == len {
-        return Ok(at);
-    }
-    file.seek(SeekFrom::Start(at))?;
-    let mut buf = vec![0; CHUNK];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            return Ok(at);
-        }
-        reader.feed(&buf[..n]);
-        at += n as u64;
-    }
 }

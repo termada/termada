@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::archive::{Agent, WAIT, archived, codex_session, rule_config, save_key};
+use common::archive::{Agent, WAIT, archived, codex_session, compress, rule_config, save_key};
 use common::{Client, Daemon, ok, open, pane_cmd, termada, termada_with_input};
 use termada_fake_s3::{FakeS3, Fault};
 use termada_proto::{Command, Query, QueryReply, ReplyBody, SessionId};
@@ -184,6 +184,38 @@ fn a_codex_base_goes_only_with_its_forks() {
     };
     assert_eq!((files, refused.len()), (2, 0), "{refused:?}");
     assert!(!base_file.exists() && !fork_file.exists());
+}
+
+#[test]
+fn a_codex_base_stays_while_a_compressed_fork_needs_it() {
+    let s3 = FakeS3::start("archive");
+    let d = Daemon::start_with(|home| rule_config(home, &[("box", &s3)], FREE));
+    let mut c = Client::ready(&d.sock());
+    let dir = tempfile::tempdir().unwrap();
+    save_key(&mut c);
+    let meta = "{\"type\":\"session_meta\"}";
+    let (_, base, base_file) = codex_session(&d, &mut c, dir.path(), "base-1", meta);
+    let from_base = "{\"payload\":{\"history_base\":{\"thread_id\":\"base-1\"}}}";
+    let (_, _, fork_file) = codex_session(&d, &mut c, dir.path(), "fork-1", from_base);
+    let fork_file = compress(&fork_file);
+    archive_checked(&mut c, &[base]);
+
+    let reply = c
+        .command(Command::ArchiveFree {
+            sessions: vec![base],
+        })
+        .unwrap();
+
+    let ReplyBody::Freed { refused, .. } = reply else {
+        panic!("a freed reply expected, got {reply:?}");
+    };
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(
+        refused[0].reason.contains(fork_file.to_str().unwrap()),
+        "{}",
+        refused[0].reason
+    );
+    assert!(base_file.is_file());
 }
 
 #[test]
