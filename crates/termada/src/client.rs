@@ -21,6 +21,10 @@ pub(crate) use termada_tui::navigator::ago;
 /// How long a command waits for the daemon to start.
 pub(crate) const START_LIMIT: Duration = Duration::from_secs(5);
 
+/// Queries waiting for an answer at once: fewer than a connection queues
+/// before it counts as stalled.
+const ASKED_AT_ONCE: usize = 256;
+
 /// The machine `--machine` named: every command's daemon is that one's.
 static MACHINE: OnceLock<String> = OnceLock::new();
 
@@ -183,22 +187,27 @@ impl Client {
         }
     }
 
-    /// Asks every one of `queries` at once and returns the answers in the
-    /// same order, so a far daemon costs one round trip.
+    /// Asks every one of `queries`, [`ASKED_AT_ONCE`] at a time, and returns
+    /// the answers in the same order, so a far daemon costs few round trips.
     pub(crate) fn query_all(&mut self, queries: Vec<Query>) -> anyhow::Result<Vec<QueryReply>> {
-        let mut ids = Vec::with_capacity(queries.len());
-        for query in queries {
-            let id = CommandId::new();
-            self.conn.send(&ClientMsg::Query { id, query })?;
-            ids.push(id);
-        }
-        let mut answers = HashMap::with_capacity(ids.len());
-        while answers.len() < ids.len() {
-            if let ServerMsg::QueryResult { id, result } = self.next()? {
-                answers.insert(id, result?);
+        let mut replies = Vec::with_capacity(queries.len());
+        let mut queries = queries.into_iter().peekable();
+        while queries.peek().is_some() {
+            let mut ids = Vec::new();
+            for query in queries.by_ref().take(ASKED_AT_ONCE) {
+                let id = CommandId::new();
+                self.conn.send(&ClientMsg::Query { id, query })?;
+                ids.push(id);
             }
+            let mut answers = HashMap::with_capacity(ids.len());
+            while answers.len() < ids.len() {
+                if let ServerMsg::QueryResult { id, result } = self.next()? {
+                    answers.insert(id, result?);
+                }
+            }
+            replies.extend(ids.iter().filter_map(|id| answers.remove(id)));
         }
-        Ok(ids.iter().filter_map(|id| answers.remove(id)).collect())
+        Ok(replies)
     }
 
     /// Asks the attached terminal client to show something, or to detach.
