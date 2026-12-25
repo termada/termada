@@ -106,6 +106,51 @@ fn a_hook_with_no_pane_reports_to_the_pane_running_its_agent() {
     assert_eq!(model.panes.len(), 1);
 }
 
+/// Codex's shared server keeps the environment of the pane that started it,
+/// whichever conversation it runs a hook for.
+#[test]
+fn a_shared_servers_hook_reports_to_its_conversations_pane() {
+    let d = Daemon::start();
+    let mut c = Client::ready(&d.sock());
+    let folder = |name: &str| {
+        let dir = d.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    };
+    let (api, web) = (folder("api"), folder("web"));
+    let started_it = agent_pane(&d, &mut c, "codex", &api);
+    fire(d.path(), "codex", "SessionStart", FIRST, &api);
+    let other = agent_pane(&d, &mut c, "codex", &web);
+    fire(d.path(), "codex", "SessionStart", SECOND, &web);
+
+    let payload = d.path().join("payload.json");
+    let prompt = serde_json::json!({
+        "hook_event_name": "UserPromptSubmit", "session_id": SECOND, "cwd": web,
+        "prompt": "Fix the parser",
+    });
+    std::fs::write(&payload, prompt.to_string()).unwrap();
+    // The outer shell ends at once, so the inner one is in no pane.
+    let server = format!("'{BIN}' pane hook codex < '{}'; :", payload.display());
+    let out = Process::new("/bin/sh")
+        .args(["-c", "/bin/sh -c \"$0\" codex app-server &", &server])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", d.path())
+        .env("TERMADA_HOME", d.path())
+        .env("TERMADA_ENV", "1")
+        .env("TERMADA_SOCKET_PATH", d.path().join("run/pane.sock"))
+        .env("TERMADA_PANE_ID", started_it.to_string())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+
+    let model = c.wait_model(WAIT, |m| !m.turns.is_empty());
+    let activity = |pane| model.session_in(pane).unwrap().activity;
+    assert_eq!(activity(other), AgentState::Working);
+    assert_eq!(activity(started_it), AgentState::Idle);
+    assert_eq!(conversation(&model, started_it).as_deref(), Some(FIRST));
+}
+
 /// Regression: the installed hook script left at once outside a Termada
 /// pane; the tests above call the binary directly and missed it.
 #[test]

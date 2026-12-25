@@ -45,7 +45,7 @@ pub use background::{background_agents, background_shells, input_empty, not_savi
 pub use detect::{
     AgentId, IdleHold, RulesInUse, Source, agent, agent_for, agent_named, agent_process,
     all_agents, caller_agent, detect, executable, explain, keeper_of, known_agent, mode_key,
-    prompt_for, rules_in_use, session_env, start_refusal, use_manifests,
+    prompt_for, rules_in_use, session_env, start_refusal, under_shared_server, use_manifests,
 };
 pub use identity::can;
 pub use manifest::{Detection, Input, Manifest, ManifestError};
