@@ -68,8 +68,8 @@ pub fn restorable(
     .ok_or_else(|| invalid("this turn has no checkpoint to restore from"))?;
     let later: Vec<&Turn> = model
         .turns
-        .values()
-        .filter(|o| o.session == t.session && o.number >= t.number)
+        .of(t.session)
+        .filter(|o| o.number >= t.number)
         .collect();
     // The restore deletes files the checkpoint lacks, so nothing that
     // leaves the worktree may be on the list.
@@ -154,8 +154,8 @@ fn may_write(turn: &Turn, place: &TurnPlace, path: &Path) -> bool {
 pub fn last_end<'a>(model: &'a Model, turn: &Turn, top: &Path) -> Option<&'a Checkpoint> {
     model
         .turns
-        .values()
-        .filter(|o| o.session == turn.session && o.number >= turn.number)
+        .of(turn.session)
+        .filter(|o| o.number >= turn.number)
         .filter_map(|o| Some((o.number, o.place(top)?.end.as_ref()?)))
         .max_by_key(|(number, _)| *number)
         .map(|(_, end)| end)

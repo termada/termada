@@ -667,26 +667,23 @@ mod tests {
         let before = look(&model);
 
         let turn_id = TurnId::new();
-        model.turns.insert(
-            turn_id,
-            Turn {
-                id: turn_id,
-                session,
-                number: 1,
-                agent_turn_id: None,
-                prompt: Some("fix tests".into()),
-                started_ms: 10,
-                ended_ms: None,
-                outcome: None,
-                summary: None,
-                places: Vec::new(),
-                authored: Vec::new(),
-                checks: Vec::new(),
-                changes_unavailable: false,
-                restored: None,
-                source: TurnSource::Report,
-            },
-        );
+        model.turns.insert(Turn {
+            id: turn_id,
+            session,
+            number: 1,
+            agent_turn_id: None,
+            prompt: Some("fix tests".into()),
+            started_ms: 10,
+            ended_ms: None,
+            outcome: None,
+            summary: None,
+            places: Vec::new(),
+            authored: Vec::new(),
+            checks: Vec::new(),
+            changes_unavailable: false,
+            restored: None,
+            source: TurnSource::Report,
+        });
         let mid = look(&model);
         let started = lines(&before, &mid, &model, 10);
         assert_eq!(started.len(), 1);
