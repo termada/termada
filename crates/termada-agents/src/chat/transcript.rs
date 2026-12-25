@@ -5,8 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
@@ -15,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::head;
+use crate::saved::{self, Saved};
 
 const PAGE_BYTES: usize = 16 * 1024;
 const PAGE_MESSAGES: usize = 128;
@@ -112,8 +112,8 @@ impl Format {
         id: &str,
         var: impl Fn(&str) -> Option<OsString>,
     ) -> Option<PathBuf> {
-        if let Some(path) = reported.filter(|p| p.is_file()) {
-            return Some(path.to_path_buf());
+        if let Some(path) = reported.filter(|p| saved::exists(p)) {
+            return Some(saved::plain(path));
         }
         // The ID becomes part of a path, so it must not lead anywhere else.
         if id.is_empty() || id.contains(['/', '\\', '*']) {
@@ -177,7 +177,7 @@ fn find(dir: &Path, names: &[String]) -> Option<PathBuf> {
     let Some((start, end)) = name.split_once('*') else {
         let path = dir.join(name);
         return if rest.is_empty() {
-            path.is_file().then_some(path)
+            saved::exists(&path).then_some(path)
         } else {
             find(&path, rest)
         };
@@ -185,17 +185,17 @@ fn find(dir: &Path, names: &[String]) -> Option<PathBuf> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
         .ok()?
         .flatten()
-        .filter(|e| {
-            e.file_name().to_str().is_some_and(|n| {
+        .map(|e| saved::plain(&e.path()))
+        .filter(|p| {
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
                 n.len() >= start.len() + end.len() && n.starts_with(start) && n.ends_with(end)
             })
         })
-        .map(|e| e.path())
         .collect();
     found.sort_unstable_by(|a, b| b.cmp(a));
     found.into_iter().find_map(|path| {
         if rest.is_empty() {
-            path.is_file().then_some(path)
+            saved::exists(&path).then_some(path)
         } else {
             find(&path, rest)
         }
@@ -279,7 +279,7 @@ pub struct Page {
 
 #[derive(Debug)]
 enum Source {
-    Lines(File, Lines),
+    Lines(Saved, Lines),
     Query(Connection, String, String),
 }
 
@@ -309,7 +309,7 @@ impl Transcript {
                         "the transcript does not match the reported conversation",
                     ));
                 }
-                Source::Lines(File::open(path)?, lines.clone())
+                Source::Lines(Saved::open(path)?, lines.clone())
             }
             Store::Query(query) => {
                 let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -321,11 +321,11 @@ impl Transcript {
     }
 
     /// Where the conversation ends now.
-    pub fn end(&self) -> io::Result<u64> {
-        match &self.source {
-            Source::Lines(file, _) => Ok(file.metadata()?.len()),
+    pub fn end(&mut self) -> io::Result<u64> {
+        match &mut self.source {
+            Source::Lines(file, _) => file.text_len(),
             Source::Query(db, query, id) => db
-                .query_row(&format!("SELECT count(*) FROM ({query})"), [id], |r| {
+                .query_row(&format!("SELECT count(*) FROM ({query})"), [&*id], |r| {
                     r.get(0)
                 })
                 .map_err(io::Error::other),
@@ -343,8 +343,10 @@ impl Transcript {
         let format = &self.format;
         match &mut self.source {
             Source::Lines(file, lines) => {
-                file.seek(SeekFrom::Start(at))?;
-                let mut reader = BufReader::new(file.take(end - at));
+                let text = file
+                    .text_from(at)?
+                    .ok_or_else(|| invalid("the saved conversation got shorter"))?;
+                let mut reader = BufReader::new(text.take(end - at));
                 let mut line = String::new();
                 while at < end {
                     line.clear();

@@ -8,7 +8,7 @@ impl Model {
         match event {
             Event::ArchivedDeleted { session } => {
                 self.archived.remove(session);
-                self.turns.retain(|_, t| t.session != *session);
+                self.turns.remove_session(*session);
             }
             Event::ArchiveKeySaved => self.archive_key_saved = true,
             Event::ArchiveUploadStarted {

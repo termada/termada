@@ -406,6 +406,17 @@ pub fn keeper_of(ancestors: &[ForegroundProcess]) -> Option<(String, std::path::
     })
 }
 
+/// Whether `ancestors` hold Codex's shared server (`codex app-server`) and
+/// no pane. It outlives the pane that started it, whose environment it keeps,
+/// and runs the hooks and commands of conversations in other panes.
+pub fn under_shared_server(ancestors: &[ForegroundProcess]) -> bool {
+    keeper_of(ancestors).is_none()
+        && ancestors
+            .iter()
+            .filter_map(|p| p.argv.as_deref())
+            .any(|argv| argv.iter().skip(1).any(|a| a == "app-server"))
+}
+
 /// Whether `process` is the keeper of `pane`: `termada keeper --pane <pane>`.
 fn keeps(process: &ForegroundProcess, pane: &str) -> bool {
     process

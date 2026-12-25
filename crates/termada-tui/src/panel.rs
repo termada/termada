@@ -294,6 +294,8 @@ pub struct Panel {
     pub loading: bool,
     /// When it last asked the daemon (Unix milliseconds).
     pub asked_ms: i64,
+    /// How long the last answer took (milliseconds).
+    pub took_ms: i64,
     /// The files whose lines the last question asked for; `None` when
     /// it asked for every file's.
     pub asked_lines: Option<Vec<PathBuf>>,
@@ -349,6 +351,18 @@ impl Panel {
             opened: std::mem::take(&mut self.opened),
             viewed: std::mem::take(&mut self.viewed),
         }
+    }
+
+    /// Shows what `closed` showed until its own answer comes: the diff and
+    /// its colours, where it was scrolled to.
+    pub fn resume(&mut self, closed: Self) {
+        self.reply = closed.reply;
+        self.tones = closed.tones;
+        self.checkouts = closed.checkouts;
+        self.opened_gaps = closed.opened_gaps;
+        self.scroll = closed.scroll;
+        self.cursor = closed.cursor;
+        self.file = closed.file;
     }
 
     /// Takes `marks` as its folds and viewed marks; a mark on a file whose
@@ -407,6 +421,7 @@ impl Panel {
             focused: false,
             loading: true,
             asked_ms: 0,
+            took_ms: 0,
             asked_lines: None,
             rows: Vec::new(),
             tones: ToneCache::new(CACHE_BYTES),
@@ -517,15 +532,17 @@ impl Panel {
 
     /// True when `file` is marked viewed as it is now.
     pub fn is_viewed(&self, file: &DiffFile) -> bool {
-        let now = digest(file);
         self.viewed
             .iter()
-            .any(|(p, d)| *p == file.path && *d == now)
+            .any(|(p, d)| *p == file.path && *d == digest(file))
     }
 
     /// The shown files marked viewed, and all the shown files.
     pub fn viewed_count(&self) -> (usize, usize) {
         let files = self.reply.as_ref().map_or(&[][..], |r| &r.view.files[..]);
+        if self.viewed.is_empty() {
+            return (0, files.len());
+        }
         let viewed = files.iter().filter(|f| self.is_viewed(f)).count();
         (viewed, files.len())
     }

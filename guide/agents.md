@@ -464,7 +464,8 @@ what the agent wrote but no tool output, in `transcripts.cbor` in its state
 folder (readable by you alone), so a session archived and freed since stays
 searchable. The first read after an update can take a minute on a machine
 with many gigabytes of transcripts; until then a search says some may be
-missing.
+missing. Codex compresses a conversation left alone for some days
+(`.jsonl.zst`) and unpacks it when it resumes it; Termada reads both.
 
 Every tool takes `machine`, the name of a paired machine or an ssh host, to
 work there instead, as `termada --machine` does (see
