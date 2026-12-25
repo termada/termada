@@ -694,10 +694,10 @@ pub fn panel_event(view: &mut ClientView, event: &Event) -> Vec<Effect> {
     effects
 }
 
-/// Asks again every [`REFRESH_MS`], or less often when answers are slow
-/// ([`REST`]), while the panel is drawn in `area`, unless a query is still
-/// out or the turn shown has ended (its checkpoints never change). A panel
-/// hidden over the panes waits until it shows again.
+/// Asks again every [`REFRESH_MS`], or less often when answers are slow,
+/// while the panel is drawn in `area`, unless a query is still out or the
+/// turn shown has ended (its checkpoints never change). A panel hidden over
+/// the panes waits until it shows again.
 pub fn panel_tick(view: &mut ClientView, area: Rect) -> Vec<Effect> {
     if draw::regions(view, area).panel.is_none() {
         return Vec::new();
