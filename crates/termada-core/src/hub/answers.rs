@@ -358,15 +358,9 @@ fn worktree_for_branch(
         return None;
     }
     let session = model.session_in(pane)?;
-    let mut turns: Vec<&termada_proto::Turn> = model
-        .turns
-        .values()
-        .filter(|t| t.session == session.id)
-        .collect();
-    turns.sort_unstable_by_key(|t| std::cmp::Reverse(t.number));
     let mut seen = std::collections::HashSet::new();
     let mut candidates = Vec::new();
-    for turn in turns {
+    for turn in model.turns_of(session.id) {
         for place in &turn.places {
             if !place.top.as_os_str().is_empty() && seen.insert(place.top.clone()) {
                 candidates.push(place.top.clone());
