@@ -232,7 +232,7 @@ pub fn merged(machines: &[Machine], current: usize) -> Model {
         out.panes.extend(model.panes.clone());
         out.sessions.extend(model.sessions.clone());
         out.requests.extend(model.requests.clone());
-        out.turns.extend(model.turns.clone());
+        out.turns.extend(model.turns.shared().values().cloned());
         out.comments.extend(model.comments.clone());
         out.archived.extend(model.archived.clone());
         out.git.extend(model.git.clone());

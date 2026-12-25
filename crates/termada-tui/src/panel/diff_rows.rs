@@ -208,43 +208,34 @@ pub(super) fn keep_lines(reply: &mut DiffReply, old: &DiffReply) {
     }
 }
 
-/// The open files whose lines the panel wants and does not hold, most
-/// wanted first: the cursor's, then those not yet sent that show among
-/// the `page` rows from the top shown, then the rest from the top shown
-/// on, then those above it.
+/// The open files whose lines the panel wants and does not hold: the
+/// cursor's, then those among the `page` rows from the top shown. The rest
+/// are asked for once scrolling nears them, so a question stays small
+/// however many files changed.
 pub fn wanted(panel: &Panel, page: usize) -> Vec<PathBuf> {
     let Some(reply) = &panel.reply else {
         return Vec::new();
     };
-    let files = &reply.view.files;
-    let file_at = |row: usize| panel.rows.get(row).map(|r| r.file());
-    let top = file_at(panel.scroll).unwrap_or(0);
-    let cursor = file_at(panel.cursor).and_then(|f| files.get(f));
-    let shown = panel
+    // Lines held for a file's blob IDs stay right while the IDs do, and
+    // the answer's listing says when they change.
+    let held = |f: &DiffFile| f.withheld.is_none() && !f.id.is_empty();
+    let mut near: Vec<usize> = panel
         .rows
         .iter()
         .skip(panel.scroll)
         .take(page)
-        .filter_map(|r| match r {
-            PanelRow::Note(f) => files.get(*f),
-            _ => None,
-        })
-        .filter(|f| f.withheld == Some(Withheld::NotSent));
-    let mut out: Vec<PathBuf> = Vec::new();
-    let all = cursor
+        .map(|r| r.file())
+        .collect();
+    near.dedup();
+    let cursor = panel.rows.get(panel.cursor).map(|r| r.file());
+    near.retain(|f| Some(*f) != cursor);
+    cursor
         .into_iter()
-        .chain(shown)
-        .chain(files.iter().skip(top))
-        .chain(files.iter().take(top));
-    // Lines held for a file's blob IDs stay right while the IDs do, and
-    // the answer's listing says when they change.
-    let held = |f: &DiffFile| f.withheld.is_none() && !f.id.is_empty();
-    for file in all.filter(|f| !f.binary && !held(f) && !panel.is_folded(f)) {
-        if !out.contains(&file.path) {
-            out.push(file.path.clone());
-        }
-    }
-    out
+        .chain(near)
+        .filter_map(|f| reply.view.files.get(f))
+        .filter(|f| !f.binary && !held(f) && !panel.is_folded(f))
+        .map(|f| f.path.clone())
+        .collect()
 }
 
 pub(super) fn diff_rows(reply: &DiffReply, mode: DiffMode) -> Vec<PanelRow> {

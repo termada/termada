@@ -9,7 +9,7 @@ use std::io;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use termada_proto::{Model, PaneId, Row, Size, TurnId};
+use termada_proto::{Model, PaneId, Row, Size, TurnId, Turns};
 
 use crate::view::PaneView;
 
@@ -89,16 +89,15 @@ fn cbor<T: Serialize>(value: &T) -> io::Result<Vec<u8>> {
 
 /// A copy of `model` holding only the `turns` named, which is all a window
 /// draws before the machine answers; each session's hundred turns would
-/// outgrow the file. `model` is left as it was.
-pub fn with_turns(model: &mut Model, turns: &HashSet<TurnId>) -> Model {
-    let all = std::mem::take(&mut model.turns);
-    let mut copy = model.clone();
-    copy.turns = all
-        .iter()
-        .filter(|(id, _)| turns.contains(id))
-        .map(|(id, turn)| (*id, turn.clone()))
-        .collect();
-    model.turns = all;
+/// outgrow the file.
+pub fn with_turns(model: &Model, turns: &HashSet<TurnId>) -> Model {
+    let all = model.turns.shared();
+    let mut copy = Model {
+        turns: Turns::default(),
+        ..model.clone()
+    };
+    copy.turns
+        .extend(turns.iter().filter_map(|id| all.get(id)).cloned());
     copy
 }
 
@@ -191,17 +190,17 @@ mod tests {
                     restored: None,
                     source: termada_proto::TurnSource::Report,
                 };
-                model.turns.insert(id, turn);
+                model.turns.insert(turn);
                 id
             })
             .collect();
         let shown = HashSet::from([ids[7]]);
         let last = LastScreens {
-            machines: vec![("here".into(), with_turns(&mut model, &shown))],
+            machines: vec![("here".into(), with_turns(&model, &shown))],
             screens: Vec::new(),
         };
         let back: LastScreens = termada_proto::from_cbor(&last.encode().unwrap()).unwrap();
-        let turns: Vec<TurnId> = back.machines[0].1.turns.keys().copied().collect();
+        let turns: Vec<TurnId> = back.machines[0].1.turns.values().map(|t| t.id).collect();
         assert_eq!(turns, vec![ids[7]]);
         assert_eq!(model.turns.len(), 300);
     }

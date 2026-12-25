@@ -385,9 +385,10 @@ fn request(r: &mut Reporting<'_>, report: &PaneReport) {
                 .agent_session_id
                 .as_ref()
                 .is_some_and(|id| Some(id) != matcher.agent_session_id.as_ref())
-            || model.turns.values().any(|t| {
-                t.session == session && t.ended_ms.is_some() && t.agent_turn_id == matcher.turn_id
-            })
+            || model
+                .turns
+                .of(session)
+                .any(|t| t.ended_ms.is_some() && t.agent_turn_id == matcher.turn_id)
         {
             return;
         }

@@ -198,33 +198,31 @@ pub fn scroll_to_fit(area: Rect, code: &PrCodeState, wrap: bool, target: usize) 
     else {
         return code.scroll;
     };
-    let l = compute_layout(area, code, true);
-    let height = usize::from(l.body.height.max(1));
-    if !wrap {
-        return if target >= code.scroll + height {
-            target + 1 - height
-        } else {
-            code.scroll
-        };
-    }
+    let body = compute_layout(area, code, true).body;
+    let height = row_heights(reply, code, body, wrap);
+    super::diff::first_fitting(code.scroll, target, body.height, height)
+}
+
+/// The scroll offset and cursor after the wheel moves the body by `by` rows.
+pub fn wheel(area: Rect, code: &PrCodeState, wrap: bool, by: isize) -> (usize, usize) {
+    let Some(reply) = code.reply.as_ref().filter(|r| r.problem.is_none()) else {
+        return (code.scroll, code.cursor);
+    };
+    let body = compute_layout(area, code, !reply.view.files.is_empty()).body;
+    let height = row_heights(reply, code, body, wrap);
+    let (first, last) = super::diff::wheeled(code.rows.len(), code.scroll, by, body.height, height);
+    (first, code.cursor.clamp(first, last))
+}
+
+/// How many rows of `body` each of the diff's rows takes.
+fn row_heights(
+    reply: &DiffReply,
+    code: &PrCodeState,
+    body: Rect,
+    wrap: bool,
+) -> impl Fn(usize) -> u16 {
     let num_w = super::number_width(reply).max(2);
-    let mut used = 0usize;
-    let mut scroll = target;
-    for idx in (code.scroll..=target).rev() {
-        let h = usize::from(code_row_height(
-            reply,
-            code.rows[idx],
-            l.body.width,
-            num_w,
-            true,
-        ));
-        if used + h > height && idx < target {
-            return idx + 1;
-        }
-        used += h;
-        scroll = idx;
-    }
-    scroll
+    move |row| code_row_height(reply, code.rows[row], body.width, num_w, wrap)
 }
 
 /// Text area columns available to a PR Code diff line at `body_width`.
