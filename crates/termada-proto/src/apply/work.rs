@@ -52,7 +52,7 @@ impl Model {
                 {
                     s.reports_turns = true;
                 }
-                self.turns.insert(turn.id, turn.clone());
+                self.turns.insert(turn.clone());
                 let old: Vec<TurnId> = self
                     .turns_of(turn.session)
                     .iter()

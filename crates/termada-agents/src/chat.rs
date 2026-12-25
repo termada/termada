@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use termada_proto::ChatMessage;
 
+use crate::saved;
+
 /// The most of a prompt a chat shows: enough to show and to match on
 /// screen.
 const PROMPT_SHOWN: usize = 500;
@@ -148,13 +150,13 @@ fn dirs(dir: &Path) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// The `.jsonl` files in `dir`.
+/// The `.jsonl` files in `dir`, by their plain names.
 fn jsonl(dir: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(dir)
         .map(|d| {
             d.flatten()
                 .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-                .map(|e| e.path())
+                .map(|e| saved::plain(&e.path()))
                 .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
                 .collect()
         })
@@ -171,8 +173,8 @@ fn find_claude(home: &Path, id: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// Codex keeps `sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl`;
-/// the newest days are looked at first.
+/// Codex keeps `sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl`,
+/// compressed or not; the newest days are looked at first.
 fn find_codex(home: &Path, id: &str) -> Option<PathBuf> {
     let suffix = format!("-{id}.jsonl");
     let newest_first = |dir: &Path| -> Vec<PathBuf> {
@@ -185,11 +187,14 @@ fn find_codex(home: &Path, id: &str) -> Option<PathBuf> {
     for year in newest_first(&home.join("sessions")) {
         for month in newest_first(&year) {
             for day in newest_first(&month) {
-                let found = newest_first(&day).into_iter().find(|f| {
-                    f.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.ends_with(&suffix))
-                });
+                let found = newest_first(&day)
+                    .iter()
+                    .map(|f| saved::plain(f))
+                    .find(|f| {
+                        f.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.ends_with(&suffix))
+                    });
                 if found.is_some() {
                     return found;
                 }

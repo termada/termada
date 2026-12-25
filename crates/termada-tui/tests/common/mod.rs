@@ -336,35 +336,32 @@ pub fn add_turn(view: &mut ClientView) -> TurnId {
         skipped: vec![],
         repo: None,
     };
-    view.model.turns.insert(
+    view.model.turns.insert(Turn {
         id,
-        Turn {
-            id,
-            session,
-            number: 3,
-            agent_turn_id: None,
-            prompt: Some("Raise the limit".into()),
-            started_ms: NOW_MS - 240_000,
-            ended_ms: Some(NOW_MS - 60_000),
-            outcome: Some(TurnOutcome::Finished),
-            summary: Some("Raised the store limit to 250 and added a cache.\nDetails.".into()),
-            places: vec![TurnPlace {
-                top: PathBuf::from("/srv/api"),
-                start: Some(checkpoint("a", NOW_MS - 240_000)),
-                end: Some(checkpoint("b", NOW_MS - 60_000)),
-                counts: None,
-                files: Some(vec![FileChange {
-                    path: "src/store.rs".into(),
-                    added: 2,
-                    removed: 1,
-                }]),
-            }],
-            authored: vec![],
-            checks: vec![],
-            changes_unavailable: false,
-            restored: None,
-            source: termada_proto::TurnSource::Report,
-        },
-    );
+        session,
+        number: 3,
+        agent_turn_id: None,
+        prompt: Some("Raise the limit".into()),
+        started_ms: NOW_MS - 240_000,
+        ended_ms: Some(NOW_MS - 60_000),
+        outcome: Some(TurnOutcome::Finished),
+        summary: Some("Raised the store limit to 250 and added a cache.\nDetails.".into()),
+        places: vec![TurnPlace {
+            top: PathBuf::from("/srv/api"),
+            start: Some(checkpoint("a", NOW_MS - 240_000)),
+            end: Some(checkpoint("b", NOW_MS - 60_000)),
+            counts: None,
+            files: Some(vec![FileChange {
+                path: "src/store.rs".into(),
+                added: 2,
+                removed: 1,
+            }]),
+        }],
+        authored: vec![],
+        checks: vec![],
+        changes_unavailable: false,
+        restored: None,
+        source: termada_proto::TurnSource::Report,
+    });
     id
 }
