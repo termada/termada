@@ -268,6 +268,7 @@ pub(in crate::control) fn panel_key(
                 panel.forget_lines();
                 panel.stale = true;
             }
+            view.closed = None;
             return ask(view);
         }
         KeyCode::Enter | KeyCode::Char('o') => {

@@ -351,6 +351,18 @@ impl Panel {
         }
     }
 
+    /// Shows what `closed` showed until its own answer comes: the diff and
+    /// its colours, where it was scrolled to.
+    pub fn resume(&mut self, closed: Self) {
+        self.reply = closed.reply;
+        self.tones = closed.tones;
+        self.checkouts = closed.checkouts;
+        self.opened_gaps = closed.opened_gaps;
+        self.scroll = closed.scroll;
+        self.cursor = closed.cursor;
+        self.file = closed.file;
+    }
+
     /// Takes `marks` as its folds and viewed marks; a mark on a file whose
     /// diff has changed goes with the next answer.
     pub fn give_marks(&mut self, marks: Marks) {
