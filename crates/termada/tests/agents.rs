@@ -8,8 +8,11 @@ use std::path::Path;
 use std::process::Output;
 use std::time::{Duration, Instant, SystemTime};
 
+use common::archive::{codex_session, compress};
 use common::{BIN, Client, Daemon, ok, open, pane_cmd, termada};
-use termada_proto::{AgentState, PaneId, RequestStatus, StateSource};
+use termada_proto::{
+    AgentState, PaneId, Query, QueryReply, RequestStatus, SessionFilter, SessionHit, StateSource,
+};
 
 fn agent_of(c: &mut Client, pane: PaneId) -> Option<String> {
     let model = c.wait_model(Duration::from_secs(1), |_| true);
@@ -643,4 +646,54 @@ fn two_installs_of_one_agent_run_its_installer_once() {
     let installs = std::fs::read_to_string(tools.path().join("installs")).unwrap();
     assert_eq!(installs.lines().count(), 1, "{installs}");
     assert_eq!(versions(&home)["installing"], false);
+}
+
+#[test]
+fn a_chat_codex_compressed_is_found_and_reads_on_once_resumed() {
+    const ID: &str = "0a1b2c3d-0000-4000-8000-000000000001";
+    let said = |role: &str, text: &str| {
+        serde_json::json!({"type": "response_item", "payload": {
+            "type": "message", "role": role, "content": [{"type": "input_text", "text": text}],
+        }})
+        .to_string()
+    };
+    let d = Daemon::start();
+    let mut c = Client::ready(&d.sock());
+    let dir = tempfile::tempdir().unwrap();
+    let asked = said("user", "Why does the login page time out?");
+    let (_, _, rollout) = codex_session(&d, &mut c, dir.path(), ID, &asked);
+    let mut found = |term: &str| -> Vec<SessionHit> {
+        let filter = SessionFilter {
+            terms: vec![term.to_owned()],
+            agent: None,
+            folder: None,
+            before_ms: None,
+            limit: 10,
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let QueryReply::Sessions { hits, indexing, .. } =
+                c.query(Query::Sessions(filter.clone())).unwrap()
+            else {
+                panic!("sessions expected");
+            };
+            if !indexing || Instant::now() > deadline {
+                return hits;
+            }
+        }
+    };
+    assert_eq!(found("login")[0].transcript, rollout);
+
+    let packed = compress(&rollout);
+    let hits = found("login");
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!((hits[0].turns, &hits[0].transcript), (1, &packed));
+
+    let text = zstd::decode_all(std::fs::File::open(&packed).unwrap()).unwrap();
+    let more = format!("{}\n", said("user", "And the invoice page?"));
+    std::fs::write(&rollout, [text, more.into_bytes()].concat()).unwrap();
+    std::fs::remove_file(&packed).unwrap();
+    let hits = found("invoice");
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!((hits[0].turns, &hits[0].transcript), (2, &rollout));
 }

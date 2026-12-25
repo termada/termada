@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use termada_agents::archive::{archive_spec, forks_by_base};
+use termada_agents::saved;
 use termada_archive::bundle::sha256_file;
 use termada_config::ArchiveConfig;
 use termada_proto::{ArchivedSession, FreePlan, FreeRefusal, FreeSession, Model, SessionId};
@@ -73,7 +74,8 @@ pub fn plan(
         .sessions
         .values()
         .filter(|s| !model.archived.contains_key(&s.id))
-        .filter_map(|s| s.agent_session_path.as_deref().map(canonical))
+        .filter_map(|s| s.agent_session_path.as_deref())
+        .map(|p| canonical(&saved::on_disk(p)))
         .collect();
     for a in model.archived_newest() {
         if only.is_some_and(|only| !only.contains(&a.session.id))
