@@ -408,7 +408,21 @@ fn name_windows_environment() {
     fill("SHELL", Some("powershell.exe".into()));
 }
 
+/// Forgets the pane named by the environment when an agent's shared server
+/// passed it on: that pane started the server, and is not where this runs.
+#[allow(unsafe_code)]
+fn forget_a_shared_servers_pane() {
+    const PANE: &str = "TERMADA_PANE_ID";
+    if std::env::var_os(PANE).is_some()
+        && termada_agents::under_shared_server(&termada_agents::ancestors(std::process::id()))
+    {
+        // SAFETY: the process has only this thread so far.
+        unsafe { std::env::remove_var(PANE) };
+    }
+}
+
 fn main() -> anyhow::Result<()> {
+    forget_a_shared_servers_pane();
     if let Some(code) = shim::maybe_run() {
         std::process::exit(code);
     }
