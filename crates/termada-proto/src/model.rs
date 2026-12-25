@@ -14,11 +14,11 @@ use serde::{Deserialize, Serialize};
 use crate::agent_message::{AgentMessage, MessageStatus};
 use crate::archive::ArchivedSession;
 use crate::comment::Comment;
-use crate::ids::{CommentId, MessageId, PaneId, RequestId, SessionId, TabId, TurnId, WorkspaceId};
+use crate::ids::{CommentId, MessageId, PaneId, RequestId, SessionId, TabId, WorkspaceId};
 use crate::plan::Plan;
 use crate::request::Request;
 use crate::screen::Size;
-use crate::turn::Turn;
+use crate::turn::{Turn, Turns};
 pub use layout::{Direction, Layout, SplitDirection, split_permille};
 pub use session::{Group, Session, Subagent, Usage, task_title};
 
@@ -41,7 +41,7 @@ pub struct Model {
     /// Turns by ID: the newest `TURNS_KEPT` per session, kept after the
     /// session's pane closes.
     #[serde(default)]
-    pub turns: BTreeMap<TurnId, Turn>,
+    pub turns: Turns,
     /// Review comments by ID: queued and on their way, and delivered ones
     /// from the last day.
     #[serde(default)]
@@ -252,8 +252,7 @@ impl Model {
     /// The session's oldest kept prompt that is not a slash command.
     pub fn first_prompt(&self, session: SessionId) -> Option<&str> {
         self.turns
-            .values()
-            .filter(|t| t.session == session)
+            .of(session)
             .filter_map(|t| Some(((t.number, t.started_ms), t.prompt.as_deref()?)))
             .filter(|(_, prompt)| session::opening_line(prompt).is_some())
             .min_by_key(|(order, _)| *order)
@@ -269,11 +268,7 @@ impl Model {
 
     /// The session's turns, newest first.
     pub fn turns_of(&self, session: SessionId) -> Vec<&Turn> {
-        let mut turns: Vec<&Turn> = self
-            .turns
-            .values()
-            .filter(|t| t.session == session)
-            .collect();
+        let mut turns: Vec<&Turn> = self.turns.of(session).collect();
         turns.sort_by_key(|t| std::cmp::Reverse((t.number, t.started_ms)));
         turns
     }
@@ -550,6 +545,7 @@ pub fn name_refusal(name: &str, what: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ids::TurnId;
 
     /// Regression: Antigravity reports its prompts but puts no task in its
     /// window title, so its chats were listed by the agent's own name.
@@ -583,7 +579,7 @@ mod tests {
             ),
             turn(3, "now fix the tests"),
         ] {
-            model.turns.insert(t.id, t);
+            model.turns.insert(t);
         }
         assert_eq!(
             model.row_title(&session, None),

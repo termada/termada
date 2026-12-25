@@ -3,10 +3,12 @@
 //! agent whose integration reports its turns says where each begins and
 //! ends; for any other, a turn is one stretch of work between idles.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Index;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::check::{Check, CheckKind};
 use crate::ids::{SessionId, TurnId};
@@ -466,6 +468,126 @@ pub enum TurnEdge {
     Start,
     /// Taken when the turn ended.
     End,
+}
+
+/// Turns by ID, grouped by session. Copies share each turn until one of
+/// them changes it, so a copy of the model costs the same however much its
+/// turns hold, and one session's turns are found without reading another's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "BTreeMap<TurnId, Arc<Turn>>")]
+pub struct Turns {
+    by_id: BTreeMap<TurnId, Arc<Turn>>,
+    by_session: BTreeMap<SessionId, BTreeSet<TurnId>>,
+}
+
+impl Turns {
+    /// The turn `id`.
+    pub fn get(&self, id: &TurnId) -> Option<&Turn> {
+        self.by_id.get(id).map(Arc::as_ref)
+    }
+
+    /// The turn `id`, to change anything but its ID and session.
+    pub fn get_mut(&mut self, id: &TurnId) -> Option<&mut Turn> {
+        self.by_id.get_mut(id).map(Arc::make_mut)
+    }
+
+    /// Whether the turn `id` is kept.
+    pub fn contains_key(&self, id: &TurnId) -> bool {
+        self.by_id.contains_key(id)
+    }
+
+    /// How many turns are kept.
+    pub fn len(&self) -> usize {
+        self.by_id.len()
+    }
+
+    /// Whether no turn is kept.
+    pub fn is_empty(&self) -> bool {
+        self.by_id.is_empty()
+    }
+
+    /// Every turn, by ID.
+    pub fn values(&self) -> impl Iterator<Item = &Turn> {
+        self.by_id.values().map(Arc::as_ref)
+    }
+
+    /// Every turn, to change anything but its ID and session.
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Turn> {
+        self.by_id.values_mut().map(Arc::make_mut)
+    }
+
+    /// The turns of `session`, by ID.
+    pub fn of(&self, session: SessionId) -> impl Iterator<Item = &Turn> {
+        let ids = self.by_session.get(&session).into_iter().flatten();
+        ids.filter_map(|id| self.get(id))
+    }
+
+    /// Every turn as the copies of the model share it.
+    pub fn shared(&self) -> &BTreeMap<TurnId, Arc<Turn>> {
+        &self.by_id
+    }
+
+    /// Keeps `turn`, in place of the one with its ID.
+    pub fn insert(&mut self, turn: impl Into<Arc<Turn>>) {
+        let turn = turn.into();
+        self.remove(&turn.id);
+        self.by_session
+            .entry(turn.session)
+            .or_default()
+            .insert(turn.id);
+        self.by_id.insert(turn.id, turn);
+    }
+
+    /// Drops the turn `id`.
+    pub fn remove(&mut self, id: &TurnId) {
+        let Some(turn) = self.by_id.remove(id) else {
+            return;
+        };
+        if let Some(ids) = self.by_session.get_mut(&turn.session) {
+            ids.remove(id);
+            if ids.is_empty() {
+                self.by_session.remove(&turn.session);
+            }
+        }
+    }
+
+    /// Drops every turn of `session`.
+    pub fn remove_session(&mut self, session: SessionId) {
+        for id in self.by_session.remove(&session).into_iter().flatten() {
+            self.by_id.remove(&id);
+        }
+    }
+}
+
+impl Index<&TurnId> for Turns {
+    type Output = Turn;
+
+    fn index(&self, id: &TurnId) -> &Turn {
+        &self.by_id[id]
+    }
+}
+
+impl Extend<Arc<Turn>> for Turns {
+    fn extend<I: IntoIterator<Item = Arc<Turn>>>(&mut self, turns: I) {
+        for turn in turns {
+            self.insert(turn);
+        }
+    }
+}
+
+impl From<BTreeMap<TurnId, Arc<Turn>>> for Turns {
+    fn from(by_id: BTreeMap<TurnId, Arc<Turn>>) -> Self {
+        let mut turns = Self::default();
+        turns.extend(by_id.into_values());
+        turns
+    }
+}
+
+/// Written as the turns by ID alone, as models always were.
+impl Serialize for Turns {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.by_id.serialize(serializer)
+    }
 }
 
 #[cfg(test)]

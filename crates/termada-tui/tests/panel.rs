@@ -1566,7 +1566,7 @@ fn each_worktree_shows_its_own_changes() {
     second.started_ms += 120_000;
     second.places[0].top = PathBuf::from("/srv/api-cache");
     second.authored = wrote("/srv/api-cache");
-    view.model.turns.insert(second.id, second.clone());
+    view.model.turns.insert(second.clone());
     let mut r = reply();
     r.top = Some(PathBuf::from("/srv/api-cache"));
     r.worktrees = vec![termada_proto::Checkout {

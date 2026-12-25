@@ -202,7 +202,13 @@ pub(crate) fn doctor_report(
         },
         rules,
         sessions: model
-            .map(|m| termada_proto::findings(m, Path::exists, termada_agents::can))
+            .map(|m| {
+                termada_proto::findings(
+                    m,
+                    |p| p.exists() || termada_agents::saved::exists(p),
+                    termada_agents::can,
+                )
+            })
             .unwrap_or_default(),
     }
 }

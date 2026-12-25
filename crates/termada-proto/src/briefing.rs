@@ -495,36 +495,33 @@ mod tests {
             repo: None,
         };
         let id = TurnId::new();
-        m.turns.insert(
+        m.turns.insert(Turn {
             id,
-            Turn {
-                id,
-                session,
-                number,
-                agent_turn_id: None,
-                prompt: None,
-                started_ms: ended_ms - 60_000,
-                ended_ms: Some(ended_ms),
-                outcome: Some(outcome),
-                summary: Some("done".into()),
-                places: vec![crate::TurnPlace {
-                    top: point(ended_ms).top,
-                    start: Some(point(ended_ms - 60_000)),
-                    end: Some(point(ended_ms)),
-                    files: Some(vec![FileChange {
-                        path: format!("f{number}.rs").into(),
-                        added: 3,
-                        removed: 1,
-                    }]),
-                    counts: None,
-                }],
-                authored: Vec::new(),
-                checks: Vec::new(),
-                changes_unavailable: false,
-                restored: None,
-                source: crate::TurnSource::Report,
-            },
-        );
+            session,
+            number,
+            agent_turn_id: None,
+            prompt: None,
+            started_ms: ended_ms - 60_000,
+            ended_ms: Some(ended_ms),
+            outcome: Some(outcome),
+            summary: Some("done".into()),
+            places: vec![crate::TurnPlace {
+                top: point(ended_ms).top,
+                start: Some(point(ended_ms - 60_000)),
+                end: Some(point(ended_ms)),
+                files: Some(vec![FileChange {
+                    path: format!("f{number}.rs").into(),
+                    added: 3,
+                    removed: 1,
+                }]),
+                counts: None,
+            }],
+            authored: Vec::new(),
+            checks: Vec::new(),
+            changes_unavailable: false,
+            restored: None,
+            source: crate::TurnSource::Report,
+        });
     }
 
     fn sections(b: &Briefing) -> Vec<(BriefSection, String)> {

@@ -111,8 +111,8 @@ impl Core {
             } else if let Some(id) = command {
                 past_turn = model
                     .turns
-                    .values()
-                    .filter(|t| t.session == session.id && t.agent_turn_id.as_deref() == Some(id))
+                    .of(session.id)
+                    .filter(|t| t.agent_turn_id.as_deref() == Some(id))
                     .max_by_key(|t| t.number)
                     .is_some_and(|turn| turn.ended_ms.is_some());
             }
