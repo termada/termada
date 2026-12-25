@@ -7,7 +7,7 @@ use super::*;
 pub(in crate::control) fn key(view: &mut ClientView, area: Rect, key: &KeyInput) -> Vec<Effect> {
     let mut effects = panel_key(view, area, key);
     effects.extend(ask_lines(view));
-    effects.extend(ask_tones(view));
+    effects.extend(colour(view));
     effects
 }
 
@@ -268,6 +268,7 @@ pub(in crate::control) fn panel_key(
                 panel.forget_lines();
                 panel.stale = true;
             }
+            view.closed = None;
             return ask(view);
         }
         KeyCode::Enter | KeyCode::Char('o') => {

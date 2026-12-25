@@ -255,6 +255,9 @@ pub struct ClientView {
     /// The folds and viewed marks of each tab's closed review panel, for
     /// the next panel opened there while this window runs.
     pub marks: HashMap<TabId, Marks>,
+    /// The review panel closed last and its tab, so opening it again shows
+    /// its diff at once. Only one, since a diff can take megabytes.
+    pub closed: Option<(TabId, Panel)>,
     /// Review panels lay changed lines side by side, in every tab.
     pub review_split: bool,
     /// A review panel with the keys covers the panes, however wide the
@@ -456,6 +459,7 @@ impl ClientView {
             panels: HashMap::new(),
             facts: HashMap::new(),
             marks: HashMap::new(),
+            closed: None,
             review_split: false,
             review_full: false,
             review_files_hidden: false,
@@ -535,6 +539,8 @@ impl ClientView {
                 .is_some_and(|pane| pane.tab == *tab)
         });
         self.marks.retain(|tab, _| model.tabs.contains_key(tab));
+        self.closed
+            .take_if(|(_, p)| !model.panes.contains_key(&p.pane));
         let live: HashSet<PaneId> = model.panes.keys().copied().collect();
         self.screens.retain(|p, _| live.contains(p));
         self.chats.retain(|p, _| live.contains(p));
@@ -583,8 +589,17 @@ impl ClientView {
         };
         if let Some(mut old) = self.panels.remove(&tab) {
             self.marks.insert(tab, old.take_marks());
+            self.closed = Some((tab, old));
         }
         if let Some(mut panel) = panel {
+            let same = |(at, closed): &mut (TabId, Panel)| {
+                *at == tab
+                    && (closed.pane, closed.scope, &closed.place)
+                        == (panel.pane, panel.scope, &panel.place)
+            };
+            if let Some((_, closed)) = self.closed.take_if(same) {
+                panel.resume(closed);
+            }
             if let Some(marks) = self.marks.remove(&tab) {
                 panel.give_marks(marks);
             }

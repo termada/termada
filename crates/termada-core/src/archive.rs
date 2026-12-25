@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use age::x25519::Identity;
+use termada_agents::saved::{self, Saved};
 use termada_archive::{bundle, keys, records, secrets, store};
 use termada_config::ArchiveConfig;
 use termada_proto::{
@@ -211,7 +212,7 @@ fn agent_files(agent: Option<&str>, transcript: Option<&Path>) -> AgentFiles {
     match found {
         Some((spec, transcript)) => AgentFiles {
             root: transcript.parent().map(Path::to_path_buf),
-            files: termada_agents::archive::transcript_files(&spec, transcript),
+            files: termada_agents::archive::transcript_files(&spec, &saved::on_disk(transcript)),
             base: termada_agents::archive::fork_base(&spec, transcript),
         },
         None => AgentFiles {
@@ -505,7 +506,9 @@ fn history_check(
             return Ok(());
         }
     };
-    let length = std::fs::metadata(rollout).map_or(0, |m| m.len());
+    let length = Saved::open(rollout)
+        .and_then(|mut f| f.text_len())
+        .unwrap_or(0);
     if length < recorded {
         return Err(format!(
             "the archived copy of {} is stale: {name} has recorded {recorded} bytes of this \
