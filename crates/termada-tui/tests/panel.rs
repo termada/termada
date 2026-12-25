@@ -1676,6 +1676,55 @@ fn the_wheel_keeps_its_place_when_the_diff_comes_again() {
     );
 }
 
+/// Wrapped lines take several rows each, so the wheel has to count rows as
+/// drawn: each step moves the view, both ways, and the last line is reached.
+#[test]
+fn every_wheel_step_moves_a_wrapped_diff_until_its_end() {
+    let mut view = view_at(200);
+    let words = "a line long enough to wrap ".repeat(8);
+    let added: String = (0..120).map(|n| format!("+line {n} {words}\n")).collect();
+    let diff = format!(
+        "diff --git a/long.txt b/long.txt\nnew file mode 100644\nindex 0000000..1111111\n\
+         --- /dev/null\n+++ b/long.txt\n@@ -0,0 +1,120 @@\n{added}"
+    );
+    let reply = DiffReply {
+        top: Some(PathBuf::from("/srv/api")),
+        view: termada_review::diff::parse(diff.as_bytes()),
+        ..DiffReply::default()
+    };
+    open(&mut view, DiffScope::Uncommitted, reply);
+    let rect = termada_tui::draw::regions(&view, AREA).panel.unwrap();
+    let mut before = render(&view, 200, 40);
+    let mut step = |view: &mut ClientView, kind| {
+        let wheel = termada_proto::MouseInput {
+            kind,
+            col: rect.x + rect.width / 2,
+            row: rect.y + rect.height / 2,
+            mods: Mods::NONE,
+        };
+        control::mouse(view, AREA, wheel);
+        let after = render(view, 200, 40);
+        let moved = after != before;
+        before = after;
+        moved
+    };
+
+    for (way, kind) in [
+        ("down", termada_proto::MouseKind::ScrollDown),
+        ("back up", termada_proto::MouseKind::ScrollUp),
+        ("down again", termada_proto::MouseKind::ScrollDown),
+    ] {
+        for n in 1..=10 {
+            assert!(step(&mut view, kind), "step {n} {way} did nothing");
+        }
+    }
+    for _ in 0..120 {
+        step(&mut view, termada_proto::MouseKind::ScrollDown);
+    }
+    let end = render(&view, 200, 40);
+    assert!(end.contains("line 119"), "{end}");
+}
+
 #[test]
 fn empty_new_turn_keeps_previous_diff_until_the_agent_edits_a_file() {
     let mut view = view_at(200);

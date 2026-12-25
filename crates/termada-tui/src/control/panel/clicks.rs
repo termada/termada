@@ -69,7 +69,11 @@ pub(in crate::control) fn panel_mouse(
         return Vec::new();
     }
     match kind {
-        MouseKind::ScrollUp => {
+        MouseKind::ScrollUp | MouseKind::ScrollDown => {
+            let by = match kind {
+                MouseKind::ScrollUp => -WHEEL.cast_signed(),
+                _ => WHEEL.cast_signed(),
+            };
             if let Some(tree) = parts.tree.filter(|t| t.contains(at))
                 && let Some(reply) = &panel.reply
             {
@@ -77,33 +81,13 @@ pub(in crate::control) fn panel_mouse(
                 let (_, list) = panel_draw::tree_list_rect(tree, show_filter);
                 let rows = panel_draw::tree_rows_filtered(reply, &panel.folded_dirs, &panel.filter);
                 let max = rows.len().saturating_sub(usize::from(list.height));
-                panel.tree_scroll = panel.tree_scroll.min(max).saturating_sub(WHEEL);
+                let scroll = panel.tree_scroll.min(max).saturating_add_signed(by);
+                panel.tree_scroll = scroll.min(max);
                 return Vec::new();
             }
-            panel.scroll = panel.scroll.saturating_sub(WHEEL);
-            // Drawing keeps the cursor in sight, so it rides up with the
-            // view rather than holding it.
-            let last = panel.scroll + page - 1;
-            if panel.cursor > last {
-                move_to(panel, last, page);
-            }
-        }
-        MouseKind::ScrollDown => {
-            if let Some(tree) = parts.tree.filter(|t| t.contains(at))
-                && let Some(reply) = &panel.reply
-            {
-                let show_filter = panel.filtering || !panel.filter.is_empty();
-                let (_, list) = panel_draw::tree_list_rect(tree, show_filter);
-                let rows = panel_draw::tree_rows_filtered(reply, &panel.folded_dirs, &panel.filter);
-                let max = rows.len().saturating_sub(usize::from(list.height));
-                panel.tree_scroll = (panel.tree_scroll + WHEEL).min(max);
-                return Vec::new();
-            }
-            panel.scroll = (panel.scroll + WHEEL).min(panel.rows.len().saturating_sub(page));
-            // It rides down too: a new answer puts the view back around
-            // the cursor, which would jump back to it.
-            if panel.cursor < panel.scroll {
-                move_to(panel, panel.scroll, page);
+            if let Some((scroll, cursor)) = panel_draw::wheel(panel, parts.body, by) {
+                panel.scroll = scroll;
+                move_to(panel, cursor, page);
             }
         }
         MouseKind::Down(MouseButton::Left) => {

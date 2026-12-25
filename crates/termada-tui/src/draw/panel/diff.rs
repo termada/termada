@@ -74,20 +74,77 @@ pub(in crate::draw) fn scrolled_row(
     numbers: u16,
     opening: Option<Opening>,
 ) -> usize {
-    let mut first = panel.scroll.min(panel.rows.len());
+    let first = panel.scroll.min(panel.rows.len());
     let last = opening.map_or(panel.cursor, |o| o.row.max(panel.cursor));
-    let held = opening.map_or(0, |o| u32::from(o.height));
-    let span = |first: usize| -> u32 {
-        panel.rows[first..=last]
-            .iter()
-            .map(|row| u32::from(row_height(reply, panel, *row, area.width, numbers)))
-            .sum::<u32>()
-            + held
-    };
-    while first < last && last < panel.rows.len() && span(first) > u32::from(area.height) {
-        first += 1;
+    if first >= last || last >= panel.rows.len() {
+        return first;
     }
-    first
+    let height = area.height.saturating_sub(opening.map_or(0, |o| o.height));
+    first_fitting(first, last, height, |row| {
+        row_height(reply, panel, panel.rows[row], area.width, numbers)
+    })
+}
+
+/// The first row to draw, no earlier than `from`, so that `last` ends
+/// inside `height`.
+pub(super) fn first_fitting(
+    from: usize,
+    last: usize,
+    height: u16,
+    row_height: impl Fn(usize) -> u16,
+) -> usize {
+    let mut room = height;
+    (from..=last)
+        .rev()
+        .take_while(|row| match room.checked_sub(row_height(*row)) {
+            Some(left) => {
+                room = left;
+                true
+            }
+            None => false,
+        })
+        .last()
+        .unwrap_or(last)
+}
+
+/// Where the wheel leaves a body of `rows` rows drawn from `first`: the
+/// first row drawn after `by` rows, stopping once the last row is in
+/// sight, and the last row that fits whole below it.
+pub(super) fn wheeled(
+    rows: usize,
+    first: usize,
+    by: isize,
+    height: u16,
+    row_height: impl Fn(usize) -> u16,
+) -> (usize, usize) {
+    let Some(last) = rows.checked_sub(1) else {
+        return (0, 0);
+    };
+    let first = first
+        .saturating_add_signed(by)
+        .min(first_fitting(0, last, height, &row_height));
+    let mut below = 0u16;
+    let fits = (first..rows)
+        .take_while(|row| {
+            below = below.saturating_add(row_height(*row));
+            below <= height
+        })
+        .last();
+    (first, fits.unwrap_or(first))
+}
+
+/// The scroll position and cursor after the wheel moves the body by `by`
+/// rows. The cursor stays among the rows in sight, since drawing would
+/// otherwise move the body back to show it.
+pub fn wheel(panel: &Panel, area: Rect, by: isize) -> Option<(usize, usize)> {
+    let reply = panel.reply.as_ref()?;
+    let numbers = number_width(reply);
+    let shown = scrolled_row(reply, panel, area, numbers, None);
+    let (first, last) = wheeled(panel.rows.len(), shown, by, area.height, |row| {
+        row_height(reply, panel, panel.rows[row], area.width, numbers)
+    });
+    let below_heading = first + usize::from(sticky(panel, area, first).is_some());
+    Some((first, panel.cursor.clamp(below_heading.min(last), last)))
 }
 
 /// What a click on the sticky file heading at the top of the diff body hits.

@@ -405,6 +405,20 @@ pub fn code_scroll_to_fit(
     pr_code::scroll_to_fit(l.content, &pr_tab.code, view.review_wrap, target)
 }
 
+/// The Code body's scroll offset and cursor after the wheel moves it by `by`
+/// rows inside `area`.
+pub fn code_wheel(
+    view: &ClientView,
+    area: Rect,
+    panel: &Panel,
+    pr_tab: &PrTab,
+    by: isize,
+) -> (usize, usize) {
+    let pr = current_reply(view, panel).and_then(|r| r.pr.as_ref());
+    let l = compute_layout(view, area, panel, pr_tab, pr);
+    pr_code::wheel(l.content, &pr_tab.code, view.review_wrap, by)
+}
+
 /// Returns the maximum vertical scroll offset of the PR Code file tree inside `area`.
 pub fn code_tree_max_scroll(view: &ClientView, area: Rect, panel: &Panel, pr_tab: &PrTab) -> usize {
     let pr = current_reply(view, panel).and_then(|r| r.pr.as_ref());
