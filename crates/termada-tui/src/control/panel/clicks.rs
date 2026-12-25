@@ -25,16 +25,6 @@ pub(in crate::control) fn panel_mouse(
     let Some((rect, parts)) = where_drawn(view, area) else {
         return Vec::new();
     };
-    let (worktree, button, tools) = view.panel().map_or_else(
-        || ((0, 0), (0, 0), Vec::new()),
-        |p| {
-            (
-                panel_draw::worktree_button(view, p),
-                panel_draw::scope_button(view, p),
-                panel_draw::toolbar(view, p, rect.width).tools,
-            )
-        },
-    );
     let Some(panel) = view.panel_mut() else {
         return Vec::new();
     };
@@ -68,6 +58,10 @@ pub(in crate::control) fn panel_mouse(
         }
         return Vec::new();
     }
+    if kind == MouseKind::Down(MouseButton::Left) && parts.header.contains(at) {
+        panel.focused = true;
+        return click_header(view, rect.width, page, at.x - rect.x);
+    }
     match kind {
         MouseKind::ScrollUp | MouseKind::ScrollDown => {
             let by = match kind {
@@ -92,29 +86,6 @@ pub(in crate::control) fn panel_mouse(
         }
         MouseKind::Down(MouseButton::Left) => {
             panel.focused = true;
-            if parts.header.contains(at) {
-                let x = at.x - rect.x;
-                let tool = tools
-                    .iter()
-                    .find(|(_, from, to)| (*from..*to).contains(&x))
-                    .map(|(tool, ..)| *tool);
-                let split = panel.mode == DiffMode::SideBySide;
-                match tool {
-                    Some(Tool::FoldAll(_)) => toggle_all_open(view, page),
-                    Some(Tool::Layout(mode)) if (mode == DiffMode::SideBySide) != split => {
-                        toggle_split(view);
-                    }
-                    Some(Tool::Layout(_)) => {}
-                    None if (worktree.0..worktree.1).contains(&x) => {
-                        super::super::scope::open_worktrees(view);
-                    }
-                    None if (button.0..button.1).contains(&x) => {
-                        super::super::scope::open_menu(view)
-                    }
-                    None => {}
-                }
-                return Vec::new();
-            }
             if let Some(tree) = parts.tree.filter(|t| t.contains(at))
                 && let Some(reply) = panel.reply.clone()
             {
@@ -188,6 +159,31 @@ pub(in crate::control) fn panel_mouse(
             }
         }
         _ => {}
+    }
+    Vec::new()
+}
+
+/// A click on the Diff tab's header, `x` columns from its left edge, in a
+/// panel `width` wide: presses the button there.
+fn click_header(view: &mut ClientView, width: u16, page: usize, x: u16) -> Vec<Effect> {
+    let Some(panel) = view.panel() else {
+        return Vec::new();
+    };
+    let on = |(from, to): (u16, u16)| (from..to).contains(&x);
+    let tool = panel_draw::toolbar(view, panel, width)
+        .tools
+        .into_iter()
+        .find(|(_, from, to)| on((*from, *to)))
+        .map(|(tool, ..)| tool);
+    match tool {
+        Some(Tool::FoldAll(_)) => toggle_all_open(view, page),
+        Some(Tool::Layout(mode)) if mode != panel.mode => toggle_split(view),
+        Some(Tool::Layout(_)) => {}
+        None if on(panel_draw::worktree_button(view, panel)) => {
+            super::super::scope::open_worktrees(view);
+        }
+        None if on(panel_draw::scope_button(view, panel)) => super::super::scope::open_menu(view),
+        None => {}
     }
     Vec::new()
 }

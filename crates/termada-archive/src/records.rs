@@ -25,12 +25,7 @@ pub struct SessionRecords {
 /// The records of `session` in `model`, if it has that session.
 pub fn records(model: &Model, session: SessionId) -> Option<SessionRecords> {
     let found = model.sessions.get(&session)?.clone();
-    let mut turns: Vec<Turn> = model
-        .turns
-        .values()
-        .filter(|t| t.session == session)
-        .cloned()
-        .collect();
+    let mut turns: Vec<Turn> = model.turns.of(session).cloned().collect();
     turns.sort_by_key(|t| t.number);
     let mut requests: Vec<Request> = model
         .requests
@@ -249,7 +244,7 @@ mod tests {
             turn(ours, 1, "raise the limit"),
             turn(other, 1, "other"),
         ] {
-            m.turns.insert(t.id, t);
+            m.turns.insert(t);
         }
         for c in [
             comment(ours, "later", START + 2),

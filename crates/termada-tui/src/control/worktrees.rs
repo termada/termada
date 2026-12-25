@@ -112,9 +112,10 @@ pub fn choices(view: &ClientView, panel: &Panel) -> Vec<(MenuRow, Choice)> {
 }
 
 /// Whether the menu offers more than following the agent where it is: a
-/// second worktree, or another agent.
+/// second worktree, or another agent. Every frame asks, so it looks for
+/// another agent first: that takes no agent's turns.
 pub fn has_choice(view: &ClientView, panel: &Panel) -> bool {
-    choices(view, panel).len() > 2
+    other_agents(view, panel.pane).next().is_some() || choices(view, panel).len() > 2
 }
 
 /// The worktree `step` places along the menu's worktrees from the one the
@@ -197,27 +198,29 @@ fn at<'a>(
         .map(|c| c.top.as_path())
 }
 
+/// The other agent panes of `pane`'s workspace.
+fn other_agents(view: &ClientView, pane: PaneId) -> impl Iterator<Item = PaneId> {
+    let workspace = |tab| view.model.tabs.get(tab).map(|t| t.workspace);
+    let here = view.model.panes.get(&pane).and_then(|p| workspace(&p.tab));
+    view.model
+        .panes
+        .values()
+        .filter(move |p| p.id != pane && here.is_some() && workspace(&p.tab) == here)
+        .filter(|p| {
+            let session = view.model.sessions.get(&p.session);
+            session.is_some_and(|s| s.agent.is_some())
+        })
+        .map(|p| p.id)
+}
+
 /// The other agent panes of `pane`'s workspace, each with its newest
 /// work, those that worked most lately first.
 fn others(view: &ClientView, pane: PaneId) -> Vec<(PaneId, Option<Work<'_>>)> {
-    let workspace = |p: PaneId| {
-        let tab = view.model.panes.get(&p)?.tab;
-        view.model.tabs.get(&tab).map(|t| t.workspace)
-    };
-    let Some(here) = workspace(pane) else {
-        return Vec::new();
-    };
-    let mut others: Vec<(PaneId, Option<Work<'_>>, i64)> = view
-        .model
-        .panes
-        .values()
-        .filter(|p| p.id != pane && workspace(p.id) == Some(here))
-        .filter_map(|p| {
-            let session = view.model.sessions.get(&p.session)?;
-            session.agent.as_ref()?;
-            let newest = works(view, p.id).into_iter().next();
+    let mut others: Vec<(PaneId, Option<Work<'_>>, i64)> = other_agents(view, pane)
+        .map(|id| {
+            let newest = works(view, id).into_iter().next();
             let at = newest.as_ref().map_or(0, |w| w.turn.started_ms);
-            Some((p.id, newest, at))
+            (id, newest, at)
         })
         .collect();
     others.sort_by_key(|(id, _, at)| (std::cmp::Reverse(*at), *id));

@@ -35,6 +35,7 @@ pub mod process;
 pub mod prompts;
 pub mod report_json;
 pub mod resume;
+pub mod saved;
 pub mod saving;
 mod tail;
 pub mod thread;
