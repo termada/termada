@@ -10,6 +10,7 @@ pub(in crate::control) fn on_diff(
     (pane, scope, place): (PaneId, DiffScope, Option<PathBuf>),
     result: Result<QueryReply, CommandError>,
 ) -> Vec<Effect> {
+    let now = view.now_ms;
     let Some(panel) = view
         .panels
         .values_mut()
@@ -17,6 +18,7 @@ pub(in crate::control) fn on_diff(
     else {
         return Vec::new();
     };
+    panel.took_ms = now - panel.asked_ms;
     match result {
         Ok(QueryReply::Diff(reply)) => {
             panel.show(reply);
@@ -54,6 +56,20 @@ pub(in crate::control) fn refreshed(view: &mut ClientView, pane: PaneId, error: 
         }
         Some(_) => {}
         None => panel.last_error = None,
+    }
+}
+
+/// Colours the code near the top of the body shown: a pull request's here,
+/// the worktree's by asking the daemon, which can read the whole files.
+pub(in crate::control) fn colour(view: &mut ClientView) -> Vec<Effect> {
+    match view.panel_mut() {
+        Some(panel) if panel.tab == PanelTab::PullRequest => {
+            if let Some(tab) = &mut panel.pr {
+                tab.code.colour_near();
+            }
+            Vec::new()
+        }
+        _ => ask_tones(view),
     }
 }
 

@@ -129,6 +129,16 @@ pub fn codex_session(
     (pane, session, rollout)
 }
 
+/// Replaces `rollout` with its compressed file, as Codex does with a
+/// conversation left alone; returns that file.
+pub fn compress(rollout: &Path) -> PathBuf {
+    let packed = rollout.with_extension("jsonl.zst");
+    let text = std::fs::read(rollout).unwrap();
+    std::fs::write(&packed, zstd::encode_all(text.as_slice(), 3).unwrap()).unwrap();
+    std::fs::remove_file(rollout).unwrap();
+    packed
+}
+
 /// A Claude session in a git repository, its transcript and companion
 /// folder under the temporary folder.
 pub struct Agent {

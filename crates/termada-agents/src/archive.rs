@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::saved;
+
 /// Longest first line read when looking for a fork's base: Codex's
 /// session header carries its instructions, so it can be long.
 const FIRST_LINE_LIMIT: u64 = 4 * 1024 * 1024;
@@ -88,9 +90,10 @@ fn regular_files(dir: &Path, out: &mut Vec<PathBuf>) {
 /// The agent session ID of the base a fork reads its history from, when
 /// the transcript's first line names one.
 pub fn fork_base(spec: &ArchiveSpec, transcript: &Path) -> Option<String> {
-    let file = std::fs::File::open(transcript).ok()?;
+    let mut file = saved::Saved::open(transcript).ok()?;
+    let text = file.text_from(0).ok()??;
     let mut line = String::new();
-    BufReader::new(file.take(FIRST_LINE_LIMIT))
+    BufReader::new(text.take(FIRST_LINE_LIMIT))
         .read_line(&mut line)
         .ok()?;
     let first: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
@@ -103,9 +106,9 @@ pub fn fork_base(spec: &ArchiveSpec, transcript: &Path) -> Option<String> {
     })
 }
 
-/// Every transcript (`*.jsonl`) under `roots`, at any depth, that names a
-/// base, grouped by that base's session ID: the forks that read their
-/// history from it. Symbolic links are not followed.
+/// Every transcript (`*.jsonl`, compressed or not) under `roots`, at any
+/// depth, that names a base, grouped by that base's session ID: the forks
+/// that read their history from it. Symbolic links are not followed.
 pub fn forks_by_base(spec: &ArchiveSpec, roots: &[PathBuf]) -> BTreeMap<String, Vec<PathBuf>> {
     let mut files = Vec::new();
     for root in roots {
@@ -114,7 +117,9 @@ pub fn forks_by_base(spec: &ArchiveSpec, roots: &[PathBuf]) -> BTreeMap<String, 
     files.sort();
     let mut forks: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for file in files {
-        if file.extension().is_some_and(|e| e == "jsonl")
+        if saved::plain(&file)
+            .extension()
+            .is_some_and(|e| e == "jsonl")
             && let Some(base) = fork_base(spec, &file)
         {
             forks.entry(base).or_default().push(file);

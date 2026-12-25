@@ -189,7 +189,7 @@ impl Changes {
         c.records("pane", id, &before.panes, &after.panes)?;
         c.records("session", id, &before.sessions, &after.sessions)?;
         c.records("request", id, &before.requests, &after.requests)?;
-        c.records("turn", id, &before.turns, &after.turns)?;
+        c.records("turn", id, before.turns.shared(), after.turns.shared())?;
         c.records("comment", id, &before.comments, &after.comments)?;
         c.records("message", id, &before.messages, &after.messages)?;
         c.records(
@@ -297,7 +297,7 @@ fn load_model(conn: &Connection) -> Result<Model, StoreError> {
             }
             "turn" => {
                 let t: termada_proto::Turn = from_cbor(&body)?;
-                model.turns.insert(t.id, t);
+                model.turns.insert(t);
             }
             "comment" => {
                 let c: termada_proto::Comment = from_cbor(&body)?;
