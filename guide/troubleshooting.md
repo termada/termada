@@ -30,6 +30,17 @@ last words. Lines marked `*` were asked for by a command; the rest Termada or
 the program did on its own. It is the place to look when an agent comes back on
 another conversation, or on none.
 
+## Typing is slow when memory is full
+
+Every key goes through Termada's daemon. On Linux with systemd, the daemon
+stays out of swap, so typing keeps up while agents fill the memory. Agents can
+still be swapped out; one that was takes a moment when you return to it.
+
+Over SSH this needs lingering, since the last logout would otherwise end the
+panes with your systemd. Turn it on with `loginctl enable-linger`; it applies
+the next time the daemon starts. The daemon log says whether it stays out of
+swap.
+
 ## Two agents on one conversation
 
 Resuming a conversation in a second pane, or `claude --continue` in a folder
