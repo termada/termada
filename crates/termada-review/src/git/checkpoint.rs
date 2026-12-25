@@ -55,6 +55,23 @@ pub(crate) struct Repo {
     index: PathBuf,
 }
 
+/// The folder, inside a repository's object folder, for contents only read
+/// to show a diff. They are no checkpoint: any may be removed at any time,
+/// and they do not count towards the size cap that drops checkpoints.
+pub const READ: &str = "read";
+
+impl Repo {
+    /// This repository with git writing to its [`READ`] folder, where the
+    /// checkpoints can be read too.
+    fn for_reading(self) -> Result<Self, GitError> {
+        let objects = self.objects.join(READ);
+        termada_support::fs::create_private_dir(&objects.join("info"), true)?;
+        let checkpoints = format!("{}\n", self.objects.display());
+        std::fs::write(objects.join("info/alternates"), checkpoints)?;
+        Ok(Self { objects, ..self })
+    }
+}
+
 /// Captures the worktree `dir` is in as a commit whose parent is `HEAD`,
 /// written to the repository's object directory under `objects_root`.
 pub fn capture(dir: &Path, objects_root: &Path) -> Result<Capture, GitError> {
@@ -135,7 +152,7 @@ pub struct Listed {
 /// before the first commit) to the worktree as it is now, untracked files
 /// included, and `git diff` output for the paths `pick` chooses from them
 /// (none when it chooses none). Writes no commit, tree, or ref: only blobs
-/// of changed files.
+/// of changed files, to the [`READ`] folder.
 pub fn worktree_diff(
     dir: &Path,
     objects_root: &Path,
@@ -143,7 +160,7 @@ pub fn worktree_diff(
     hide_whitespace: bool,
     pick: impl FnOnce(&[Listed]) -> Vec<PathBuf>,
 ) -> Result<WorktreeDiff, GitError> {
-    let repo = open(dir, objects_root)?;
+    let repo = open(dir, objects_root)?.for_reading()?;
     let head = current_head(&repo.top)?;
     let from = match (from, &head) {
         (Some(from), _) => from.to_owned(),
@@ -1153,7 +1170,7 @@ mod tests {
         assert!(text.contains("+++ b/fresh.txt"), "{text}");
         // Only objects stored in Termada's folder, not those reached
         // through alternates.
-        let objects = object_dir(root.path());
+        let objects = object_dir(root.path()).join(READ);
         let kinds: Vec<String> = tree_of(&objects)
             .iter()
             .filter(|p| p.components().count() == 2 && !p.starts_with("info"))
