@@ -255,19 +255,11 @@ fn repack(objects: &Path, kept: &[Checkpoint], read: SystemTime, queue: &mpsc::S
     let mut folder_of: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
     // Each folder, a top that opens it, and the commits it keeps.
     let mut folders: BTreeMap<PathBuf, (PathBuf, Vec<String>)> = BTreeMap::new();
-    let mut used: HashSet<PathBuf> = HashSet::new();
-    let mut all_known = true;
     for c in kept {
         let folder = folder_of
             .entry(c.top.clone())
             .or_insert_with(|| checkpoint::object_folder(&c.top, objects).ok())
             .clone();
-        // The one it was written to: another repository can have taken the
-        // worktree's place since, or the worktree can be gone.
-        let own = c.repo.as_ref().map(|id| objects.join(id));
-        let own = own.or_else(|| folder.clone());
-        all_known &= own.is_some();
-        used.extend(own);
         let Some(folder) = folder else {
             continue;
         };
@@ -289,17 +281,32 @@ fn repack(objects: &Path, kept: &[Checkpoint], read: SystemTime, queue: &mpsc::S
             }
         }
     }
-    // A checkpoint whose folder is not known may be in any of them.
-    if !all_known {
-        return;
+    for folder in unused_folders(objects, kept) {
+        let packed = checkpoint::Packed::unused(folder);
+        let _ = queue.send(Job::Retire { packed, read });
     }
-    for entry in std::fs::read_dir(objects).into_iter().flatten().flatten() {
-        let folder = entry.path();
-        if !used.contains(&folder) && !folders.contains_key(&folder) {
-            let packed = checkpoint::Packed::unused(folder);
-            let _ = queue.send(Job::Retire { packed, read });
-        }
-    }
+}
+
+/// The object folders none of the `kept` checkpoints was written to. None
+/// when one does not say where it was: it may be in any of them.
+fn unused_folders(objects: &Path, kept: &[Checkpoint]) -> Vec<PathBuf> {
+    let used: Option<HashSet<PathBuf>> = kept
+        .iter()
+        .map(|c| match &c.repo {
+            Some(id) => Some(objects.join(id)),
+            None => checkpoint::object_folder(&c.top, objects).ok(),
+        })
+        .collect();
+    let Some(used) = used else {
+        return Vec::new();
+    };
+    std::fs::read_dir(objects)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|folder| !used.contains(folder))
+        .collect()
 }
 
 /// Removes what diffs read, in every repository's folder. What stays
