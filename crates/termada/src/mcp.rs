@@ -120,6 +120,19 @@ struct Call {
     name: String,
     #[serde(default)]
     arguments: serde_json::Map<String, Value>,
+    #[serde(default, rename = "_meta")]
+    meta: Option<serde_json::Map<String, Value>>,
+}
+
+impl Call {
+    /// The pane of the conversation that makes the call, when its agent
+    /// says which one that is.
+    fn pane(&self, model: &Model) -> Option<PaneId> {
+        let meta = self.meta.as_ref()?;
+        termada_agents::install::callers().find_map(|(agent, field)| {
+            agent::pane_running(model, agent, meta.get(field)?.as_str()?)
+        })
+    }
 }
 
 /// `list_agents`'s arguments.
@@ -435,6 +448,8 @@ fn call_tool(
     let paths = Paths::resolve()?;
     let mut client = connect(sock)?;
     let mut model = client.model()?;
+    // An agent's shared server runs this process outside its panes.
+    let mine = call.pane(&model).or(*mine);
     // Who the caller is to an agent on another machine.
     let me = mine.and_then(|pane| {
         Some(FarSender {
@@ -445,8 +460,8 @@ fn call_tool(
         })
     });
     // The caller's pane is on this machine only.
-    let here = *mine;
-    let mut mine = *mine;
+    let here = mine;
+    let mut mine = mine;
     if let Some(m) = &machine {
         client = Client::to_machine(&paths, m)?;
         model = client.model()?;
