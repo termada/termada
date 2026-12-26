@@ -141,8 +141,8 @@ cargo nextest run --workspace
   3. **Scope**: `Closes #N` (or why no issue), what it leaves out, dependencies,
      and protocol/storage/multi-machine impact.
   4. **Verification**: exact commits, failing test before the fix and passing
-     after, real `scripts/dev` output on made-up data, and `Not verified:` for
-     anything unchecked. Never write "Tests pass" alone.
+     after, and real `scripts/dev` output on made-up data. Mention what wasn't
+     tested only when it matters to this change. Never write "Tests pass" alone.
 - **Public repository hygiene.** Everything in a commit, PR title, PR body,
   test fixture, or guide is public forever. Write for a stranger:
   - No real hostnames, user names, home or scratch paths, Tailscale names,
