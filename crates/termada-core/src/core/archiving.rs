@@ -191,43 +191,12 @@ impl Core {
         Some(written)
     }
 
-    /// Drops checkpoints past their age (`by_age`) or, over the size cap,
-    /// the oldest quarter, then has the worker repack. Over the cap with
-    /// nothing left to drop, it stops: the worker would only report the
-    /// same size again.
-    pub(super) async fn prune(
-        &mut self,
-        by_age: bool,
-    ) -> Result<Vec<EventEnvelope>, crate::store::StoreError> {
-        let review = panes::settings().review;
-        let days = review.checkpoint_days;
-        let (dropped_tx, dropped) = std::sync::mpsc::channel();
+    /// Drops the checkpoints of closed chats, then has the worker repack.
+    pub(super) async fn prune(&mut self) -> Result<Vec<EventEnvelope>, crate::store::StoreError> {
         let written = self
             .store
-            .record_with(move |model, now| {
-                let events = if by_age {
-                    crate::domain::prune_by_age(model, now, days)
-                } else {
-                    crate::domain::prune_for_size(model)
-                };
-                let gone: Vec<Checkpoint> = events
-                    .iter()
-                    .flat_map(|e| match e {
-                        Event::CheckpointsPruned { turns } => turns.clone(),
-                        _ => Vec::new(),
-                    })
-                    .filter_map(|id| model.turns.get(&id))
-                    .flat_map(crate::domain::turn_checkpoints)
-                    .collect();
-                let _ = dropped_tx.send(gone);
-                events
-            })
+            .record_with(|model, _| crate::domain::prune_closed(model).into_iter().collect())
             .await;
-        let dropped = dropped.try_recv().unwrap_or_default();
-        if !by_age && dropped.is_empty() {
-            tracing::warn!("checkpoints are over the size cap and none can be dropped");
-            return written;
-        }
         // File times run on a coarser clock than this one, so a second
         // early: an object written just after the model was read stays.
         let read = std::time::SystemTime::now() - Duration::from_secs(1);
@@ -237,8 +206,6 @@ impl Core {
                     queue: self.runtime.checkpoints.clone(),
                     read,
                     kept: crate::domain::checkpoints_of(&model),
-                    dropped,
-                    cap_bytes: review.checkpoint_max_mb.saturating_mul(1024 * 1024),
                 };
                 if self.runtime.checkpoints.send(job).is_err() {
                     tracing::warn!("the checkpoint worker is not running; nothing repacked");

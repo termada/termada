@@ -49,7 +49,7 @@ fn head(repo: &Path) -> String {
 
 #[test]
 fn files_at_worktree_turn_and_commit() {
-    let mut a = Agent::start("");
+    let mut a = Agent::start();
     let first = head(&a.repo);
     let turn = a.turn(
         |repo| std::fs::write(repo.join("b.txt"), "b\n").unwrap(),
@@ -92,7 +92,7 @@ fn files_at_worktree_turn_and_commit() {
 
 #[test]
 fn file_text_reads_both_sides() {
-    let mut a = Agent::start("");
+    let mut a = Agent::start();
     let first = head(&a.repo);
     std::fs::write(a.repo.join("a.txt"), "one\ntwo\n").unwrap();
     std::fs::write(a.repo.join("lib.rs"), "fn main() {}\n").unwrap();
@@ -112,7 +112,7 @@ fn file_text_reads_both_sides() {
 
 #[test]
 fn file_text_notes_binary_and_large() {
-    let mut a = Agent::start("");
+    let mut a = Agent::start();
     std::fs::write(a.repo.join("bin.dat"), b"ab\0cd").unwrap();
     std::fs::write(a.repo.join("big.txt"), "x".repeat(2 << 20)).unwrap();
     git(&a.repo, &["add", "bin.dat", "big.txt"]);
@@ -129,7 +129,7 @@ fn file_text_notes_binary_and_large() {
 
 #[test]
 fn files_list_is_capped() {
-    let mut a = Agent::start("");
+    let mut a = Agent::start();
     let many = a.repo.join("many");
     std::fs::create_dir(&many).unwrap();
     for i in 0..FILES_LIMIT + 5 {
@@ -142,7 +142,7 @@ fn files_list_is_capped() {
 
 #[test]
 fn file_text_refuses_paths_outside() {
-    let mut a = Agent::start("");
+    let mut a = Agent::start();
     for path in ["../x", "/etc/hostname"] {
         let err = text(&mut a, FilesAt::Worktree, path).unwrap_err();
         assert!(
@@ -154,7 +154,7 @@ fn file_text_refuses_paths_outside() {
 
 #[test]
 fn history_lists_branches_and_commits() {
-    let mut a = Agent::start("");
+    let mut a = Agent::start();
     std::fs::write(a.repo.join("a.txt"), "two\n").unwrap();
     git(&a.repo, &["commit", "-q", "-am", "second"]);
     git(&a.repo, &["branch", "work"]);
@@ -170,7 +170,7 @@ fn history_lists_branches_and_commits() {
 /// showed that file's text in the Files tab (to view-only devices too).
 #[test]
 fn a_link_out_of_the_repository_is_not_read() {
-    let mut a = Agent::start("");
+    let mut a = Agent::start();
     let outside = tempfile::tempdir().unwrap();
     std::fs::write(outside.path().join("secret.txt"), "private\n").unwrap();
     std::os::unix::fs::symlink(outside.path().join("secret.txt"), a.repo.join("link.txt")).unwrap();

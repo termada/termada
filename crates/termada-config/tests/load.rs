@@ -223,26 +223,6 @@ fn review_bases_are_read() {
     assert!(matches!(load(&bad), Err(ConfigError::Value { key, .. }) if key == "review.bases"));
 }
 
-#[test]
-fn checkpoint_limits_are_read() {
-    let dir = tempfile::tempdir().unwrap();
-    let defaults = load(&write(dir.path(), "")).unwrap().config.review;
-    assert_eq!(
-        (defaults.checkpoint_days, defaults.checkpoint_max_mb),
-        (30, 2048)
-    );
-    let path = write(
-        dir.path(),
-        "[review]\ncheckpoint_days = 7\ncheckpoint_max_mb = 100\n",
-    );
-    let review = load(&path).unwrap().config.review;
-    assert_eq!((review.checkpoint_days, review.checkpoint_max_mb), (7, 100));
-    let bad = write(dir.path(), "[review]\ncheckpoint_days = \"week\"\n");
-    assert!(
-        matches!(load(&bad), Err(ConfigError::Value { key, .. }) if key == "review.checkpoint_days")
-    );
-}
-
 const STORES: &str = r#"
 [[archive.store]]
 name = "r2"

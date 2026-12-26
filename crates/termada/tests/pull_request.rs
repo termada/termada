@@ -640,7 +640,7 @@ fn a_checkpoint_for_an_earlier_turn_does_not_claim_its_branch() {
     use serde_json::json;
     use std::time::Duration;
 
-    let mut agent = common::agent::Agent::start("");
+    let mut agent = common::agent::Agent::start();
     let bin = tempfile::tempdir().unwrap();
     let gh = bin.path().join("gh");
     std::fs::write(&gh, r#"#!/bin/sh

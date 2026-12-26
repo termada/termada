@@ -385,8 +385,8 @@ pub enum Event {
         /// When (Unix milliseconds).
         at_ms: i64,
     },
-    /// Turns' checkpoints were dropped for their age or the size cap; the
-    /// turns stay, without diffs.
+    /// The checkpoints of closed chats' turns were dropped; the turns stay,
+    /// without diffs.
     CheckpointsPruned { turns: Vec<TurnId> },
     /// The agent is to be told something with its next prompt.
     SessionNoticed {

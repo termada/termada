@@ -44,7 +44,7 @@ fn staged(a: &mut Agent) -> Vec<(PathBuf, Staged)> {
 
 #[test]
 fn stage_command_stages_and_unstages() {
-    let mut a = Agent::start("");
+    let mut a = Agent::start();
     std::fs::write(a.repo.join("a.txt"), "two\n").unwrap();
     std::fs::write(a.repo.join("b.txt"), "new\n").unwrap();
 
@@ -77,7 +77,7 @@ fn stage_command_stages_and_unstages() {
 
 #[test]
 fn stage_refuses_paths_outside() {
-    let mut a = Agent::start("");
+    let mut a = Agent::start();
     for path in ["../x", "/etc/hostname"] {
         let err = stage(&mut a, &[path], true).unwrap_err();
         assert!(
@@ -137,7 +137,7 @@ fn head(repo: &Path) -> String {
 
 #[test]
 fn commit_pane_commits_with_the_message() {
-    let mut a = Agent::start("");
+    let mut a = Agent::start();
     std::fs::write(a.repo.join("a.txt"), "two\n").unwrap();
     stage(&mut a, &["a.txt"], true).unwrap();
     let pane = run_beside(
@@ -155,7 +155,7 @@ fn commit_pane_commits_with_the_message() {
 #[test]
 fn failing_hook_keeps_the_pane_and_commits_nothing() {
     use std::os::unix::fs::PermissionsExt;
-    let mut a = Agent::start("");
+    let mut a = Agent::start();
     let before = head(&a.repo);
     let hook = a.repo.join(".git/hooks/pre-commit");
     std::fs::write(&hook, "#!/bin/sh\necho blocked by hook\nexit 1\n").unwrap();
@@ -182,7 +182,7 @@ fn failing_hook_keeps_the_pane_and_commits_nothing() {
 
 #[test]
 fn push_pane_sets_upstream_then_pushes() {
-    let mut a = Agent::start("");
+    let mut a = Agent::start();
     let origin = a.repo.with_file_name("origin.git");
     git(
         a.repo.parent().unwrap(),
@@ -211,7 +211,7 @@ fn push_pane_sets_upstream_then_pushes() {
 #[test]
 fn pull_request_pane_runs_gh() {
     use std::os::unix::fs::PermissionsExt;
-    let mut a = Agent::start("");
+    let mut a = Agent::start();
     let bin = a.repo.with_file_name("bin");
     std::fs::create_dir(&bin).unwrap();
     let said = a.repo.with_file_name("gh-args");

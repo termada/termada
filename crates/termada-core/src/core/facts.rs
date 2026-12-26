@@ -190,9 +190,8 @@ impl Core {
                 if let Err(e) = self.store.retain().await {
                     tracing::warn!(error = %e, "old events not removed");
                 }
-                self.prune(true).await
+                self.prune().await
             }
-            Fact::OverCap => self.prune(false).await,
             Fact::Typed { request, took } => {
                 self.store
                     .record_with(move |model, now| {

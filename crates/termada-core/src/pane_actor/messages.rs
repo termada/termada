@@ -181,10 +181,8 @@ pub enum Fact {
             Result<termada_proto::ReplyBody, termada_proto::CommandError>,
         >,
     },
-    /// Time to drop old events, and checkpoints past their age, and repack.
+    /// Time to drop old events and the checkpoints of closed chats, and repack.
     Prune,
-    /// After a repack, checkpoints still take more than the size cap.
-    OverCap,
     /// After typing: whether the agent took the answer in time.
     Typed {
         request: termada_proto::RequestId,

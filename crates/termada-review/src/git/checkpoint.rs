@@ -58,8 +58,7 @@ pub(crate) struct Repo {
 }
 
 /// The folder, inside a repository's object folder, for contents only read
-/// to show a diff. They are no checkpoint: any may be removed at any time,
-/// and they do not count towards the size cap that drops checkpoints.
+/// to show a diff. They are no checkpoint: any may be removed at any time.
 pub const READ: &str = "read";
 
 impl Repo {
@@ -589,6 +588,14 @@ pub struct Packed {
 }
 
 impl Packed {
+    /// An object folder no checkpoint uses, to be emptied.
+    pub fn unused(objects: PathBuf) -> Self {
+        Self {
+            objects,
+            new_pack: None,
+        }
+    }
+
     /// The object folder.
     pub fn folder(&self) -> &Path {
         &self.objects
@@ -642,23 +649,27 @@ pub fn prune(packed: &Packed, before: SystemTime) -> Result<(), GitError> {
             Err(e) => Err(e.into()),
         }
     };
+    let packs: Vec<String> = match std::fs::read_dir(&pack_dir) {
+        Ok(entries) => entries
+            .map(|e| Ok(e?.file_name().to_string_lossy().into_owned()))
+            .collect::<std::io::Result<_>>()?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
     // A pack goes whole, by the time of its `.pack` file.
     let mut stale: Vec<String> = Vec::new();
-    for entry in std::fs::read_dir(&pack_dir)? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
+    for name in &packs {
         if let Some(base) = name.strip_suffix(".pack")
             && name.starts_with("pack-")
             && new_pack.as_deref() != Some(&format!("{base}."))
-            && old(&pack_dir.join(&name))?
+            && old(&pack_dir.join(name))?
         {
             stale.push(format!("{base}."));
         }
     }
-    for entry in std::fs::read_dir(&pack_dir)? {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
+    for name in &packs {
         if stale.iter().any(|base| name.starts_with(base)) {
-            remove(&entry.path())?;
+            remove(&pack_dir.join(name))?;
         }
     }
     for entry in std::fs::read_dir(objects)? {

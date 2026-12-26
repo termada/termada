@@ -2662,8 +2662,6 @@ fn prompt_start_delivers_the_notice() {
     assert_eq!(m.sessions[&session].notice, None);
 }
 
-const DAY: i64 = 86_400_000;
-
 /// A turn from `start_ms` to `end_ms` (open when `None`), checkpointed.
 fn timed_turn(m: &mut Model, pane: PaneId, start_ms: i64, end_ms: Option<i64>) -> TurnId {
     send(m, pane, turn_report(TurnPhase::Start, Some("go")), start_ms);
@@ -2683,45 +2681,30 @@ fn timed_turn(m: &mut Model, pane: PaneId, start_ms: i64, end_ms: Option<i64>) -
     turn
 }
 
-fn pruned(events: &[Event]) -> Vec<TurnId> {
-    match events {
-        [] => Vec::new(),
-        [Event::CheckpointsPruned { turns }] => turns.clone(),
-        other => panic!("{other:?}"),
-    }
-}
-
 #[test]
-fn age_prune_clears_old_checkpoints() {
+fn checkpoints_stay_until_their_chat_is_closed() {
     let mut m = Model::default();
-    let (_, _, one) = new_workspace(&mut m);
-    let (_, _, two) = new_workspace(&mut m);
-    let now = 100 * DAY;
-    let old = timed_turn(&mut m, one, 60 * DAY, Some(now - 31 * DAY));
-    timed_turn(&mut m, one, now - 30 * DAY, Some(now - 29 * DAY));
-    timed_turn(&mut m, two, now - 40 * DAY, None);
-    let events = prune_by_age(&m, now, 30);
-    assert_eq!(pruned(&events), vec![old]);
-    apply_all(&mut m, &events);
-    assert_eq!(m.turns[&old].places[0].start, None);
-    assert!(prune_by_age(&m, now, 30).is_empty());
-    assert_eq!(checkpoints_of(&m).len(), 2);
-}
-
-#[test]
-fn size_prune_keeps_newest_and_open_turns() {
-    let mut m = Model::default();
-    let (_, _, pane) = new_workspace(&mut m);
-    let first = timed_turn(&mut m, pane, 10, Some(11));
-    assert!(prune_for_size(&m).is_empty(), "the only turn stays");
-    for at in [20, 30, 40, 50] {
-        timed_turn(&mut m, pane, at, Some(at + 1));
+    let archived = archived_one(&mut m);
+    let [open, kept, closed] = [(); 3].map(|()| {
+        let (_, _, pane) = new_workspace(&mut m);
+        (pane, timed_turn(&mut m, pane, 10, Some(11)))
+    });
+    // The archived chat's turn is under its own session, as archiving leaves it.
+    let mut turn = m.turns[&kept.1].clone();
+    turn.session = archived;
+    m.turns.insert(turn);
+    for (pane, _) in [kept, closed] {
+        Model::apply(&mut m, &Event::PaneClosed { pane });
     }
-    assert_eq!(pruned(&prune_for_size(&m)), vec![first]);
-    // An open turn is never taken, nor the newest finished one.
-    let (_, _, other) = new_workspace(&mut m);
-    timed_turn(&mut m, other, 5, None);
-    assert_eq!(pruned(&prune_for_size(&m)), vec![first]);
+
+    let event = prune_closed(&m).expect("the closed chat's go");
+    Model::apply(&mut m, &event);
+    let held = |t: TurnId| m.turns[&t].places[0].start.is_some();
+    assert_eq!(
+        [open, kept, closed].map(|(_, t)| held(t)),
+        [true, true, false]
+    );
+    assert_eq!(prune_closed(&m), None);
 }
 
 /// An archived session with a waiting upload to `box`.

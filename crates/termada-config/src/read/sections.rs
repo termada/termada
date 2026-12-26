@@ -336,14 +336,6 @@ impl Reader<'_> {
             return Ok(review);
         };
         self.unknown(t, "review", &["bases"]);
-        set(
-            &mut review.checkpoint_days,
-            self.number(t, "review", "checkpoint_days", 1)?,
-        );
-        set(
-            &mut review.checkpoint_max_mb,
-            self.number(t, "review", "checkpoint_max_mb", 1)?,
-        );
         let Some(bases) = self.table(t, "review", "bases")? else {
             return Ok(review);
         };

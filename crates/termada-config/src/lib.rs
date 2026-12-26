@@ -608,26 +608,12 @@ pub struct MachineConfig {
     pub termada: Option<String>,
 }
 
-/// `[review]`: how review diffs are made and how long checkpoints stay.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `[review]`: how review diffs are made.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReviewConfig {
     /// `[review.bases]`: each repository folder, as written (absolute or
     /// starting with `~`), to the base its branch scope compares against.
     pub bases: BTreeMap<PathBuf, String>,
-    /// Days a turn's checkpoints are kept.
-    pub checkpoint_days: u32,
-    /// Megabytes all checkpoints may take; the oldest go first past it.
-    pub checkpoint_max_mb: u64,
-}
-
-impl Default for ReviewConfig {
-    fn default() -> Self {
-        Self {
-            bases: BTreeMap::new(),
-            checkpoint_days: 30,
-            checkpoint_max_mb: 2048,
-        }
-    }
 }
 
 /// `[keys]`: the prefix, bindings by Herdr action name, and custom commands.

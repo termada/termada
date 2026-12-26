@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use termada_proto::{
-    Checkpoint, Command, CommandError, Event, Model, Restore, SessionId, Turn, TurnId, TurnPlace,
+    Checkpoint, Command, CommandError, Event, Model, Restore, Turn, TurnId, TurnPlace,
 };
 
 use super::invalid;
@@ -297,49 +297,19 @@ fn holds_checkpoints(t: &Turn) -> bool {
             .any(|p| p.start.is_some() || p.end.is_some())
 }
 
-fn pruned(turns: Vec<TurnId>) -> Vec<Event> {
-    if turns.is_empty() {
-        Vec::new()
-    } else {
-        vec![Event::CheckpointsPruned { turns }]
-    }
-}
-
-/// Drops the checkpoints of turns that ended more than `days` days before
-/// `now_ms`. Open turns keep theirs.
-pub fn prune_by_age(model: &Model, now_ms: i64, days: u32) -> Vec<Event> {
-    let cutoff = now_ms - i64::from(days) * 86_400_000;
-    let mut old: Vec<&Turn> = model
-        .turns
-        .values()
-        .filter(|t| holds_checkpoints(t) && t.ended_ms.is_some_and(|e| e < cutoff))
-        .collect();
-    old.sort_by_key(|t| (t.ended_ms, t.id));
-    pruned(old.into_iter().map(|t| t.id).collect())
-}
-
-/// Drops the checkpoints of the oldest quarter, at least one, of the
-/// finished turns holding any, for the size cap. A session's newest
-/// finished turn and every open turn keep theirs, so the turn just done
-/// can still be reviewed and restored.
-pub fn prune_for_size(model: &Model) -> Vec<Event> {
-    let mut newest: std::collections::HashMap<SessionId, u32> = std::collections::HashMap::new();
-    for t in model.turns.values().filter(|t| t.ended_ms.is_some()) {
-        let n = newest.entry(t.session).or_insert(t.number);
-        *n = (*n).max(t.number);
-    }
-    let mut eligible: Vec<&Turn> = model
+/// Drops the checkpoints of chats that are neither open nor archived.
+pub fn prune_closed(model: &Model) -> Option<Event> {
+    let turns: Vec<TurnId> = model
         .turns
         .values()
         .filter(|t| {
             holds_checkpoints(t)
-                && t.ended_ms.is_some()
-                && newest.get(&t.session) != Some(&t.number)
+                && !model.sessions.contains_key(&t.session)
+                && !model.archived.contains_key(&t.session)
         })
+        .map(|t| t.id)
         .collect();
-    eligible.sort_by_key(|t| (t.ended_ms, t.id));
-    let take = (eligible.len() / 4).max(1).min(eligible.len());
-    pruned(eligible.into_iter().take(take).map(|t| t.id).collect())
+    (!turns.is_empty()).then_some(Event::CheckpointsPruned { turns })
 }
 
 /// A turn's checkpoints: each place's start and end, and its restore
