@@ -1,5 +1,5 @@
 //! Turn checkpoints through a real daemon and a real repository:
-//! restoring a turn's files, undoing it, and pruning past the size cap.
+//! restoring a turn's files, undoing it, and packing them.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -26,7 +26,7 @@ fn paths(names: &[&str]) -> Vec<PathBuf> {
 
 #[test]
 fn a_turn_whose_end_was_not_captured_leaves_later_edits_out() {
-    let mut a = Agent::start("");
+    let mut a = Agent::start();
     a.hook(
         "UserPromptSubmit",
         json!({"prompt": "Fix the login timeout"}),
@@ -52,7 +52,7 @@ fn a_turn_whose_end_was_not_captured_leaves_later_edits_out() {
 
 #[test]
 fn restore_and_undo() {
-    let mut a = Agent::start("");
+    let mut a = Agent::start();
     let turn = a.turn(
         |repo| {
             std::fs::write(repo.join("a.txt"), "one\ntwo\n").unwrap();
@@ -111,7 +111,7 @@ fn restore_and_undo() {
 
 #[test]
 fn restore_refuses_a_file_too_large_to_save() {
-    let mut a = Agent::start("");
+    let mut a = Agent::start();
     let turn = a.turn(
         |repo| std::fs::write(repo.join("big.bin"), "small\n").unwrap(),
         &["big.bin"],
@@ -137,53 +137,12 @@ fn restore_refuses_a_file_too_large_to_save() {
     assert_eq!(std::fs::read(a.repo.join("big.bin")).unwrap(), big);
 }
 
-/// `len` bytes git cannot compress, different for each `seed`.
-fn noise(seed: u64, len: usize) -> Vec<u8> {
-    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-    (0..len)
-        .map(|_| {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            x.to_le_bytes()[0]
-        })
-        .collect()
-}
-
-#[test]
-fn checkpoints_over_the_size_cap_are_pruned_oldest_first() {
-    let mut a = Agent::start("[review]\ncheckpoint_max_mb = 1\n");
-    let mut turns = Vec::new();
-    for seed in 1..=3 {
-        let name = format!("blob{seed}.bin");
-        let data = noise(seed, 2 * 1024 * 1024);
-        turns.push(a.turn(|repo| std::fs::write(repo.join(&name), data).unwrap(), &[]));
-    }
-    // Pruning runs when the daemon starts, and then daily.
-    a.d.kill9();
-    a.d.restart();
-    let mut c = Client::ready(&a.d.sock());
-    let [first, second, newest] = turns[..] else {
-        panic!("{turns:?}")
-    };
-    let held = |t: &termada_proto::Turn| t.places.iter().any(|p| p.start.is_some());
-    let model = c.wait_model(Duration::from_secs(20), |m| {
-        !held(&m.turns[&first]) && !held(&m.turns[&second])
-    });
-    let kept = &model.turns[&newest].places[0];
-    assert!(kept.start.is_some() && kept.end.is_some(), "{kept:?}");
-    assert!(
-        model.turns[&first].changed().is_some(),
-        "the turn record stays"
-    );
-}
-
 #[cfg(unix)]
 #[test]
 fn a_turn_starts_while_older_checkpoints_are_packed() {
     use std::os::unix::fs::PermissionsExt;
 
-    let mut a = Agent::start("");
+    let mut a = Agent::start();
     a.hook("UserPromptSubmit", json!({"prompt": "first"}));
     std::fs::write(a.repo.join("a.txt"), "two\n").unwrap();
     a.hook("Stop", json!({}));
@@ -224,7 +183,7 @@ fn a_turn_starts_while_older_checkpoints_are_packed() {
 
 #[test]
 fn restore_leaves_a_file_both_sessions_wrote_alone() {
-    let mut a = Agent::start("");
+    let mut a = Agent::start();
     let other = common::open(&mut a.c, &a.repo, common::STAND_IN);
     let edit = |file: &str| json!({"tool_name":"Edit","tool_input":{"file_path":file}});
     let hook = |event: &str, mut body: serde_json::Value| {
@@ -271,7 +230,7 @@ fn restore_leaves_a_file_both_sessions_wrote_alone() {
 
 #[test]
 fn a_shell_edit_in_a_linked_worktree_restores_the_preexisting_changes() {
-    let mut a = Agent::start("");
+    let mut a = Agent::start();
     let parent = tempfile::tempdir().unwrap();
     #[cfg(unix)]
     {

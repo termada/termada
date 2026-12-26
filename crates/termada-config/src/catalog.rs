@@ -882,22 +882,6 @@ pub static SETTINGS: &[Setting] = &[
         |c| list(&c.worktrees.copy),
     ),
     setting(
-        "review.checkpoint_days",
-        Agents,
-        "Keep checkpoints days",
-        "Days each turn's checkpoints are kept.",
-        Number,
-        |c| number(c.review.checkpoint_days),
-    ),
-    setting(
-        "review.checkpoint_max_mb",
-        Agents,
-        "Checkpoints megabytes",
-        "The most all checkpoints may take; the oldest go first.",
-        Number,
-        |c| number(c.review.checkpoint_max_mb),
-    ),
-    setting(
         "link.enabled",
         Machines,
         "Termada Link",

@@ -30,8 +30,8 @@ use archive::unarchivable;
 pub use archive::{archivable, archived, bundles_removed, freed, unarchived, upload_done};
 use checkpoints::not_working;
 pub use checkpoints::{
-    Restorable, RestoreJob, checkpoints_of, last_end, prune_by_age, prune_for_size, restorable,
-    restore_job, restored, turn_checkpoints,
+    Restorable, RestoreJob, checkpoints_of, last_end, prune_closed, restorable, restore_job,
+    restored, turn_checkpoints,
 };
 pub use deliveries::{
     Parcel, deliveries, interrupt_sessions, mid_turn_delivered, not_typed, to_wake, typed,

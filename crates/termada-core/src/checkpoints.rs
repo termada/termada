@@ -2,7 +2,7 @@
 //! capture at a time, off the core task, and posts what it captured as
 //! events.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::SystemTime;
@@ -51,10 +51,8 @@ pub enum Job {
         /// Answered when the files are written.
         done: tokio::sync::oneshot::Sender<Result<Option<Checkpoint>, String>>,
     },
-    /// Repack each object folder the checkpoints use from the `kept` ones;
-    /// a folder only `dropped` ones use is emptied. Posts
-    /// [`Fact::OverCap`] when the objects still take over `cap_bytes`.
-    /// Captures go on meanwhile.
+    /// Repack each object folder from the `kept` checkpoints, and empty
+    /// those none of them uses. Captures go on meanwhile.
     Repack {
         /// This worker's own jobs, for the [`Job::Retire`] of each folder.
         queue: mpsc::Sender<Job>,
@@ -62,18 +60,13 @@ pub enum Job {
         read: SystemTime,
         /// Checkpoints the model holds.
         kept: Vec<Checkpoint>,
-        /// Checkpoints just pruned.
-        dropped: Vec<Checkpoint>,
-        /// The size cap.
-        cap_bytes: u64,
     },
     /// Remove the files a finished pack replaces, unless a capture since
-    /// `read` may use them; `done` hears whether they went.
+    /// `read` may use them.
     Retire {
         packed: checkpoint::Packed,
         /// When the packed checkpoints were read.
         read: SystemTime,
-        done: mpsc::Sender<bool>,
     },
 }
 
@@ -175,44 +168,28 @@ fn work(objects: &Path, jobs: &mpsc::Receiver<Job>, facts: &Facts) {
                 queue,
                 read,
                 mut kept,
-                dropped,
-                cap_bytes,
             } => {
                 newest_read = Some(read);
-                kept.extend(fresh.drain(..).filter(|c| !dropped.contains(c)));
-                let (objects, facts) = (objects.to_owned(), facts.clone());
+                kept.append(&mut fresh);
+                let objects = objects.to_owned();
                 let packing = std::thread::Builder::new()
                     .name("checkpoint-pack".into())
-                    .spawn(move || {
-                        // Files still waiting to be removed would count as
-                        // over the cap, and drop checkpoints for nothing.
-                        let Some(size) = repack(&objects, &kept, &dropped, read, &queue) else {
-                            return;
-                        };
-                        if size > cap_bytes {
-                            tracing::info!(size, cap_bytes, "checkpoints over the size cap");
-                            let _ = facts.send(Fact::OverCap);
-                        }
-                    });
+                    .spawn(move || repack(&objects, &kept, read, &queue));
                 if let Err(error) = packing {
                     tracing::warn!(%error, "checkpoints not repacked");
                 }
                 continue;
             }
-            Job::Retire { packed, read, done } => {
+            Job::Retire { packed, read } => {
                 let used = newest_read != Some(read)
                     || fresh.iter().any(|c| {
                         c.repo
                             .as_ref()
                             .is_none_or(|id| packed.folder() == objects.join(id))
                     });
-                let retired = !used
-                    && checkpoint::prune(&packed, read)
-                        .inspect_err(|error| {
-                            tracing::warn!(%error, "old checkpoint files not removed");
-                        })
-                        .is_ok();
-                let _ = done.send(retired);
+                if !used && let Err(error) = checkpoint::prune(&packed, read) {
+                    tracing::warn!(%error, "old checkpoint files not removed");
+                }
                 continue;
             }
         };
@@ -270,58 +247,59 @@ fn starts(turn: TurnId, taken: Vec<Checkpoint>, failed: bool) -> Vec<Event> {
         .collect()
 }
 
-/// Repacks each object folder the checkpoints use, keeping the `kept`
-/// commits, read at `read`. A worktree that no longer opens is skipped;
-/// its folder is left as it is unless another worktree of the repository
-/// opens. Returns the bytes those folders take, or `None` when some old
-/// files stay for a later repack. Other folders do not count: dropping
-/// checkpoints cannot make them smaller.
-fn repack(
-    objects: &Path,
-    kept: &[Checkpoint],
-    dropped: &[Checkpoint],
-    read: SystemTime,
-    queue: &mpsc::Sender<Job>,
-) -> Option<u64> {
+/// Repacks each object folder the `kept` checkpoints, read at `read`, use,
+/// and empties the others. A worktree that no longer opens is skipped; its
+/// folder is left as it is unless another worktree of the repository opens.
+fn repack(objects: &Path, kept: &[Checkpoint], read: SystemTime, queue: &mpsc::Sender<Job>) {
     remove_read(objects);
     let mut folder_of: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
     // Each folder, a top that opens it, and the commits it keeps.
     let mut folders: BTreeMap<PathBuf, (PathBuf, Vec<String>)> = BTreeMap::new();
-    for (c, keep) in kept
-        .iter()
-        .map(|c| (c, true))
-        .chain(dropped.iter().map(|c| (c, false)))
-    {
+    let mut used: HashSet<PathBuf> = HashSet::new();
+    let mut all_known = true;
+    for c in kept {
         let folder = folder_of
             .entry(c.top.clone())
-            .or_insert_with(|| checkpoint::object_folder(&c.top, objects).ok());
-        let Some(folder) = folder.clone() else {
+            .or_insert_with(|| checkpoint::object_folder(&c.top, objects).ok())
+            .clone();
+        // The one it was written to: another repository can have taken the
+        // worktree's place since, or the worktree can be gone.
+        let own = c.repo.as_ref().map(|id| objects.join(id));
+        let own = own.or_else(|| folder.clone());
+        all_known &= own.is_some();
+        used.extend(own);
+        let Some(folder) = folder else {
             continue;
         };
         let (_, commits) = folders
             .entry(folder)
             .or_insert_with(|| (c.top.clone(), Vec::new()));
-        if keep && !commits.contains(&c.commit) {
+        if !commits.contains(&c.commit) {
             commits.push(c.commit.clone());
         }
     }
-    let mut complete = true;
     for (folder, (top, commits)) in &folders {
-        let packed = match checkpoint::pack(top, objects, commits) {
-            Ok(packed) => packed,
+        match checkpoint::pack(top, objects, commits) {
+            Ok(packed) if packed.folder() == *folder => {
+                let _ = queue.send(Job::Retire { packed, read });
+            }
+            Ok(_) => {}
             Err(e) => {
                 tracing::warn!(folder = %folder.display(), error = %e, "checkpoints not repacked");
-                complete = false;
-                continue;
             }
-        };
-        let (done, retired) = mpsc::channel();
-        // Another repository can have taken the worktree's place meanwhile.
-        complete &= packed.folder() == *folder
-            && queue.send(Job::Retire { packed, read, done }).is_ok()
-            && retired.recv().unwrap_or(false);
+        }
     }
-    complete.then(|| folders.keys().map(|f| size_of(f)).sum())
+    // A checkpoint whose folder is not known may be in any of them.
+    if !all_known {
+        return;
+    }
+    for entry in std::fs::read_dir(objects).into_iter().flatten().flatten() {
+        let folder = entry.path();
+        if !used.contains(&folder) && !folders.contains_key(&folder) {
+            let packed = checkpoint::Packed::unused(folder);
+            let _ = queue.send(Job::Retire { packed, read });
+        }
+    }
 }
 
 /// Removes what diffs read, in every repository's folder. What stays
@@ -330,22 +308,6 @@ fn remove_read(objects: &Path) {
     for folder in std::fs::read_dir(objects).into_iter().flatten().flatten() {
         let _ = std::fs::remove_dir_all(folder.path().join(checkpoint::READ));
     }
-}
-
-/// Bytes of every file under `dir`, without what diffs read.
-fn size_of(dir: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    entries
-        .flatten()
-        .map(|e| match e.file_type() {
-            Ok(_) if e.file_name() == checkpoint::READ => 0,
-            Ok(t) if t.is_dir() => size_of(&e.path()),
-            Ok(_) => e.metadata().map_or(0, |m| m.len()),
-            Err(_) => 0,
-        })
-        .sum()
 }
 
 /// Runs a restore job: saves the worktree first when asked, refusing if a
@@ -523,8 +485,6 @@ mod tests {
             queue: jobs.clone(),
             read: std::time::SystemTime::now(),
             kept: vec![earlier],
-            dropped: Vec::new(),
-            cap_bytes: u64::MAX,
         })
         .unwrap();
         drop(jobs);
@@ -546,5 +506,35 @@ mod tests {
         .expect("the capture survives the repack");
         let readme = std::fs::read_to_string(repo.path().join("README")).unwrap();
         assert_eq!(readme, "changed\n");
+    }
+
+    #[test]
+    fn repack_empties_only_folders_no_checkpoint_uses() {
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.path().join("README"), "hello\n").unwrap();
+        let objects = tempfile::tempdir().unwrap();
+        let kept = take(repo.path(), objects.path(), TurnId::new()).unwrap();
+        let folder = objects.path().join(kept.repo.as_ref().unwrap());
+        let (prefix, rest) = kept.commit.split_at(2);
+        let commit = folder.join(prefix).join(rest);
+        // The worktree is gone, so only the checkpoint names its folder.
+        std::fs::remove_dir_all(repo.path()).unwrap();
+
+        let repacked = |kept: Vec<Checkpoint>| {
+            let (facts, _heard) = tokio::sync::mpsc::unbounded_channel();
+            let (jobs, rx) = mpsc::channel();
+            jobs.send(Job::Repack {
+                queue: jobs.clone(),
+                read: SystemTime::now() + std::time::Duration::from_secs(1),
+                kept,
+            })
+            .unwrap();
+            drop(jobs);
+            work(objects.path(), &rx, &facts);
+            commit.exists()
+        };
+        assert!(repacked(vec![kept]), "a kept checkpoint went");
+        assert!(!repacked(Vec::new()), "an unused folder stays full");
     }
 }

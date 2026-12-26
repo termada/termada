@@ -20,10 +20,8 @@ pub struct Agent {
 }
 
 impl Agent {
-    /// Starts with `config` as the daemon's config file.
-    pub fn start(config: &str) -> Self {
-        let d =
-            Daemon::start_with(|home| std::fs::write(home.join("config.toml"), config).unwrap());
+    pub fn start() -> Self {
+        let d = Daemon::start();
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
         std::fs::create_dir(&repo).unwrap();

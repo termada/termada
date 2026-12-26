@@ -354,12 +354,6 @@ After updating, run `termada connect` again; it brings every older
 connection up to date, and `termada connect --dry-run` shows which are.
 
 Turn checkpoints live in Termada's own object folder, never in the
-repository. They are kept for 30 days and within 2048 MB in all; past
-the size cap the oldest go first, but never a session's newest turn.
-Both limits are set in the config:
-
-```toml
-[review]
-checkpoint_days = 30
-checkpoint_max_mb = 2048
-```
+repository. They stay as long as their chat does, archived or not, for its
+newest 100 turns. Once a chat is closed they go within a day, or when the
+daemon next starts.
