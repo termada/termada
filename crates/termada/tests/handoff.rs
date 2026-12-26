@@ -124,6 +124,10 @@ fn the_new_agent_reads_the_whole_chat_and_takes_it_over() {
         home,
         &["pane", "rename", &source.to_string(), "login page"],
     ));
+    common::ok(common::termada(
+        home,
+        &["pane", "group", &source.to_string(), "Website"],
+    ));
 
     let offer = json!({"agent": "codex", "brief": "Finish the review."});
     call(home, "claude", "handoff_session", offer.clone(), false);
@@ -132,6 +136,9 @@ fn the_new_agent_reads_the_whole_chat_and_takes_it_over() {
     assert!(prompt.contains("Finish the review.") && prompt.contains("read_handoff"));
     let dest = m.panes.values().find(|p| p.id != source).unwrap().id;
     assert_ne!(m.panes[&dest].tab, m.panes[&source].tab);
+    let group = |pane| m.session_in(pane).unwrap().group.clone();
+    assert!(group(source).is_some());
+    assert_eq!(group(dest), group(source));
     // Asking again in the same turn starts no second agent.
     assert!(call(home, "claude", "handoff_session", offer, true).contains("already offered"));
 

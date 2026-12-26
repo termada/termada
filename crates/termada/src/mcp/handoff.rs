@@ -73,6 +73,7 @@ pub(crate) fn offer(client: &mut Client, from: PaneId, asked: Offer) -> Result<S
         &mut super::Workers::new(),
         true,
     )?;
+    join_group(client, &model, from, to)?;
     let row = agent::start(client, to, None, asked.agent, Vec::new(), agent::START_MS)
         .and_then(|row| match row.status {
             // Some agents say nothing until they show their prompt.
@@ -98,6 +99,24 @@ pub(crate) fn offer(client: &mut Client, from: PaneId, asked: Offer) -> Result<S
          can take over only once you are idle.",
         row.agent
     ))
+}
+
+/// Puts the chat in `to` in the group of the one in `from`, whose place in
+/// the sidebar it takes while it reads.
+fn join_group(client: &mut Client, model: &Model, from: PaneId, to: PaneId) -> Result<()> {
+    let Some(group) = model.session_in(from).and_then(|s| s.group.clone()) else {
+        return Ok(());
+    };
+    let session = client
+        .model()?
+        .session_in(to)
+        .map(|s| s.id)
+        .ok_or_else(|| anyhow!("no pane {to}"))?;
+    client.command(Command::SessionGroup {
+        session,
+        group: Some(group),
+    })?;
+    Ok(())
 }
 
 /// The chat in `from`, for `agent` to take over, once all of it is readable.

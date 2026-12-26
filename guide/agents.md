@@ -536,7 +536,7 @@ shows one row for the chat, marked "Taking over".
 Or tell your agent which one should take over and what comes next, such as
 "hand this to Codex to finish the review". It calls `handoff_session` with a
 short brief and ends its turn. The other agent opens in a tab of its own, in
-the same folder with the same uncommitted files, reads the whole chat with
+the same group and folder with the same uncommitted files, reads the whole chat with
 `read_handoff`, and takes over with `accept_handoff`. Only then does the
 original settle. Its pane stays open.
 
