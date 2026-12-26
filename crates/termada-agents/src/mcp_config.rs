@@ -29,6 +29,20 @@ pub(crate) const ARG: &str = "mcp";
 pub(crate) struct Servers {
     file: File,
     format: Format,
+    /// The `_meta` field of a tool call that holds the calling
+    /// conversation's ID, for an agent that sends one.
+    pub(crate) caller: Option<&'static str>,
+}
+
+impl Servers {
+    /// The same servers, for an agent whose tool calls name their
+    /// conversation in the `_meta` field `caller`.
+    pub(crate) const fn called_by(self, caller: &'static str) -> Self {
+        Self {
+            caller: Some(caller),
+            ..self
+        }
+    }
 }
 
 /// The file that lists an agent's servers.
@@ -75,18 +89,21 @@ const TOML_KEY: &str = "mcp_servers";
 pub(crate) const CLAUDE: Servers = Servers {
     file: File::Claude,
     format: Format::Json(MCP_SERVERS, Entry::Stdio),
+    caller: None,
 };
 
 /// `[mcp_servers.<name>]` in the agent's `config.toml`.
 pub(crate) const CONFIG_TOML: Servers = Servers {
     file: File::In(&["config.toml"]),
     format: Format::Toml,
+    caller: None,
 };
 
 /// `mcp_servers.<name>` in Hermes Agent's `config.yaml`.
 pub(crate) const HERMES: Servers = Servers {
     file: File::In(&["config.yaml"]),
     format: Format::Yaml,
+    caller: None,
 };
 
 /// OpenCode's `mcp.servers.<name>` in `opencode.json`, or in
@@ -94,6 +111,7 @@ pub(crate) const HERMES: Servers = Servers {
 pub(crate) const OPENCODE: Servers = Servers {
     file: File::In(&["opencode.json", "opencode.jsonc"]),
     format: Format::Json(&["mcp", "servers"], Entry::Local),
+    caller: None,
 };
 
 /// Kilo's `mcp.<name>` in `kilo.json`, or in `kilo.jsonc` when only that
@@ -101,6 +119,7 @@ pub(crate) const OPENCODE: Servers = Servers {
 pub(crate) const KILO: Servers = Servers {
     file: File::In(&["kilo.json", "kilo.jsonc"]),
     format: Format::Json(&["mcp"], Entry::Local),
+    caller: None,
 };
 
 /// `mcpServers.<name>` as `{ "command": …, "args": […] }` in `file`, in the
@@ -109,6 +128,7 @@ pub(crate) const fn mcp_servers_in(file: &'static [&'static str]) -> Servers {
     Servers {
         file: File::In(file),
         format: Format::Json(MCP_SERVERS, Entry::Plain),
+        caller: None,
     }
 }
 

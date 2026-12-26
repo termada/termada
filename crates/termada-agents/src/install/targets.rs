@@ -232,7 +232,8 @@ pub(super) const TARGETS: [Target; 19] = [
         needs_feature: true,
         requires_home: false,
         seed: EMPTY,
-        mcp: Some(mcp_config::CONFIG_TOML),
+        // One server can serve every conversation, outside their panes.
+        mcp: Some(mcp_config::CONFIG_TOML.called_by("threadId")),
     },
     Target {
         agent: "devin",

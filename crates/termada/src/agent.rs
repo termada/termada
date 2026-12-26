@@ -536,6 +536,19 @@ pub(crate) fn own_pane(paths: &Paths) -> Option<PaneId> {
         .map(|(pane, _)| pane)
 }
 
+/// The running pane where `agent` is on `conversation`; `None` when no pane
+/// is, or several are.
+pub(crate) fn pane_running(model: &Model, agent: &str, conversation: &str) -> Option<PaneId> {
+    let mut on = model.panes.values().filter(|p| {
+        matches!(p.status, PaneStatus::Running { .. })
+            && model.sessions.get(&p.session).is_some_and(|s| {
+                s.agent.as_deref() == Some(agent)
+                    && s.agent_session_id.as_deref() == Some(conversation)
+            })
+    });
+    on.next().filter(|_| on.next().is_none()).map(|p| p.id)
+}
+
 /// The name a pane's agent goes by: its name, else its pane's ID.
 pub(crate) fn name_of(model: &Model, pane: PaneId) -> String {
     model

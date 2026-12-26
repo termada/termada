@@ -160,6 +160,13 @@ fn the_new_agent_reads_the_whole_chat_and_takes_it_over() {
         ]
     );
 
+    // An agent's shared server runs the tools outside the pane, and says
+    // which conversation calls them.
+    let read = from_shared_server(home, "destination", "read_handoff");
+    assert_eq!(read["isError"], false, "{read}");
+    let read = from_shared_server(home, "another", "read_handoff");
+    assert_eq!(read["isError"], true, "{read}");
+
     // Only the agent it was offered to takes it over.
     call(home, "claude", "accept_handoff", json!({}), true);
     call(home, "codex", "accept_handoff", json!({}), false);
@@ -169,6 +176,26 @@ fn the_new_agent_reads_the_whole_chat_and_takes_it_over() {
     assert!(!m.session_in(dest).unwrap().settled);
     assert_eq!(m.panes[&dest].label.as_deref(), Some("login page"));
     assert_eq!(m.panes[&source].label, None);
+}
+
+/// A tool call for `conversation` from a process in no pane.
+fn from_shared_server(home: &Path, conversation: &str, name: &str) -> Value {
+    let request = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": name, "arguments": {}, "_meta": {"threadId": conversation}},
+    });
+    fs::write(home.join("shared.req"), format!("{request}\n")).unwrap();
+    let out = std::process::Command::new(common::BIN)
+        .arg("mcp")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", home)
+        .env("TERMADA_HOME", home)
+        .stdin(fs::File::open(home.join("shared.req")).unwrap())
+        .output()
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    reply["result"].clone()
 }
 
 /// Asks for the handoff as the chat's menu does.
