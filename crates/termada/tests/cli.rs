@@ -744,9 +744,7 @@ fn search_finds_lines_in_every_pane() {
         let (head, tail) = word.split_at(3);
         let typed = format!("printf '%s%s\\n' {head} {tail}\n");
         ok(termada(home, &["pane", "send-text", pane, &typed, "--now"]));
-        read_until(home, &["pane", "read", pane], |t| {
-            t.lines().any(|l| l.trim() == word)
-        });
+        read_until(home, &["pane", "read", pane], |t| t.contains(word));
     }
 
     let found = json(home, &["pane", "search", "needle", "--json"]);
