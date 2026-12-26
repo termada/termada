@@ -143,6 +143,7 @@ fn run_one(
     let call = Call {
         name: tool.to_owned(),
         arguments,
+        meta: None,
     };
     let said = call_tool(&call, &(paths.daemon_sock(), by), &mut Kept::default())?;
     tracing::info!(schedule = %schedule.name, said = %said, "schedule ran");

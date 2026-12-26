@@ -98,6 +98,14 @@ pub(crate) fn mcp_servers(agent: &str) -> Result<Option<Servers>, InstallError> 
     Ok(target(agent)?.mcp)
 }
 
+/// Each agent whose tool calls name their conversation, and the `_meta`
+/// field that holds its ID.
+pub fn callers() -> impl Iterator<Item = (&'static str, &'static str)> {
+    TARGETS
+        .iter()
+        .filter_map(|t| Some((t.agent, t.mcp?.caller?)))
+}
+
 /// Every agent with an integration, in a stable order.
 pub fn agents() -> impl Iterator<Item = &'static str> {
     TARGETS.iter().map(|t| t.agent)
