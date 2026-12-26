@@ -160,8 +160,8 @@ fn the_new_agent_reads_the_whole_chat_and_takes_it_over() {
         ]
     );
 
-    // Codex's shared server runs the tools outside the pane, and says which
-    // conversation calls them.
+    // An agent's shared server runs the tools outside the pane, and says
+    // which conversation calls them.
     let read = from_shared_server(home, "destination", "read_handoff");
     assert_eq!(read["isError"], false, "{read}");
     let read = from_shared_server(home, "another", "read_handoff");
