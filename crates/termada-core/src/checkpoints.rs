@@ -305,7 +305,7 @@ fn unused_folders(objects: &Path, kept: &[Checkpoint]) -> Vec<PathBuf> {
         .flatten()
         .flatten()
         .map(|entry| entry.path())
-        .filter(|folder| !used.contains(folder))
+        .filter(|folder| folder.is_dir() && !used.contains(folder))
         .collect()
 }
 
