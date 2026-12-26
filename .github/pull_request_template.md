@@ -24,5 +24,5 @@ older versions. -->
 
 <!-- What you ran and what it showed: the fix's test failing on main and passing
 here, if it has one, what a scratch daemon (`scripts/dev`) showed, and output where
-it helps, after the checks in CONTRIBUTING.md. Say what you could not check.
-"Tests pass" is not evidence. Screen changes need before and after captures. -->
+it helps, after the checks in CONTRIBUTING.md. Mention what you
+didn't test only when it matters to this change. "Tests pass" is not evidence. Screen changes need before and after captures. -->
